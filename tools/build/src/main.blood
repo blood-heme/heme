@@ -2,15 +2,12 @@ namespace heme.build
 
 priv fn build_application(root: str, directory: str, target: str, tools: Toolchain) -> Staged
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
-    let name = package_name(read_text(std.path.join(directory, "package.blood"))?)?
-    let application = describe(root, name)?
-    if source_directory(root, application) != directory {
-        fail .Message("$directory does not match the workspace package $name")
-    }
+    let application = describe(directory)?
     let packages: Vec<Package> = []
-    collect(root, name, mut packages)?
-    collect(root, "heme.app", mut packages)?
+    collect(directory, mut packages)?
+    collect(std.path.join(root, "modules/app"), mut packages)?
     let project = stage(root, application, packages)?
+    let _ = process("blood", ["pkg", "lock"], project.workspace, .Some(tools.environment.clone()), true)?
     if target == "desktop" || target == "all" { desktop(root, project, tools)? }
     if target == "web" || target == "all" { web(root, project, tools)? }
     std.sys.Stdio.eprintln("Built ${project.package}: ${project.output}")

@@ -5,3 +5,20 @@ test "project folders resolve relative to the caller and preserve absolute paths
     assert application_directory("/repo/examples/01. Display Sprite", ".") == "/repo/examples/01. Display Sprite"
     assert application_directory("/elsewhere", "/repo/examples/01. Display Sprite") == "/repo/examples/01. Display Sprite"
 }
+
+test "standalone applications discover sibling dependencies without a workspace" {
+    provide { std.sys.MemFs } {
+        mkdir("/outside/app")?
+        mkdir("/outside/shared")?
+        write_text("/outside/app/package.blood", "Package { name: \"app\", src: \"src\", deps: [Dep { name: \"shared\", source: .Path { path: \"../shared\" } }] }")?
+        write_text("/outside/shared/package.blood", "Package { name: \"shared\", src: \"lib\" }")?
+        let packages: Vec<Package> = []
+        collect("/outside/app", mut packages)?
+        assert packages.len() == 2
+        assert packages[0].directory == "/outside/app"
+        assert packages[1].directory == "/outside/shared"
+        assert packages[1].src == "lib"
+        assert !exists("/outside/workspace.blood")
+        assert project_lock("/outside/app").is_none()
+    }
+}

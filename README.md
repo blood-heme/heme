@@ -67,10 +67,45 @@ extends a sprite through composition; Blood structs do not have class inheritanc
 The example declares its nodes as locals and has no frame loop, scheduling code,
 raw runtime storage, or host adapter.
 
+## Standalone applications
+
+Applications can live outside the HEME checkout. They do not need their own
+workspace, and they must not be added to the engine's workspace:
+
+```sh
+/path/to/heme/heme build "/path/to/My App"
+# Or, from inside My App:
+/path/to/heme/heme build .
+```
+
+The application's `package.blood` declares HEME as a normal local dependency:
+
+```blood
+Package {
+    name: "my_app"
+    src: "src"
+    deps: [Dep {
+        name: "heme"
+        source: .Path { path: "/path/to/heme" }
+        caps: []
+        allow_ffi: true
+    }]
+}
+```
+
+Relative dependency paths are resolved against the manifest that declares them,
+so sibling libraries can live outside both the app and engine directories.
+`src` is optional; without it, Blood sources are read from the app folder.
+All generated files and outputs stay in the application's own `build/` folder.
+The app's lockfile (or nearest project workspace lockfile) is copied when present;
+Blood resolves missing adapter dependencies only in the generated workspace.
+Original manifests, locks, sources, and engine workspace membership are unchanged.
+
 ## Engine-owned build tooling
 
-The builder asks `blood pkg info --json` for the local dependency graph, snapshots
-those source files into `build/workspace`, and rebases local dependencies there.
+The builder reads the selected application's manifest and recursively follows its
+local `.Path` dependencies. It snapshots those sources into `build/workspace` and
+rebases their dependency paths there. No app lookup uses the engine workspace.
 It generates the entry shim under the staged application's `generated/` folder.
 Original manifests and source directories are never modified by the build.
 
@@ -96,7 +131,7 @@ the same scheduling and connection APIs; there are no node-type switches.
 ./heme smoke-window "examples/01. Display Sprite"
 ```
 
-The eleven Blood tests cover core behavior, multiple timers, connection ordering,
+The twelve Blood tests cover core behavior, multiple timers, connection ordering,
 and manifest staging. Smoke checks exercise PNG decoding and rendering natively
 and in WASM; the window check inspects sprite pixels in the drawn native view.
 Node.js is needed only for WASM smoke tests, not for building.

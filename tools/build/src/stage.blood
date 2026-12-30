@@ -22,16 +22,16 @@ priv fn string_field(text: str, field: str, offset: u64) -> Option<(u64, u64, st
     .Some((start, end + 1, value))
 }
 
-pub fn stage_manifest(text: str, directory: str, root: str, packages: Vec<Package>, application: bool) -> str fails { Error } {
+pub fn stage_manifest(text: str, directory: str, packages: Vec<Package>, application: bool) -> str fails { Error } {
     let rewritten = ""
     let cursor: u64 = 0
     while (text.find_from(".Path", cursor) ?? text.len()) < text.len() {
         let local = text.find_from(".Path", cursor) ?? text.len()
         let .Some(field) = string_field(text, "path", local) else { fail .Message("Missing local dependency path") }
-        let resolved = std.path.normalize(std.path.join(directory, field.2))
+        let resolved = application_directory(directory, field.2)
         let replacement = ""
         for package in packages {
-            if source_directory(root, package) == resolved { replacement = "../${package.name}" }
+            if package.directory == resolved { replacement = "../${package.name}" }
         }
         if replacement.is_empty() { fail .Message("Local dependency $resolved is outside the build graph") }
         rewritten.push(text[cursor..field.0])
@@ -44,10 +44,26 @@ pub fn stage_manifest(text: str, directory: str, root: str, packages: Vec<Packag
         "${rewritten[0..field.0]}${std.json.encode(source)}${rewritten[field.1..rewritten.len()]}"
     } else { rewritten.replace("Package {", "Package { src: ${std.json.encode(source)},") }
     if application {
-        return result.replace("Package {", "Package {\n    ffi: Ffi { symbols: [\"heme_*\"] }")
+        return result.replace("Package {", "Package {\n    ffi: Ffi { symbols: [\"heme_*\"] }\n")
             .replace("deps: [", "deps: [Dep { name: \"heme.app\", source: .Path { path: \"../heme.app\" }, caps: [], allow_ffi: true }, ")
     }
     result
+}
+
+pub fn local_dependencies(text: str) -> Vec<str> fails { Error } {
+    let paths: Vec<str> = []
+    let cursor: u64 = 0
+    while (text.find_from(".Path", cursor) ?? text.len()) < text.len() {
+        let local = text.find_from(".Path", cursor) ?? text.len();
+        let .Some(field) = string_field(text, "path", local) else { fail .Message("Missing local dependency path") };
+        paths.push(field.2)
+        cursor = field.1
+    }
+    paths
+}
+
+pub fn package_source(text: str) -> str {
+    if (string_field(text, "src", 0)) is .Some(field) { field.2 } else { "" }
 }
 
 pub fn package_name(text: str) -> str fails { Error } {
@@ -71,26 +87,27 @@ priv fn copy_sources(source: str, destination: str) needs { std.sys.Fs } fails {
 }
 
 pub fn stage(root: str, application: Package, packages: Vec<Package>) -> Staged needs { std.sys.Fs } fails { Error } {
-    let original = source_directory(root, application)
+    let original = application.directory.clone()
     let output = std.path.join(original, "build")
     let workspace = std.path.join(output, "workspace")
     reset_directory(workspace)?
     mkdir(std.path.join(workspace, "packages"))?
     let members: Vec<str> = []
     for package in packages {
-        let directory = source_directory(root, package)
+        let directory = package.directory.clone()
         let destination = std.path.join(workspace, "packages/${package.name}")
         let sources = std.path.join(directory, package.src)
         let copied = std.path.join(destination, "sources")
         copy_sources(sources, copied)?
-        let manifest = stage_manifest(read_text(std.path.join(directory, "package.blood"))?, directory, root, packages,
+        let manifest = stage_manifest(read_text(std.path.join(directory, "package.blood"))?, directory, packages,
             package.name == application.name)?
         write_text(std.path.join(destination, "package.blood"), manifest)?
         members.push(std.json.encode("packages/${package.name}"))
     }
     let member_text = std.text.join(members, ", ")
     write_text(std.path.join(workspace, "workspace.blood"), "Workspace { members: [$member_text], toolchain: \"0.0.24\" }\n")?
-    copy_file(std.path.join(root, "package.lock"), std.path.join(workspace, "package.lock"))?
+    let lock = project_lock(original) ?? std.path.join(root, "package.lock")
+    if exists(lock) { copy_file(lock, std.path.join(workspace, "package.lock"))? }
     let generated = std.path.join(workspace, "packages/${application.name}/generated")
     mkdir(generated)?
     let bootstrap = read_text(std.path.join(root, "modules/app/templates/host.blood"))?

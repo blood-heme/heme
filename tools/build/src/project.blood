@@ -1,31 +1,27 @@
 namespace heme.build
 
-@derive(std.Json)
-pub struct Source {
-    pub kind: str
-    pub path: str = ""
-}
-
-@derive(std.Json)
 pub struct Package {
     pub name: str
-    pub source: Source
-    pub deps: Vec<str> = []
+    pub directory: str
     pub src: str = ""
 }
 
-pub fn describe(root: str, name: str) -> Package needs { std.sys.Process } fails { Error } {
-    let text = process("blood", ["pkg", "info", name.clone(), "--json"], root, .None, false)?
-    std.json.decode<Package>(text) catch { std.json.Bad { .. } => fail .Message("Cannot inspect Blood package $name") }
+pub fn describe(directory: str) -> Package needs { std.sys.Fs } fails { Error } {
+    let manifest = read_text(std.path.join(directory, "package.blood"))?
+    Package { name: package_name(manifest)?, directory: directory.clone(), src: package_source(manifest) }
 }
 
-pub fn collect(root: str, name: str, mut packages: Vec<Package>) needs { std.sys.Process } fails { Error } {
-    for package in packages { if package.name == name { return } }
-    let package = describe(root, name)?
-    if package.source.kind != "workspace" { return }
-    let dependencies = package.deps.clone()
+pub fn collect(directory: str, mut packages: Vec<Package>) needs { std.sys.Fs } fails { Error } {
+    let package = describe(directory)?
+    for existing in packages {
+        if existing.name != package.name { continue }
+        if existing.directory != directory { fail .Message("Package ${package.name} resolves to both ${existing.directory} and $directory") }
+        return
+    }
+    let manifest = read_text(std.path.join(directory, "package.blood"))?
+    let dependencies = local_dependencies(manifest)?
     packages.push(move package)
-    for dependency in dependencies { collect(root, dependency, mut packages)? }
+    for dependency in dependencies { collect(application_directory(directory, dependency), mut packages)? }
 }
 
 pub fn parent(path: str) -> str fails { Error } {
@@ -37,16 +33,23 @@ pub fn root_directory() -> str needs { std.sys.Fs, std.sys.Env } fails { Error }
     loop (path = directory) {
         if exists(std.path.join(path, "tools/build/package.blood")) { break path }
         let next = parent(path)?
-        if next == path { fail .Message("Run this command from the HEME workspace") }
+        if next == path { fail .Message("Cannot locate the HEME installation") }
         continue(move next)
     }
-}
-
-pub fn source_directory(root: str, package: Package) -> str {
-    std.path.normalize(std.path.join(root, package.source.path))
 }
 
 pub fn application_directory(cwd: str, path: str) -> str {
     if std.path.OsPath.from_str(path).is_absolute() { return std.path.normalize(path) }
     std.path.normalize(std.path.join(cwd, path))
+}
+
+pub fn project_lock(directory: str) -> Option<str> needs { std.sys.Fs } {
+    loop (path = directory.clone()) {
+        let lock = std.path.join(path, "package.lock")
+        if exists(lock) { return .Some(move lock) }
+        if exists(std.path.join(path, "workspace.blood")) { return .None }
+        let next = std.path.parent(path) catch { NotFound {} => return .None }
+        if next == path { return .None }
+        continue(move next)
+    }
 }
