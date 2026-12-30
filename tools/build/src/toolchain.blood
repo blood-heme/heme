@@ -1,0 +1,25 @@
+namespace heme.build
+
+pub struct Toolchain {
+    pub environment: Vec<str>
+    pub host_compiler: str
+    pub sdk: str
+    pub linker: str
+}
+
+pub fn toolchain() -> Toolchain needs { std.sys.Env } {
+    let compiler = std.sys.Env.var("BLOOD_CC") ?? "/opt/homebrew/opt/llvm/bin/clang"
+    let sdk = std.sys.Env.var("SDKROOT") ?? "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+    let host_compiler = std.sys.Env.var("HEME_HOST_CC") ?? "/Library/Developer/CommandLineTools/usr/bin/clang"
+    let linker = std.sys.Env.var("BLOOD_WASM_LD") ?? "/opt/homebrew/opt/lld/bin/wasm-ld"
+    let environment: Vec<str> = []
+    for entry in std.sys.Env.vars() {
+        if entry.0 != "BLOOD_CC" && entry.0 != "SDKROOT" && entry.0 != "BLOOD_WASM_LD" && entry.0 != "HEME_WASM_LD" {
+            environment.push("${entry.0}=${entry.1}")
+        }
+    }
+    environment.push("BLOOD_CC=$compiler")
+    environment.push("SDKROOT=$sdk")
+    // The staged package supplies wasm-ld flags through Blood's Link declaration.
+    Toolchain { environment: move environment, host_compiler, sdk, linker }
+}

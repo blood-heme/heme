@@ -1,6 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
-#include "demo.h"
+#include "heme.h"
 #include <mach-o/dyld.h>
 
 #ifndef HEME_WINDOW_TITLE

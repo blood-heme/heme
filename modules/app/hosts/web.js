@@ -20,10 +20,16 @@ try {
   engine.heme_init(handle);
   canvas.width = engine.heme_window_width(handle);
   canvas.height = engine.heme_window_height(handle);
-  const pngTag = document.querySelector('#heme-png');
-  const png = pngTag
-    ? Uint8Array.from(atob(pngTag.textContent.trim()), character => character.charCodeAt(0))
-    : new Uint8Array(await loadBytes('./assets/sprite.png'));
+  const pathAddress = engine.blood_alloc(256, 16) >>> 0;
+  if (!pathAddress) throw new Error('Could not allocate asset path');
+  const pathLength = engine.heme_asset_path(handle, pathAddress, 256);
+  const assetPath = new TextDecoder().decode(new Uint8Array(engine.memory.buffer, pathAddress, pathLength));
+  engine.blood_free(pathAddress, 256);
+  const assetTag = document.querySelector('#heme-assets');
+  const bundled = assetTag ? JSON.parse(assetTag.textContent)[assetPath] : null;
+  const png = bundled
+    ? Uint8Array.from(atob(bundled), character => character.charCodeAt(0))
+    : new Uint8Array(await loadBytes('./' + assetPath));
   const pngAddress = engine.blood_alloc(png.length, 16) >>> 0;
   if (!pngAddress) throw new Error('Could not allocate PNG buffer');
   new Uint8Array(engine.memory.buffer, pngAddress, png.length).set(png);
@@ -35,7 +41,7 @@ try {
   if (!state || !texels || !pixels) throw new Error('Could not allocate demo buffers');
   const loadSprite = () => {
     if (!engine.heme_load_sprite(handle, pngAddress, png.length, texels, texelCount)) {
-      throw new Error('Could not decode assets/sprite.png');
+      throw new Error('Could not decode ' + assetPath);
     }
   };
   loadSprite();
@@ -84,7 +90,7 @@ try {
 }
 
 async function loadModule() {
-  return loadBytes('./demo.wasm');
+  return loadBytes('./app.wasm');
 }
 
 async function loadBytes(path) {

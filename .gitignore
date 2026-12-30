@@ -3,10 +3,11 @@ AGENTIC.md
 
 # Blood caches and generated application bootstraps
 .blood/
-examples/*/src/host.blood
 
 # Build and distribution directories
 build/
+!tools/build/
+!tools/build/**
 dist/
 out/
 

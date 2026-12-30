@@ -1,0 +1,31 @@
+namespace heme.build
+
+pub fn desktop(root: str, project: Staged, tools: Toolchain) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let output = std.path.join(project.output, "desktop")
+    reset_directory(output)?
+    let _ = process("blood", ["build", project.package.clone(), "--emit", "staticlib", "--emit-header",
+        "$output/heme.h", "-o", "$output/libheme.a"], project.workspace, .Some(tools.environment.clone()), true)?
+    let title = project.package.replace("_", " ")
+    let _ = process(tools.host_compiler, ["-isysroot", tools.sdk.clone(), "-fobjc-arc", "-O2", "-Wall", "-Wextra",
+        "-I", output.clone(), "-DHEME_WINDOW_TITLE=@${std.json.encode(title)}",
+        "$root/modules/app/hosts/macos.m", "$output/libheme.a", "-framework", "Cocoa", "-framework", "QuartzCore",
+        "-o", "$output/${project.package}"], root, .None, true)?
+    copy_tree("${project.application}/assets", "$output/assets")?
+    let app = "$output/${project.package}.app/Contents"
+    mkdir("$app/MacOS")?
+    copy_file("$output/${project.package}", "$app/MacOS/${project.package}")?
+    copy_tree("${project.application}/assets", "$app/MacOS/assets")?
+    let identifier = project.package.replace("_", "-")
+    write_text("$app/Info.plist", """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleExecutable</key><string>${project.package}</string>
+        <key>CFBundleIdentifier</key><string>dev.heme.$identifier</string>
+        <key>CFBundleName</key><string>${project.package}</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleVersion</key><string>1</string>
+        <key>NSHighResolutionCapable</key><true/>
+        </dict></plist>
+        """)?
+}

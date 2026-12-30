@@ -1,0 +1,100 @@
+namespace heme.build
+
+pub struct Staged {
+    pub workspace: str
+    pub application: str
+    pub output: str
+    pub package: str
+}
+
+// Read only string-valued manifest fields; Blood still validates the rewritten manifest.
+priv fn string_field(text: str, field: str, offset: u64) -> Option<(u64, u64, str)> {
+    let at = text.find_from("$field:", offset) ?? return .None
+    let start = text.find_from("\"", at + field.len() + 1) ?? return .None
+    let end = start + 1
+    while end < text.len() {
+        if text.byte(end) == 92 { end += 2; continue }
+        if text.byte(end) == 34 { break }
+        end += 1
+    }
+    if end >= text.len() { return .None }
+    let value = std.json.decode<str>(text[start..end + 1]) ?? return .None
+    .Some((start, end + 1, value))
+}
+
+pub fn stage_manifest(text: str, directory: str, root: str, packages: Vec<Package>, application: bool) -> str fails { Error } {
+    let rewritten = ""
+    let cursor: u64 = 0
+    while (text.find_from(".Path", cursor) ?? text.len()) < text.len() {
+        let local = text.find_from(".Path", cursor) ?? text.len()
+        let .Some(field) = string_field(text, "path", local) else { fail .Message("Missing local dependency path") }
+        let resolved = std.path.normalize(std.path.join(directory, field.2))
+        let replacement = ""
+        for package in packages {
+            if source_directory(root, package) == resolved { replacement = "../${package.name}" }
+        }
+        if replacement.is_empty() { fail .Message("Local dependency $resolved is outside the build graph") }
+        rewritten.push(text[cursor..field.0])
+        rewritten.push(std.json.encode(replacement))
+        cursor = field.1
+    }
+    rewritten.push(text[cursor..text.len()])
+    let source = if application { "." } else { "sources" }
+    let result = if (string_field(rewritten, "src", 0)) is .Some(field) {
+        "${rewritten[0..field.0]}${std.json.encode(source)}${rewritten[field.1..rewritten.len()]}"
+    } else { rewritten.replace("Package {", "Package { src: ${std.json.encode(source)},") }
+    if application {
+        return result.replace("Package {", "Package {\n    ffi: Ffi { symbols: [\"heme_*\"] }")
+            .replace("deps: [", "deps: [Dep { name: \"heme.app\", source: .Path { path: \"../heme.app\" }, caps: [], allow_ffi: true }, ")
+    }
+    result
+}
+
+pub fn package_name(text: str) -> str fails { Error } {
+    let .Some(field) = string_field(text, "name", 0) else { fail .Message("Missing package name") }
+    field.2
+}
+
+priv fn copy_sources(source: str, destination: str) needs { std.sys.Fs } fails { Error } {
+    mkdir(destination)?
+    for entry in list(source)? {
+        let from = std.path.join(source, entry.name)
+        let to = std.path.join(destination, entry.name)
+        if entry.kind is .Dir {
+            if entry.name.starts_with(".") || entry.name == "build" || entry.name == "dist" || entry.name == "out" || entry.name == "target" { continue }
+            if exists(std.path.join(from, "package.blood")) { continue }
+            copy_sources(from, to)?
+        } else if entry.name.ends_with(".blood") && entry.name != "package.blood" && entry.name != "workspace.blood" {
+            copy_file(from, to)?
+        }
+    }
+}
+
+pub fn stage(root: str, application: Package, packages: Vec<Package>) -> Staged needs { std.sys.Fs } fails { Error } {
+    let original = source_directory(root, application)
+    let output = std.path.join(original, "build")
+    let workspace = std.path.join(output, "workspace")
+    reset_directory(workspace)?
+    mkdir(std.path.join(workspace, "packages"))?
+    let members: Vec<str> = []
+    for package in packages {
+        let directory = source_directory(root, package)
+        let destination = std.path.join(workspace, "packages/${package.name}")
+        let sources = std.path.join(directory, package.src)
+        let copied = std.path.join(destination, "sources")
+        copy_sources(sources, copied)?
+        let manifest = stage_manifest(read_text(std.path.join(directory, "package.blood"))?, directory, root, packages,
+            package.name == application.name)?
+        write_text(std.path.join(destination, "package.blood"), manifest)?
+        members.push(std.json.encode("packages/${package.name}"))
+    }
+    let member_text = std.text.join(members, ", ")
+    write_text(std.path.join(workspace, "workspace.blood"), "Workspace { members: [$member_text], toolchain: \"0.0.24\" }\n")?
+    copy_file(std.path.join(root, "package.lock"), std.path.join(workspace, "package.lock"))?
+    let generated = std.path.join(workspace, "packages/${application.name}/generated")
+    mkdir(generated)?
+    let bootstrap = read_text(std.path.join(root, "modules/app/templates/host.blood"))?
+        .replace("__PACKAGE__", application.name)
+    write_text(std.path.join(generated, "host.blood"), bootstrap)?
+    Staged { workspace, application: original, output, package: application.name.clone() }
+}

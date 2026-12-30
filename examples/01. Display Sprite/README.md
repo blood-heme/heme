@@ -1,22 +1,21 @@
 # 01. Display Sprite
 
-`src/main.blood` creates `Demo` and calls `heme.run()`. `Demo.new()` groups the
-node handles and establishes their connections. It has no advance method or
-application loop: all timers and connections are run by HEME.
+`src/main.blood` creates a window, renderer, PNG image, timer, and BobbingSprite
+as local variables, connects timer → render → present, and calls `heme.run()`.
+HEME owns the application loop; there is no Demo object or per-frame function.
 
-The moving sprite is `demo_motion.BobbingSprite`, defined in
-`examples/shared/motion/src/bobbing_sprite.blood`. It composes an ordinary
-Sprite2D with example-specific behavior. Its callback uses public sprite and
-timer APIs; bobbing is not a sprite feature in the engine.
+From the repository root:
 
 ```sh
-make run
-make web
-make smoke
-make smoke-window
+./heme build "examples/01. Display Sprite"
+./heme run "examples/01. Display Sprite"
+./heme smoke "examples/01. Display Sprite"
 ```
 
-Open `build/web/index.html` directly, or `build/desktop/HEME-Display-Sprite.app`
-from Finder. Replace `assets/sprite.png` and rebuild to change the image.
-Space pauses/resumes and R restarts. The host adapters live in `modules/app`;
-the build generates the ignored `src/host.blood` automatically.
+Outputs are `build/desktop/display_sprite.app` and `build/web/index.html` in this
+folder. The browser page opens directly without a server. Replace
+`assets/sprite.png` and rebuild to change the image.
+
+BobbingSprite lives under `examples/shared/motion`. Its demo-specific behavior
+uses public sprite and timer APIs. The engine supplies and generates all host
+glue under `build/workspace`; this example has no platform bootstrap sources.

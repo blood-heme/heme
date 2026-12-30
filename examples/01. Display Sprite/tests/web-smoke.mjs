@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const bytes = await readFile(new URL('../build/web/demo.wasm', import.meta.url));
+const bytes = await readFile(new URL('../build/web/app.wasm', import.meta.url));
 const html = await readFile(new URL('../build/web/index.html', import.meta.url), 'utf8');
 const embedded = html.match(/<script id="heme-wasm" type="application\/wasm">([A-Za-z0-9+/=]+)<\/script>/);
 assert.ok(embedded, 'standalone HTML embeds the compiled Blood module');
@@ -13,9 +13,10 @@ e.__wasm_call_ctors?.();
 const size = e.heme_state_size();
 const state = e.blood_alloc(size, e.heme_state_align()) >>> 0;
 const png = await readFile(new URL('../assets/sprite.png', import.meta.url));
-const embeddedPng = html.match(/<script id="heme-png" type="application\/octet-stream">([A-Za-z0-9+/=]+)<\/script>/);
-assert.ok(embeddedPng);
-assert.deepEqual(Buffer.from(embeddedPng[1], 'base64'), png);
+const embeddedAssets = html.match(/<script id="heme-assets" type="application\/json">([\s\S]*?)<\/script>/);
+assert.ok(embeddedAssets);
+const assets = JSON.parse(embeddedAssets[1]);
+assert.deepEqual(Buffer.from(assets['assets/sprite.png'], 'base64'), png);
 const pngAddress = e.blood_alloc(png.length, 16) >>> 0;
 new Uint8Array(e.memory.buffer, pngAddress, png.length).set(png);
 const count = Number(e.heme_image_size(pngAddress, png.length));

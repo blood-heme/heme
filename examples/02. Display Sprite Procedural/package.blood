@@ -1,7 +1,0 @@
-Package {
-    name: "display_sprite_procedural"
-    version: "0.1.0"
-    src: "src"
-    deps: [Dep { name: "heme", allow_ffi: true, source: .Path { path: "../.." }, caps: [] }, Dep { name: "heme.app", allow_ffi: true, source: .Path { path: "../../modules/app" }, caps: [] }, Dep { name: "demo_motion", source: .Path { path: "../shared/motion" }, caps: [], allow_ffi: true }]
-    ffi: Ffi { symbols: ["heme_*"] }
-}

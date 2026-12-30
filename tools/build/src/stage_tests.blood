@@ -1,0 +1,30 @@
+namespace heme.build
+
+test "staging rebases local dependencies and keeps Git subdirectory paths" {
+    let packages: Vec<Package> = [Package { name: "heme", source: Source { kind: "workspace", path: "." }, src: "src" }]
+    let text = """
+        Package {
+            name: "app"
+            src: "src"
+            caps: []
+            deps: [
+                Dep { name: "heme", source: .Path { path: "../.." } },
+                Dep { name: "remote", source: .Git { url: "https://example.com/repo", path: "pkg/remote" } }
+            ]
+        }
+        """
+    let staged = stage_manifest(text, "/project/examples/app", "/project", packages, true)?
+    assert staged.contains("src: \".\"")
+    assert staged.contains("path: \"../heme\"")
+    assert staged.contains("path: \"pkg/remote\"")
+    assert staged.contains("caps: []")
+    assert staged.contains("name: \"heme.app\"")
+    assert staged.contains("symbols: [\"heme_*\"]")
+    assert !text.contains("heme.app")
+}
+
+test "minimal Blood library manifests do not need a source directory override" {
+    let result = stage_manifest("Package { name: \"shared\" }", "/project/shared", "/project", [], false)?
+    assert result.contains("src: \"sources\"")
+    assert !result.contains("ffi:")
+}

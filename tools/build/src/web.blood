@@ -1,0 +1,42 @@
+namespace heme.build
+
+priv fn asset_bundle(directory: str, prefix: str, mut assets: Map<str, str>) needs { std.sys.Fs } fails { Error } {
+    for entry in list(directory)? {
+        let path = std.path.join(directory, entry.name)
+        let name = std.path.join(prefix, entry.name)
+        if entry.kind is .Dir { asset_bundle(path, name, mut assets)? }
+        else {
+            let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail .Message("Cannot read asset $path") }
+            assets.insert(name, std.enc.base64_str(bytes, .Standard))
+        }
+    }
+}
+
+pub fn web(root: str, project: Staged, tools: Toolchain) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let output = std.path.join(project.output, "web")
+    reset_directory(output)?
+    let manifest = "${project.workspace}/packages/${project.package}/package.blood"
+    write_text(manifest, read_text(manifest)?.replace("ffi: Ffi {", "ffi: Ffi { common: Link { ld_flags: [\"--allow-undefined\"] },"))?
+    let environment = tools.environment.clone()
+    environment.push("BLOOD_WASM_LD=${tools.linker}")
+    let _ = process("blood", ["build", project.package.clone(), "--target", "wasm32-unknown-unknown", "--emit", "cdylib",
+        "-o", "$output/app.wasm"], project.workspace, .Some(move environment), true)?
+    copy_tree("${project.application}/assets", "$output/assets")?
+    let bytes = std.sys.Fs.read("$output/app.wasm") catch { std.sys.IoError { .. } => fail .Message("Cannot read WASM output") }
+    let module = std.enc.base64_str(bytes, .Standard)
+    let assets = Map.new<str, str>()
+    asset_bundle("${project.application}/assets", "assets", mut assets)?
+    let bundle = std.json.encode(assets).replace("<", "\\u003c")
+    let script = read_text("$root/modules/app/hosts/web.js")?
+    copy_file("$root/modules/app/hosts/web.js", "$output/web.js")?
+    let html = read_text("$root/modules/app/templates/index.html")?
+        .replace("01. Display Sprite", project.package)
+        .replace("<script type=\"module\" src=\"web.js\"></script>", """
+            <script id="heme-wasm" type="application/wasm">$module</script>
+            <script id="heme-assets" type="application/json">$bundle</script>
+            <script type="module">
+            $script
+            </script>
+            """)
+    write_text("$output/index.html", html)?
+}

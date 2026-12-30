@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+heme_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export HEME_WORKING_DIRECTORY="$(pwd -P)"
+if [ -z "${BLOOD_CC:-}" ] && [ -x /opt/homebrew/opt/llvm/bin/clang ]; then
+    export BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang
+fi
+if [ -z "${SDKROOT:-}" ] && [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk ]; then
+    export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+fi
+cd "$heme_root"
+exec blood run heme.build.main -- "$@"

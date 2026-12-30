@@ -1,0 +1,7 @@
+namespace heme.build
+
+test "project folders resolve relative to the caller and preserve absolute paths" {
+    assert application_directory("/repo", "examples/01. Display Sprite") == "/repo/examples/01. Display Sprite"
+    assert application_directory("/repo/examples/01. Display Sprite", ".") == "/repo/examples/01. Display Sprite"
+    assert application_directory("/elsewhere", "/repo/examples/01. Display Sprite") == "/repo/examples/01. Display Sprite"
+}

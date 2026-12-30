@@ -1,0 +1,52 @@
+namespace heme.build
+
+@derive(std.Json)
+pub struct Source {
+    pub kind: str
+    pub path: str = ""
+}
+
+@derive(std.Json)
+pub struct Package {
+    pub name: str
+    pub source: Source
+    pub deps: Vec<str> = []
+    pub src: str = ""
+}
+
+pub fn describe(root: str, name: str) -> Package needs { std.sys.Process } fails { Error } {
+    let text = process("blood", ["pkg", "info", name.clone(), "--json"], root, .None, false)?
+    std.json.decode<Package>(text) catch { std.json.Bad { .. } => fail .Message("Cannot inspect Blood package $name") }
+}
+
+pub fn collect(root: str, name: str, mut packages: Vec<Package>) needs { std.sys.Process } fails { Error } {
+    for package in packages { if package.name == name { return } }
+    let package = describe(root, name)?
+    if package.source.kind != "workspace" { return }
+    let dependencies = package.deps.clone()
+    packages.push(move package)
+    for dependency in dependencies { collect(root, dependency, mut packages)? }
+}
+
+pub fn parent(path: str) -> str fails { Error } {
+    std.path.parent(path) catch { NotFound {} => fail .Message("No parent directory for $path") }
+}
+
+pub fn root_directory() -> str needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let directory = std.sys.Env.var("PWD") ?? "."
+    loop (path = directory) {
+        if exists(std.path.join(path, "tools/build/package.blood")) { break path }
+        let next = parent(path)?
+        if next == path { fail .Message("Run this command from the HEME workspace") }
+        continue(move next)
+    }
+}
+
+pub fn source_directory(root: str, package: Package) -> str {
+    std.path.normalize(std.path.join(root, package.source.path))
+}
+
+pub fn application_directory(cwd: str, path: str) -> str {
+    if std.path.OsPath.from_str(path).is_absolute() { return std.path.normalize(path) }
+    std.path.normalize(std.path.join(cwd, path))
+}

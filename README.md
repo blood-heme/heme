@@ -1,9 +1,53 @@
 # HEME
 
 A library-first multimedia engine in Blood. Applications create nodes, connect
-outputs to inputs, then call `heme.run()`. HEME registers and advances timers,
-delivers connected events, and starts the platform event loop. Examples contain
-no frame loop, scheduling, signal polling, or hand-written host exports.
+outputs to inputs, and call `heme.run()`. HEME owns timer scheduling, event
+delivery, rendering, and the platform loop. There is no editor.
+
+## Build
+
+From the repository root:
+
+```sh
+./heme build "examples/01. Display Sprite"
+```
+
+The folder argument is required and is resolved relative to your current directory;
+absolute paths also work. The build reads that folder's package.blood and produces
+macOS and browser outputs. To select a target:
+
+```sh
+./heme build "examples/01. Display Sprite"
+./heme build "examples/01. Display Sprite" web
+./heme run "examples/01. Display Sprite"
+```
+
+`heme` is a small launcher that selects this Mac's installed compiler and SDK,
+then executes the engine's Blood build program. All dependency discovery,
+bootstrap generation, compiler invocation, asset bundling, and packaging are
+written in Blood under `tools/build`. The build requires no Python, Make, or
+Node.js. With the compiler and SDK already configured, its direct invocation is:
+
+```sh
+blood run heme.build.main -- build "examples/01. Display Sprite"
+```
+
+Each example's outputs are under its own `build/` directory:
+
+| Path | Contents |
+| --- | --- |
+| `desktop/<package>` | Native executable |
+| `desktop/<package>.app` | Finder-launchable macOS app |
+| `web/index.html` | Standalone page with embedded WASM and assets |
+| `web/app.wasm` | Compiled application module |
+| `workspace/` | Generated, isolated Blood compilation workspace |
+
+Open the app bundle or `web/index.html` directly. Space pauses/resumes and R
+restarts. Replace an example's `assets/sprite.png` and rebuild to change its image.
+
+## Application code
+
+`01. Display Sprite` is a single application entry point:
 
 ```blood
 priv fn main() needs { heme.runtime.Session } {
@@ -18,76 +62,50 @@ priv fn main() needs { heme.runtime.Session } {
 }
 ```
 
-`BobbingSprite` is defined under `examples/shared/motion`, outside the engine.
-It composes a Sprite2D with a timer-driven callback using public APIs. Blood
-structs have no class inheritance. Position and rendering belong to Sprite2D;
-bobbing belongs to this example extension.
+BobbingSprite is defined under `examples/shared/motion`, outside the engine. It
+extends a sprite through composition; Blood structs do not have class inheritance.
+The example declares its nodes as locals and has no frame loop, scheduling code,
+raw runtime storage, or host adapter.
 
-## Run
+## Engine-owned build tooling
+
+The builder asks `blood pkg info --json` for the local dependency graph, snapshots
+those source files into `build/workspace`, and rebases local dependencies there.
+It generates the entry shim under the staged application's `generated/` folder.
+Original manifests and source directories are never modified by the build.
+
+The engine's templates and platform hosts live under `modules/app`. The builder
+adds their bootstrap dependency and FFI declarations only to the staged manifest.
+Blood compiles the library; Apple Clang links the Cocoa adapter. The web target
+uses Blood's `Link` configuration for the browser import and the standard library
+for base64 asset packaging. No generated file belongs in an application's `src/`.
+
+The private main is invoked inside an engine-provided session by this bootstrap.
+`heme.run()` enters Cocoa's loop on desktop and starts asynchronous frames in the
+browser. Platform pulses supply elapsed time; the runtime advances every driver
+and delivers changed signals until connections settle. Plugins and built-ins use
+the same scheduling and connection APIs; there are no node-type switches.
+
+## Checks
 
 ```sh
-make run               # example 01, desktop
-make web               # example 01, standalone browser build
-make -C "examples/02. Display Sprite Procedural" run
-make -C "examples/02. Display Sprite Procedural" web
-make compare           # compare both rendered outputs over time
-make verify            # check, lint, eight Blood tests, native + wasm execution
-make smoke-window      # inspect sprite pixels in the actual native drawing path
+./heme check
+./heme lint
+./heme test
+./heme smoke "examples/01. Display Sprite"
+./heme smoke-window "examples/01. Display Sprite"
 ```
 
-Desktop output lives in each example's `build/desktop/`, including a Finder-
-launchable `HEME-Display-Sprite.app`. Open `build/web/index.html` directly for the
-browser build; its compiled WASM and PNG are embedded. Space toggles pause and R
-restarts. `make serve` optionally serves example 01 on http://127.0.0.1:8080.
+The eleven Blood tests cover core behavior, multiple timers, connection ordering,
+and manifest staging. Smoke checks exercise PNG decoding and rendering natively
+and in WASM; the window check inspects sprite pixels in the drawn native view.
+Node.js is needed only for WASM smoke tests, not for building.
 
-Both examples load `assets/sprite.png`. Replace it and rebuild to change the image.
-Example 01 groups its node handles in `Demo`; example 02 declares them directly
-in `src/main.blood`. Both use the same engine-owned runtime and demo extension.
+The workspace pins Blood 0.0.24 and its image dependency. macOS builds require
+upstream LLVM, Apple Command Line Tools with the macOS 15+ SDK, and LLD for WASM.
+Override `BLOOD_CC`, `HEME_HOST_CC`, `SDKROOT`, and `BLOOD_WASM_LD` as needed.
 
-## Runtime and modules
-
-- `src/core/`: node identity, low-level properties, signals, and registration.
-- `src/types/`: Vector2, texture dimensions, RGBA packing.
-- `src/nodes/`: low-level timer, renderer, window, and sprite operations.
-- `src/runtime/`: generic scheduling, scoped sessions, typed ports, and node facades.
-- `modules/png/`: optional first-party Blood PNG decoder integration.
-- `modules/app/`: native/browser startup, image loading, and presentation adapters.
-- `examples/shared/motion/`: example-defined BobbingSprite extension.
-- `scripts/`: tool selection, builds, and generated bootstrap entry points.
-
-Constructors register state and callbacks through the public Session API. The
-scheduler has no node-type switches: it advances every registered driver, then
-delivers changed signals until the connections settle. The built-in timer uses
-that same API. Each timer preserves its own fractional remainder and coalesces
-overdue ticks. Reactions retain independent delivery cursors.
-
-`heme.run()` starts the registered graph and hands off to the engine's platform
-adapter. The native call enters Cocoa's event loop; the browser schedules frames
-asynchronously. Platform pulses provide elapsed time; the Blood runtime decides
-which timers and connected inputs execute. The adapter presents the resulting
-pixels. Closing the native window ends the app.
-
-The generated, ignored `src/host.blood` invokes the application's private `main`
-inside an engine session. It is generated by the build, not maintained by the
-application. Blood reserves public `main` for a standalone executable root;
-the private entry allows this shared main to run inside both platform hosts.
-`make prepare` regenerates bootstraps before checks or tests.
-
-The initial callback bridge retains Copy plugin cells and jobs in a bounded arena
-(64 state cells, drivers, reactions, and resources each). Each pulse snapshots
-that state and the framebuffer into safe Blood values for plugin callbacks.
-This favors a small working implementation over minimizing frame copies.
-The scheduler supports multiple timers; the current presentation adapter exposes
-one window, renderer sprite, and PNG asset per application. Rendering is CPU-
-based. Reference bindings, graph serialization, and an editor are not implemented.
-
-## Tools
-
-The workspace pins Blood 0.0.24. Builds use Make, upstream LLVM/Clang, LLD for
-WASM, and Apple Clang 16+ with the macOS 15+ SDK for Cocoa. Python 3 packages
-standalone HTML and generates bootstrap code; Node.js executes WASM checks.
-
-Scripts select installed tools without changing the global Xcode selection.
-Override `BLOOD_CC`, `HEME_HOST_CC`, `SDKROOT`, or `BLOOD_WASM_LD` as needed.
-The workspace lock pins the first-party image dependency. Existing source files
-remain in this repository; no cloud project or editor is involved.
+The initial runtime uses a bounded callback arena (64 cells, drivers, reactions,
+and resources each), snapshots frame data for safe plugin callbacks, and renders
+on the CPU. The current platform adapter presents one window and PNG sprite per
+application. Reference bindings and graph serialization remain future work.

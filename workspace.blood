@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "modules/*", "examples/shared/*", "examples/01. Display Sprite", "examples/02. Display Sprite Procedural"]
+    members: [".", "modules/*", "tools/*", "examples/shared/*", "examples/01. Display Sprite"]
     toolchain: "0.0.24"
 }
