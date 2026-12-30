@@ -1,0 +1,46 @@
+namespace heme
+
+test "runtime advances every registered timer at its own interval" {
+    let frame = runtime.Frame {
+        delta: 0.125
+        cells: [clock_state(0.25, 1), runtime.Cell {}, clock_state(0.5, 3), runtime.Cell {}]
+        texels: []
+        pixels: []
+    }
+    let drivers = [
+        runtime.Job { context: 0, invoke: advance_clock },
+        runtime.Job { context: 2, invoke: advance_clock }
+    ]
+    let reactions: Vec<runtime.Job> = []
+    runtime.dispatch(mut frame, drivers, mut reactions)
+    assert frame.cells[1].revision == 0
+    runtime.dispatch(mut frame, drivers, mut reactions)
+    assert frame.cells[1].integers[0] == 1
+    assert frame.cells[3].revision == 0
+    frame.delta = 0.25
+    runtime.dispatch(mut frame, drivers, mut reactions)
+    assert frame.cells[1].integers[0] == 2
+    assert frame.cells[3].integers[0] == 1
+}
+
+test "runtime settles connections regardless of registration order" {
+    let source = runtime.Cell {}
+    source.integers[0] = 42
+    source.revision = 1
+    let frame = runtime.Frame { delta: 0.0, cells: [source, runtime.Cell {}, runtime.Cell {}], texels: [], pixels: [] }
+    let reactions = [
+        runtime.Job { source: 1, context: 2, invoke: forward_value },
+        runtime.Job { source: 0, context: 1, invoke: forward_value }
+    ]
+    assert runtime.dispatch(mut frame, [], mut reactions)
+    assert frame.cells[2].integers[0] == 42
+    assert !runtime.dispatch(mut frame, [], mut reactions)
+    assert frame.cells[2].revision == 1
+}
+
+priv fn forward_value(source: u64, target: u64, mut frame: runtime.Frame) -> bool {
+    let value = frame.cells[source].integers[0]
+    frame.cells[target].integers[0] = value
+    frame.cells[target].revision += 1
+    true
+}

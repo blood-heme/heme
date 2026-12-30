@@ -1,0 +1,30 @@
+namespace heme.core
+
+test "connections independently observe emissions" {
+    let signal = Signal { value: 0u64 }
+    let first = Connection {}
+    let second = Connection {}
+    assert first.poll(signal).is_none()
+    signal.emit(7)
+    assert first.poll(signal) == .Some(7)
+    assert first.poll(signal).is_none()
+    assert second.poll(signal) == .Some(7)
+}
+
+test "unchanged property does not emit" {
+    let property = Property.new(4u64)
+    property.set(4)
+    assert property.on_change.revision == 0
+    property.set(8)
+    assert property.value == 8
+    assert property.on_change.revision == 1
+}
+
+test "plugins register through the public registry" {
+    let registry = Registry.new()
+    heme.register_builtins(mut registry)
+    registry.register(NodeType { name: "Custom", ports: [] })
+    assert registry.types.len() == 5
+    assert registry.contains("Custom")
+    assert registry.contains("Renderer2D")
+}

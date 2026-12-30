@@ -1,0 +1,18 @@
+namespace heme.app
+
+pub extern service Platform {
+    fn run(address: u64) = "heme_host_run"
+}
+
+pub layer Hosted(address: u64): heme.runtime.Session needs { heme.runtime.Session, Platform } {
+    fn create(cell: heme.runtime.Cell) -> u64 { heme.runtime.Session.create(cell) }
+    fn set_index(cell: u64, index: u64, value: u64) { heme.runtime.Session.set_index(cell, index, value) }
+    fn drive(job: heme.runtime.Job) { heme.runtime.Session.drive(job) }
+    fn react(job: heme.runtime.Job) { heme.runtime.Session.react(job) }
+    fn publish(key: u64, cell: u64) { heme.runtime.Session.publish(key, cell) }
+    fn resource(key: u64) -> u64 { heme.runtime.Session.resource(key) }
+    fn start() {
+        heme.runtime.Session.start()
+        Platform.run(address)
+    }
+}

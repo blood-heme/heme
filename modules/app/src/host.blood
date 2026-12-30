@@ -1,0 +1,38 @@
+namespace heme.app
+
+pub fn image_size(bytes: [u8]) -> u64 {
+    let .Some(texture) = heme.png.dimensions(bytes) else { return 0 }
+    texture.width.to_u64() * texture.height.to_u64()
+}
+
+pub fn load_sprite(address: u64, bytes: [u8], mut pixels: [u32]) -> u32 needs { std.Unsafe } {
+    let decoded = try heme.png.decode(bytes)
+    let .Ok(asset) = decoded else { return 0 }
+    if pixels.len() != asset.pixels.len() { return 0 }
+    for i in 0..pixels.len() { pixels[i] = asset.pixels[i] }
+    let id = heme.runtime.lookup(address, heme.PRIMARY_IMAGE)
+    let image = heme.runtime.read_cell(address, id)
+    image.integers[0] = asset.texture.width.to_u64()
+    image.integers[1] = asset.texture.height.to_u64()
+    heme.runtime.write_cell(address, id, image)
+    1
+}
+
+pub fn asset_path(address: u64, mut bytes: [u8]) -> u32 needs { std.Unsafe } {
+    let id = heme.runtime.lookup(address, heme.PRIMARY_IMAGE)
+    let image = heme.runtime.read_cell(address, id)
+    let length = image.integers[2]
+    assert bytes.len() >= length
+    for i in 0..length { bytes[i] = image.bytes[i] }
+    length.to_u32()
+}
+
+pub fn frame_count(address: u64) -> u64 needs { std.Unsafe } {
+    let id = heme.runtime.lookup(address, heme.PRIMARY_WINDOW)
+    heme.runtime.read_cell(address, id).integers[2]
+}
+
+pub fn window_dimension(address: u64, dimension: u64) -> u32 needs { std.Unsafe } {
+    let id = heme.runtime.lookup(address, heme.PRIMARY_WINDOW)
+    heme.runtime.read_cell(address, id).integers[dimension].to_u32()
+}

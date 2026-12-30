@@ -1,0 +1,9 @@
+namespace heme.runtime
+
+pub fn read<T: std.Copy>(address: u64) -> T needs { std.Unsafe } {
+    std.ffi.Ptr<T>.from_raw(address).read()
+}
+
+pub fn write<T: std.Copy>(address: u64, value: T) needs { std.Unsafe } {
+    std.ffi.MutPtr<T>.from_raw(address).write(value.clone())
+}

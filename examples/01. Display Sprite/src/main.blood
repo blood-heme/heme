@@ -1,0 +1,6 @@
+namespace display_sprite
+
+priv fn main() needs { heme.runtime.Session } {
+    let _demo = Demo.new()
+    heme.run()
+}

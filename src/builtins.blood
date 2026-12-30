@@ -1,0 +1,8 @@
+namespace heme
+
+pub fn register_builtins(mut registry: core.Registry) {
+    nodes.window.register(mut registry)
+    nodes.timer.register(mut registry)
+    nodes.sprite2d.register(mut registry)
+    nodes.renderer2d.register(mut registry)
+}

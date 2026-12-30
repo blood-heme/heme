@@ -1,0 +1,40 @@
+# Local agent notes
+AGENTIC.md
+
+# Blood caches and generated application bootstraps
+.blood/
+examples/*/src/host.blood
+
+# Build and distribution directories
+build/
+dist/
+out/
+
+# Native and WebAssembly compiler outputs
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+*.o
+*.obj
+*.pdb
+*.exp
+*.bc
+*.ll
+*.wasm
+*.dSYM/
+*.app/
+
+# Script caches and local environment files
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+!.env.template
+
+# macOS metadata
+.DS_Store
+._*

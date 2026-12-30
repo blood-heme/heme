@@ -1,0 +1,8 @@
+namespace heme.types
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Vector2 {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}

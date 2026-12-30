@@ -1,0 +1,23 @@
+namespace heme.png
+
+pub struct TextureData {
+    pub texture: heme.types.Texture
+    pub pixels: Vec<u32>
+}
+
+pub fn dimensions(bytes: [u8]) -> Option<heme.types.Texture> {
+    let .Some(header) = image.probe(bytes, image.Caps.default()) else { return .None }
+    if !(header.format is .Png) { return .None }
+    .Some(heme.types.Texture { width: header.w, height: header.h })
+}
+
+pub fn decode(bytes: [u8]) -> TextureData fails { image.Error } {
+    let source = image.png_decode(bytes, image.Caps.default(), .Libpng)?
+    let pixels: Vec<u32> = Vec.with_capacity(source.w.to_u64() * source.h.to_u64())
+    for i in 0..source.w.to_u64() * source.h.to_u64() {
+        let at = i * 4
+        pixels.push(heme.types.rgba(source.pixels[at].to_u32(), source.pixels[at + 1].to_u32(),
+            source.pixels[at + 2].to_u32(), source.pixels[at + 3].to_u32()))
+    }
+    TextureData { texture: heme.types.Texture { width: source.w, height: source.h }, pixels: move pixels }
+}

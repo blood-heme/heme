@@ -1,0 +1,45 @@
+namespace heme
+
+@derive(Copy)
+pub struct Renderer2D {
+    pub cell: u64
+    pub render: Input<nodes.timer.Tick>
+    pub rendered: Output<u64>
+}
+
+pub fn Renderer2D.new(window: Window) -> Renderer2D needs { runtime.Session } {
+    let rendered = Output.new<u64>()
+    let state = runtime.Cell {}
+    state.integers[0] = types.rgba(18, 20, 30, 255).to_u64()
+    state.integers[1] = window.cell
+    state.integers[2] = std.u64.MAX
+    state.integers[3] = rendered.cell
+    let cell = runtime.Session.create(state)
+    Renderer2D { cell, render: Input { context: cell, invoke: render_frame }, rendered }
+}
+
+priv fn render_frame(_source: u64, target: u64, mut frame: runtime.Frame) -> bool {
+    let state = frame.cells[target]
+    if state.integers[2] == std.u64.MAX { return false }
+    let window = frame.cells[state.integers[1]]
+    let sprite_data = frame.cells[state.integers[2]]
+    let image = frame.cells[state.integers[4]]
+    let scale = sprite_scale(sprite_data, image)
+    let sprite = nodes.sprite2d.Sprite2D.new(0, types.Vector2 {
+        x: sprite_data.numbers[0], y: sprite_data.numbers[1]
+    }, scale)
+    let renderer = nodes.renderer2d.Renderer2D.new(0, state.integers[0].to_u32())
+    renderer.render(window.integers[0].to_u32(), window.integers[1].to_u32(), sprite,
+        types.Texture { width: image.integers[0].to_u32(), height: image.integers[1].to_u32() },
+        frame.texels, mut frame.pixels)
+    let output = frame.cells[state.integers[3]]
+    output.integers[0] += 1
+    output.revision += 1
+    frame.cells[state.integers[3]] = output
+    false
+}
+
+priv fn sprite_scale(sprite: runtime.Cell, image: runtime.Cell) -> u32 {
+    if sprite.integers[0] > 0 { return sprite.integers[0].to_u32() }
+    std.num.max(1u32, 96 / std.num.max(image.integers[0], image.integers[1]).to_u32())
+}

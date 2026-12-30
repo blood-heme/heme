@@ -1,0 +1,20 @@
+namespace heme
+
+@derive(Copy)
+pub struct Output<T> { pub cell: u64 }
+
+@derive(Copy)
+pub struct Input<T> {
+    pub context: u64
+    pub invoke: fn(u64, u64, mut runtime.Frame) -> bool
+}
+
+pub fn Output.new<T>() -> Output<T> needs { runtime.Session } {
+    Output { cell: runtime.Session.create(runtime.Cell {}) }
+}
+
+pub fn Output.connect<T>(output: Output<T>, input: Input<T>) needs { runtime.Session } {
+    runtime.Session.react(runtime.Job { context: input.context, source: output.cell, invoke: input.invoke })
+}
+
+pub fn run() needs { runtime.Session } { runtime.Session.start() }

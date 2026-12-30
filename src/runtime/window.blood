@@ -1,0 +1,24 @@
+namespace heme
+
+pub const PRIMARY_WINDOW: u64 = 2
+
+@derive(Copy)
+pub struct Window {
+    pub cell: u64
+    pub present: Input<u64>
+}
+
+pub fn Window.new(width: u32, height: u32) -> Window needs { runtime.Session } {
+    let state = runtime.Cell {}
+    state.integers[0] = width.to_u64()
+    state.integers[1] = height.to_u64()
+    let cell = runtime.Session.create(state)
+    runtime.Session.publish(PRIMARY_WINDOW, cell)
+    Window { cell, present: Input { context: cell, invoke: present_window } }
+}
+
+priv fn present_window(source: u64, target: u64, mut frame: runtime.Frame) -> bool {
+    let count = frame.cells[source].integers[0]
+    frame.cells[target].integers[2] = count
+    true
+}

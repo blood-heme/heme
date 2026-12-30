@@ -1,0 +1,49 @@
+namespace heme.nodes.timer
+
+@repr(C)
+@derive(Copy)
+pub struct Tick {
+    pub elapsed: f64 = 0.0
+    pub delta: f64 = 0.0
+    pub index: u64 = 0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Timer {
+    pub node: heme.core.Node
+    pub interval: f64
+    pub remainder: f64 = 0.0
+    pub enabled: u32 = 1
+    pub tick: heme.core.Signal<Tick>
+}
+
+pub fn Timer.new(id: u64, interval: f64) -> Timer {
+    assert interval > 0.0
+    Timer { node: heme.core.Node { id }, interval, tick: heme.core.Signal { value: Tick {} } }
+}
+
+pub fn Timer.advance(mut timer: Timer, delta: f64) {
+    if timer.enabled == 0 || delta <= 0.0 { return }
+    timer.remainder += delta
+    if timer.remainder < timer.interval { return }
+    let steps = (timer.remainder / timer.interval).to_u64()
+    let consumed = steps.to_f64() * timer.interval
+    timer.remainder -= consumed
+    let previous = timer.tick.value
+    timer.tick.emit(Tick {
+        elapsed: previous.elapsed + consumed
+        delta: consumed
+        index: previous.index + steps
+    })
+}
+
+pub fn register(mut registry: heme.core.Registry) {
+    registry.register(heme.core.NodeType {
+        name: "Timer"
+        ports: [
+            heme.core.Port { name: "advance", kind: .Input, value_type: "Seconds" },
+            heme.core.Port { name: "tick", kind: .Output, value_type: "Tick" }
+        ]
+    })
+}

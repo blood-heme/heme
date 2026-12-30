@@ -1,0 +1,162 @@
+namespace heme.runtime
+
+// Plugin state is independent of node types. The host retains this arena across callbacks.
+@derive(Copy)
+pub struct Cell {
+    pub integers: [u64; 16] = [0; 16]
+    pub numbers: [f64; 16] = [0.0; 16]
+    pub bytes: [u8; 256] = [0; 256]
+    pub revision: u64 = 0
+}
+
+pub struct Frame {
+    pub delta: f64
+    pub cells: Vec<Cell>
+    pub texels: Vec<u32>
+    pub pixels: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Job {
+    pub context: u64
+    pub source: u64 = 0
+    pub seen: u64 = 0
+    pub invoke: fn(u64, u64, mut Frame) -> bool
+}
+
+pub service Session {
+    fn create(cell: Cell) -> u64
+    fn set_index(cell: u64, index: u64, value: u64)
+    fn drive(job: Job)
+    fn react(job: Job)
+    fn publish(key: u64, cell: u64)
+    fn resource(key: u64) -> u64
+    fn start()
+}
+
+@derive(Copy)
+pub struct Header {
+    pub cells: u64 = 0
+    pub drivers: u64 = 0
+    pub reactions: u64 = 0
+    pub resources: u64 = 0
+    pub running: bool = false
+    pub paused: bool = false
+}
+
+@derive(Copy)
+pub struct Resource { pub key: u64, pub cell: u64 }
+
+priv const CAPACITY: u64 = 64
+priv fn drivers_start() -> u64 { 64 }
+priv fn reactions_start() -> u64 { drivers_start() + CAPACITY * std.mem.size_of<Job>() }
+priv fn resources_start() -> u64 { reactions_start() + CAPACITY * std.mem.size_of<Job>() }
+priv fn cells_start() -> u64 { resources_start() + CAPACITY * std.mem.size_of<Resource>() }
+pub fn storage_size() -> u64 { cells_start() + CAPACITY * std.mem.size_of<Cell>() }
+
+pub fn initialize(address: u64) needs { std.Unsafe } { write(address, Header {}) }
+
+pub fn read_cell(address: u64, cell: u64) -> Cell needs { std.Unsafe } {
+    read<Cell>(address + cells_start() + cell * std.mem.size_of<Cell>())
+}
+
+pub fn write_cell(address: u64, cell: u64, value: Cell) needs { std.Unsafe } {
+    write(address + cells_start() + cell * std.mem.size_of<Cell>(), value)
+}
+
+pub layer Live(address: u64): Session needs { std.Unsafe } {
+    fn create(cell: Cell) -> u64 {
+        let header = read<Header>(address)
+        assert header.cells < CAPACITY
+        let id = header.cells
+        write_cell(address, id, cell)
+        header.cells += 1
+        write(address, header)
+        id
+    }
+    fn set_index(cell: u64, index: u64, value: u64) {
+        let data = read_cell(address, cell)
+        data.integers[index] = value
+        write_cell(address, cell, data)
+    }
+    fn drive(job: Job) {
+        let header = read<Header>(address)
+        assert header.drivers < CAPACITY
+        write(address + drivers_start() + header.drivers * std.mem.size_of<Job>(), job)
+        header.drivers += 1
+        write(address, header)
+    }
+    fn react(job: Job) {
+        let header = read<Header>(address)
+        assert header.reactions < CAPACITY
+        write(address + reactions_start() + header.reactions * std.mem.size_of<Job>(), job)
+        header.reactions += 1
+        write(address, header)
+    }
+    fn publish(key: u64, cell: u64) {
+        let header = read<Header>(address)
+        assert header.resources < CAPACITY
+        write(address + resources_start() + header.resources * std.mem.size_of<Resource>(), Resource { key, cell })
+        header.resources += 1
+        write(address, header)
+    }
+    fn resource(key: u64) -> u64 { lookup(address, key) }
+    fn start() {
+        let header = read<Header>(address)
+        header.running = true
+        write(address, header)
+    }
+}
+
+pub fn lookup(address: u64, key: u64) -> u64 needs { std.Unsafe } {
+    let header = read<Header>(address)
+    for i in 0..header.resources {
+        let resource = read<Resource>(address + resources_start() + i * std.mem.size_of<Resource>())
+        if resource.key == key { return resource.cell }
+    }
+    std.u64.MAX
+}
+
+pub fn step(address: u64, delta: f64, texels: [u32], mut pixels: [u32]) -> bool needs { std.Unsafe } {
+    let header = read<Header>(address)
+    if !header.running || header.paused { return false }
+    let cells: Vec<Cell> = []
+    for i in 0..header.cells { cells.push(read_cell(address, i)) }
+    let frame = Frame { delta, cells: move cells, texels: [p for p in texels], pixels: [p for p in pixels] }
+    let drivers = [read<Job>(address + drivers_start() + i * std.mem.size_of<Job>()) for i in 0..header.drivers]
+    let reactions = [read<Job>(address + reactions_start() + i * std.mem.size_of<Job>()) for i in 0..header.reactions]
+    let changed = dispatch(mut frame, drivers, mut reactions)
+    for i in 0..header.reactions {
+        write(address + reactions_start() + i * std.mem.size_of<Job>(), reactions[i])
+    }
+    for i in 0..header.cells { write_cell(address, i, frame.cells[i]) }
+    if changed { for i in 0..pixels.len() { pixels[i] = frame.pixels[i] } }
+    changed
+}
+
+pub fn pause(address: u64, paused: bool) needs { std.Unsafe } {
+    let header = read<Header>(address)
+    header.paused = paused
+    write(address, header)
+}
+
+pub fn dispatch(mut frame: Frame, drivers: [Job], mut reactions: [Job]) -> bool {
+    let changed = false
+    for job in drivers {
+        let invoke = job.invoke
+        changed = invoke(job.source, job.context, mut frame) || changed
+    }
+    for _round in 0..reactions.len() {
+        let delivered = false
+        for job in mut reactions {
+            let revision = frame.cells[job.source].revision
+            if revision == job.seen { continue }
+            job.seen = revision
+            let invoke = job.invoke
+            changed = invoke(job.source, job.context, mut frame) || changed
+            delivered = true
+        }
+        if !delivered { break }
+    }
+    changed
+}

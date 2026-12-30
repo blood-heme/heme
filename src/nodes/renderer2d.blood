@@ -1,0 +1,59 @@
+namespace heme.nodes.renderer2d
+
+@repr(C)
+@derive(Copy)
+pub struct Renderer2D {
+    pub node: heme.core.Node
+    pub background: u32
+    pub rendered: heme.core.Signal<u64>
+}
+
+pub fn Renderer2D.new(id: u64, background: u32) -> Renderer2D {
+    Renderer2D { node: heme.core.Node { id }, background, rendered: heme.core.Signal { value: 0 } }
+}
+
+pub fn Renderer2D.render(mut renderer: Renderer2D, width: u32, height: u32,
+    sprite: heme.nodes.sprite2d.Sprite2D, texture: heme.types.Texture,
+    texels: [u32], mut pixels: [u32]) {
+    assert pixels.len() == width.to_u64() * height.to_u64()
+    assert texels.len() == texture.width.to_u64() * texture.height.to_u64()
+    for pixel in mut pixels { pixel = renderer.background }
+    let left = sprite.position.value.x.to_i64()
+    let top = sprite.position.value.y.to_i64()
+    for sy in 0..texture.height.to_u64() {
+        for sx in 0..texture.width.to_u64() {
+            let color = texels[sy * texture.width.to_u64() + sx]
+            let alpha = color >> 24
+            if alpha == 0 { continue }
+            for dy in 0..sprite.scale.to_u64() {
+                let y = top + (sy * sprite.scale.to_u64() + dy).to_i64()
+                if y < 0 || y >= height.to_i64() { continue }
+                for dx in 0..sprite.scale.to_u64() {
+                    let x = left + (sx * sprite.scale.to_u64() + dx).to_i64()
+                    if x < 0 || x >= width.to_i64() { continue }
+                    let index = y.to_u64() * width.to_u64() + x.to_u64()
+                    pixels[index] = blend(color, pixels[index], alpha)
+                }
+            }
+        }
+    }
+    renderer.rendered.emit(renderer.rendered.value + 1)
+}
+
+priv fn blend(source: u32, destination: u32, alpha: u32) -> u32 {
+    let inverse = 255 - alpha
+    let r = ((source & 255) * alpha + (destination & 255) * inverse) / 255
+    let g = (((source >> 8) & 255) * alpha + ((destination >> 8) & 255) * inverse) / 255
+    let b = (((source >> 16) & 255) * alpha + ((destination >> 16) & 255) * inverse) / 255
+    heme.types.rgba(r, g, b, 255)
+}
+
+pub fn register(mut registry: heme.core.Registry) {
+    registry.register(heme.core.NodeType {
+        name: "Renderer2D"
+        ports: [
+            heme.core.Port { name: "render", kind: .Input, value_type: "Sprite2D" },
+            heme.core.Port { name: "rendered", kind: .Output, value_type: "Frame" }
+        ]
+    })
+}

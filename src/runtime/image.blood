@@ -1,0 +1,18 @@
+namespace heme
+
+pub const PRIMARY_IMAGE: u64 = 1
+
+@derive(Copy)
+pub struct Image { pub cell: u64 }
+
+pub fn Image.png(path: str) -> Image needs { runtime.Session } {
+    assert path.len() <= 256
+    let state = runtime.Cell {}
+    state.integers[0] = 16
+    state.integers[1] = 16
+    state.integers[2] = path.len()
+    for i in 0..path.len() { state.bytes[i] = path.byte(i) }
+    let cell = runtime.Session.create(state)
+    runtime.Session.publish(PRIMARY_IMAGE, cell)
+    Image { cell }
+}

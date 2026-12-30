@@ -1,0 +1,7 @@
+namespace heme.core
+
+@repr(C)
+@derive(Copy)
+pub struct Node {
+    pub id: u64
+}

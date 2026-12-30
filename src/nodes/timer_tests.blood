@@ -1,0 +1,14 @@
+namespace heme.nodes.timer
+
+test "timer preserves remainder and coalesces overdue ticks" {
+    let timer = Timer.new(1, 0.25)
+    timer.advance(0.125)
+    assert timer.tick.revision == 0
+    timer.advance(0.5)
+    assert timer.tick.value.index == 2
+    assert timer.tick.value.elapsed == 0.5
+    assert timer.remainder == 0.125
+    timer.enabled = 0
+    timer.advance(1.0)
+    assert timer.tick.value.index == 2
+}

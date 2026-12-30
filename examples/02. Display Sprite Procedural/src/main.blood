@@ -1,0 +1,14 @@
+namespace display_sprite_procedural
+
+priv fn main() needs { heme.runtime.Session } {
+    let window = heme.Window.new(640, 400)
+    let renderer = heme.Renderer2D.new(window)
+    let image = heme.Image.png("assets/sprite.png")
+    let timer = heme.Timer.new(1.0 / 60.0)
+
+    let _sprite = demo_motion.BobbingSprite.new(renderer, image, timer.tick)
+    timer.tick.connect(renderer.render)
+    renderer.rendered.connect(window.present)
+
+    heme.run()
+}

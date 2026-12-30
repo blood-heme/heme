@@ -1,0 +1,10 @@
+Package {
+    name: "heme.png"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "heme", allow_ffi: true, source: .Path { path: "../.." }, caps: [] },
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+}

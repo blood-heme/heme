@@ -1,0 +1,38 @@
+namespace heme
+
+@derive(Copy)
+pub struct Sprite2D { pub cell: u64 }
+
+pub fn Sprite2D.new(renderer: Renderer2D, image: Image) -> Sprite2D needs { runtime.Session } {
+    let state = runtime.Cell {}
+    state.numbers[0] = 272.0
+    state.numbers[1] = 152.0
+    state.integers[1] = renderer.cell
+    let cell = runtime.Session.create(state)
+    runtime.Session.set_index(renderer.cell, 2, cell)
+    runtime.Session.set_index(renderer.cell, 4, image.cell)
+    Sprite2D { cell }
+}
+
+pub fn Sprite2D.position(sprite: Sprite2D, frame: runtime.Frame) -> types.Vector2 {
+    let data = frame.cells[sprite.cell]
+    types.Vector2 { x: data.numbers[0], y: data.numbers[1] }
+}
+
+pub fn Sprite2D.set_position(sprite: Sprite2D, mut frame: runtime.Frame, value: types.Vector2) {
+    frame.cells[sprite.cell].numbers[0] = value.x
+    frame.cells[sprite.cell].numbers[1] = value.y
+    frame.cells[sprite.cell].revision += 1
+}
+
+pub fn Sprite2D.centered_position(sprite: Sprite2D, frame: runtime.Frame) -> types.Vector2 {
+    let data = frame.cells[sprite.cell]
+    let renderer = frame.cells[data.integers[1]]
+    let window = frame.cells[renderer.integers[1]]
+    let image = frame.cells[renderer.integers[4]]
+    let scale = sprite_scale(data, image).to_f64()
+    types.Vector2 {
+        x: (window.integers[0].to_f64() - image.integers[0].to_f64() * scale) / 2.0
+        y: (window.integers[1].to_f64() - image.integers[1].to_f64() * scale) / 2.0
+    }
+}

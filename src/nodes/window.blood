@@ -1,0 +1,28 @@
+namespace heme.nodes.window
+
+@repr(C)
+@derive(Copy)
+pub struct Window {
+    pub node: heme.core.Node
+    pub width: u32
+    pub height: u32
+    pub presented: heme.core.Signal<u64>
+}
+
+pub fn Window.new(id: u64, width: u32, height: u32) -> Window {
+    Window { node: heme.core.Node { id }, width, height, presented: heme.core.Signal { value: 0 } }
+}
+
+pub fn Window.present(mut window: Window, frame: u64) {
+    window.presented.emit(frame)
+}
+
+pub fn register(mut registry: heme.core.Registry) {
+    registry.register(heme.core.NodeType {
+        name: "Window"
+        ports: [
+            heme.core.Port { name: "present", kind: .Input, value_type: "Frame" },
+            heme.core.Port { name: "presented", kind: .Output, value_type: "Frame" }
+        ]
+    })
+}

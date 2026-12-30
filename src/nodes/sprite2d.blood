@@ -1,0 +1,20 @@
+namespace heme.nodes.sprite2d
+
+@repr(C)
+@derive(Copy)
+pub struct Sprite2D {
+    pub node: heme.core.Node
+    pub position: heme.core.Property<heme.types.Vector2>
+    pub scale: u32 = 1
+}
+
+pub fn Sprite2D.new(id: u64, position: heme.types.Vector2, scale: u32) -> Sprite2D {
+    Sprite2D { node: heme.core.Node { id }, position: heme.core.Property.new(position), scale }
+}
+
+pub fn register(mut registry: heme.core.Registry) {
+    registry.register(heme.core.NodeType {
+        name: "Sprite2D"
+        ports: [heme.core.Port { name: "position", kind: .Property, value_type: "Vector2" }]
+    })
+}

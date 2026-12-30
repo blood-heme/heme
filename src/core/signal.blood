@@ -1,0 +1,26 @@
+namespace heme.core
+
+// Signals retain the latest emission. Each connection owns its delivery cursor.
+@repr(C)
+@derive(Copy)
+pub struct Signal<T> {
+    pub value: T
+    pub revision: u64 = 0
+}
+
+pub fn Signal.emit<T: std.Copy>(mut signal: Signal<T>, value: T) {
+    signal.value = value
+    signal.revision += 1
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Connection {
+    pub revision: u64 = 0
+}
+
+pub fn Connection.poll<T: std.Copy>(mut connection: Connection, signal: Signal<T>) -> Option<T> {
+    if connection.revision == signal.revision { return .None }
+    connection.revision = signal.revision
+    .Some(signal.value)
+}

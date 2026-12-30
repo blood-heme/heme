@@ -1,0 +1,18 @@
+namespace heme.core
+
+@repr(C)
+@derive(Copy)
+pub struct Property<T> {
+    pub value: T
+    pub on_change: Signal<T>
+}
+
+pub fn Property.new<T: std.Copy>(value: T) -> Property<T> {
+    Property { value, on_change: Signal { value } }
+}
+
+pub fn Property.set<T: std.Copy + std.Eq>(mut property: Property<T>, value: T) {
+    if property.value == value { return }
+    property.value = value
+    property.on_change.emit(value)
+}

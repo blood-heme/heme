@@ -1,0 +1,13 @@
+namespace heme.types
+
+// Pixel storage belongs to the caller; both hosts use packed RGBA8 texels.
+@repr(C)
+@derive(Copy)
+pub struct Texture {
+    pub width: u32
+    pub height: u32
+}
+
+pub fn rgba(r: u32, g: u32, b: u32, a: u32) -> u32 {
+    r | (g << 8) | (b << 16) | (a << 24)
+}

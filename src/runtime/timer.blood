@@ -1,0 +1,45 @@
+namespace heme
+
+@derive(Copy)
+pub struct Timer { pub tick: Output<nodes.timer.Tick> }
+
+pub fn Timer.new(interval: f64) -> Timer needs { runtime.Session } {
+    assert interval > 0.0
+    let tick = Output.new<nodes.timer.Tick>()
+    let clock = runtime.Session.create(clock_state(interval, tick.cell))
+    runtime.Session.drive(runtime.Job { context: clock, invoke: advance_clock })
+    Timer { tick }
+}
+
+priv fn advance_clock(_source: u64, clock: u64, mut frame: runtime.Frame) -> bool {
+    let state = frame.cells[clock]
+    let timer = nodes.timer.Timer.new(clock, state.numbers[0])
+    timer.remainder = state.numbers[1]
+    timer.tick.value = nodes.timer.Tick { elapsed: state.numbers[2], index: state.integers[1] }
+    timer.advance(frame.delta)
+    state.numbers[1] = timer.remainder
+    state.numbers[2] = timer.tick.value.elapsed
+    state.integers[1] = timer.tick.value.index
+    frame.cells[clock] = state
+    if timer.tick.revision > 0 {
+        let output = frame.cells[state.integers[0]]
+        output.numbers[0] = timer.tick.value.elapsed
+        output.numbers[1] = timer.tick.value.delta
+        output.integers[0] = timer.tick.value.index
+        output.revision += 1
+        frame.cells[state.integers[0]] = output
+    }
+    false
+}
+
+priv fn clock_state(interval: f64, output: u64) -> runtime.Cell {
+    let state = runtime.Cell {}
+    state.numbers[0] = interval
+    state.integers[0] = output
+    state
+}
+
+pub fn Timer.read_tick(source: u64, frame: runtime.Frame) -> nodes.timer.Tick {
+    let data = frame.cells[source]
+    nodes.timer.Tick { elapsed: data.numbers[0], delta: data.numbers[1], index: data.integers[0] }
+}

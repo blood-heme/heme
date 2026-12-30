@@ -1,0 +1,32 @@
+namespace heme.core
+
+@derive(Copy, Eq)
+pub enum PortKind { Input, Property, Output }
+
+pub struct Port {
+    pub name: str
+    pub kind: PortKind
+    pub value_type: str
+}
+
+pub struct NodeType {
+    pub name: str
+    pub ports: Vec<Port>
+}
+
+pub struct Registry {
+    pub types: Vec<NodeType>
+}
+
+pub fn Registry.new() -> Registry { Registry { types: [] } }
+
+pub fn Registry.register(mut registry: Registry, move node_type: NodeType) {
+    registry.types.push(move node_type)
+}
+
+pub fn Registry.contains(registry: Registry, name: str) -> bool {
+    for node_type in registry.types {
+        if node_type.name == name { return true }
+    }
+    false
+}
