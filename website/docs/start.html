@@ -1,0 +1,13 @@
+<p>HEME is a game and multimedia engine written in Blood. Try the <a href="/demo/">playable demo</a> in a desktop browser, or use the Mac editor to see how the game works.</p>
+<h2>Play Ion Wake</h2><p>Use a keyboard and mouse. Click inside the game to start and enable audio. Move with <b>WASD</b>, aim with the mouse and hold the left button to fire. Destroy five drones, then press <b>Space</b> to spend the charge and clear the arena.</p>
+<p>The demo needs WebGPU and WebAssembly JS Promise Integration (JSPI). If your browser can’t run it, <a href="/ion.mp4">watch the eight-second clip</a>.</p>
+<h2>Open the editor</h2><p>The desktop alpha targets Apple Silicon. The following steps require access to the HEME source checkout. Install Blood, Apple Command Line Tools, Homebrew LLVM 19 and LLD. From the project root, run</p>
+<pre><code>blood toolchain install 0.0.30
+./heme editor "examples/13. Ion Wake"</code></pre>
+<p>Choose <b>Interact</b> to send input to the game. Switch to <b>Edit</b> to select objects. The Scene panel lists authored fixtures and live instances. Select a node to see its properties in the inspector.</p>
+<img src="/editor.png" alt="Ion Wake in the editor with the Scene panel on the left and inspector on the right">
+<h2>Build a first scene</h2><ol>
+<li>Choose <b>File → New</b>. In the empty scene, add a Window, Renderer and Timer from <b>Node → Add</b>.</li>
+<li>Open Graph. Make sure <code>Timer.tick</code> connects to <code>Renderer.render</code> and <code>Renderer.rendered</code> connects to <code>Window.present</code>. Drag between the ports to add any missing link.</li>
+<li>Change the Renderer’s <b>BG Color</b>. Start playback to see the new color. Pause and use Step to advance one frame.</li>
+<li>Save into a project folder. Keep the scene files and shared resources together with <code>project.heme</code>.</li></ol>

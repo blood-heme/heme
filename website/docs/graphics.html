@@ -1,0 +1,11 @@
+<p>A texture supplies pixels. A shader describes how to shade them. A material combines a shader with parameters and a list of sampler inputs.</p>
+<h2>Draw a sprite</h2><ol><li>Open Resources and create a Texture. Replace the white placeholder with a PNG.</li><li>Add a Sprite2D and choose the texture in its inspector. Connect the sprite output to the Renderer’s renderables array.</li><li>Set both origin components to <code>0.5</code> to scale around the center. Set the position to the center of the stage.</li></ol>
+<h2>Share a material</h2><p>Create a Material in Resources. Start with Grayscale or Posterize to see the effect clearly. Assign it to the sprite. Editing this resource updates every object that uses it.</p>
+<p>Add textures with <b>+ Sampler</b>. A slot’s position determines its sampler index. Override an individual slot on the object to reuse the material with a different texture. A resolved slot zero takes precedence over the object’s texture.</p>
+<h2>Write a shader</h2><p>Create a Shader in Resources and edit its WGSL source. This fragment exposes a numeric control named <code>amount</code>.</p>
+<pre><code>fn shade(color: vec4f, uv: vec2f, amount: f32) -&gt; vec4f {
+    let gain = 1.0 - amount * uv.y;
+    return vec4f(color.rgb * gain, color.a);
+}</code></pre>
+<p>Choose the shader on a material. Increase amount from zero to one to darken the bottom of the image. Bind a changing number to animate the falloff. Custom shaders require Metal or WebGPU.</p>
+<h2>Render in 3D</h2><p>Connect a Primitive’s Mesh to a Mesh Instance and its Renderable to the Renderer. Assign a material to the instance. Add a Light and connect a Camera to control perspective or orthographic projection.</p>

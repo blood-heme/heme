@@ -1,0 +1,7 @@
+<p>Make a burst of sparks and a short impact sound with one click. The same event can launch both effects.</p>
+<h2>Set up the emitter</h2><ol><li>In a running scene with a Renderer, add <b>2D → ParticleEmitter2D</b>. Check its Renderable connection. Position it in the center of the window.</li><li>Set particles per second to <b>0</b> for a burst only. Try a count of 28, lifetime of 0.64 seconds, speed of 370 and drag of 3.2.</li><li>Choose a soft transparent texture and a tinted material. Set start size to 34 pixels and end size to 8. With no texture the default particle is a square.</li><li>Add a Click node and connect <code>clicked</code> to <code>burst</code>. In Interact mode, click the stage.</li></ol>
+<h2>Layer an impact</h2><p>Add Pitch Sweep and Noise Burst under Audio. Connect the same Click event to each <code>play</code> input. Keep gain low as the sounds overlap.</p>
+<pre><code>Pitch Sweep   234 → 42 Hz    0.214 s   gain 0.18
+Noise Burst  4100 → 185 Hz   0.289 s   gain 0.31</code></pre>
+<p>Pitch Sweep changes oscillator frequency. Noise Burst moves the cutoff of a low-pass filter. Both generate mono samples at 24 kHz. For a sustained sound, use Tone and control its gain.</p>
+<h2>Inspect the demo</h2><p>Open Ion Wake and select a Debris node. The drone’s position drives the emitter, and its fade value triggers the burst when it crosses above zero. The wave engine also increments an event counter bound to the sounds’ Trigger count fields. The grid shader handles distortion while the emitter simulates each fragment.</p>

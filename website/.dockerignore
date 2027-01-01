@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!nginx.conf
+!generate.mjs
+!home.html
+!docs/
+!public/

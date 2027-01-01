@@ -1,0 +1,16 @@
+<p>Use a Lua Script for behavior that belongs to a scene. Package reusable nodes and editor tools as Blood modules.</p>
+<h2>Drive a value with Lua</h2><p>Create a Lua resource, choose Edit source and enter this script. Add a Lua Script node, select the resource and connect the Timer’s tick output to the script’s tick input.</p>
+<pre><code>properties = { speed = Number(2) }
+inputs = { tick = Tick }
+outputs = { scale = Number }
+state = { phase = Number(0) }
+
+function tick(delta)
+    phase = phase + speed * delta
+    emit("scale", 1 + 0.25 * math.sin(phase))
+end</code></pre>
+<p>Bind <code>scale</code> to Sprite2D’s Scale. The sprite now pulses between 0.75 and 1.25. Each node has its own Lua state, even when two nodes share a script resource.</p>
+<h2>Build a Blood module</h2><p>A <code>.hemod</code> is a ZIP archive containing a module manifest and compiled code. Start with the Remap example in a HEME checkout.</p>
+<pre><code>./heme module contrib/remap</code></pre>
+<p>Open <b>File → Settings</b> and select Modules. Install <code>contrib/remap/build/module/remap_module.hemod</code> globally or add it to one project. Project settings can disable a global module locally.</p>
+<p>Only load native modules from a trusted source. Use the same HEME revision and Blood 0.0.30 toolchain as the host. Rebuild old archives after a native ABI change.</p>

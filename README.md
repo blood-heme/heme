@@ -1,5 +1,7 @@
 # HEME
 
+The [website](website/README.md) includes [engine guides](website/docs/), the playable Ion Wake demo and container deployment instructions.
+
 A library-first multimedia engine in Blood. Applications create nodes, connect
 outputs to inputs, and call `heme.run()`. HEME owns timer scheduling, event
 delivery, rendering, and the platform loop. An optional Blood UI editor lives

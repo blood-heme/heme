@@ -1,0 +1,9 @@
+<p>A node exposes an object’s properties and operations. An event tells another object when to act. A binding keeps a value in sync.</p>
+<h2>Connect a frame</h2><pre><code>Timer.tick         → Renderer.render
+Sprite.sprite      → Renderer.renderables
+Renderer.rendered  → Window.present</code></pre>
+<p>The renderer collects objects through an ordered array of Renderables. Drag into the empty slot to append another object. Drag a populated slot to change draw order. Sprites and mesh instances can share a renderer.</p>
+<h2>Bind a property</h2><p>Hold Control while hovering over a node to reveal its ports. Drag an output to a compatible input. An existing binding keeps the port visible. Use the inspector’s link control to expose a property before connecting it.</p>
+<p>For example, connect a Vector 4 to the renderer’s background color. Set the components to <code>0.05, 0.12, 0.24, 1</code> for an opaque dark blue. Color and Vector 4 share a registered conversion.</p>
+<h2>Check what changed</h2><p>Hover over a port to inspect its current value, or pin it to watch it while you edit. Open Activity to trace deliveries. A steady binding can stay quiet while Tick keeps arriving. Changing the target independently causes the binding to reapply its source.</p>
+<p>If the preview is blank, check that the active scene is loaded, playback is running and the render and present event links are both connected.</p>

@@ -1,0 +1,9 @@
+<p>A scene is a reusable graph stored in the project. It can run without a window, or open its own stage each time it loads.</p>
+<h2>Choose a startup scene</h2><p>Create a Scene in Resources, give it a name and choose it as the startup scene. Textures, materials, shaders, fonts and render textures are shared across the project. Each live copy of a scene has its own node state.</p>
+<h2>Spawn several copies</h2><ol><li>Create a scene for one enemy. Expose the properties a parent should control, such as position, and publish its Renderable output.</li>
+<li>In the parent, add <b>Scene → Scene Spawner</b>. Choose the enemy scene and connect its Renderable output to the main Renderer.</li>
+<li>Raise <b>Spawn</b> from zero to one. Return to zero before triggering again. For a stream of spawn events use <b>Spawn on Tick</b> instead.</li>
+<li>Read <b>Last ID</b> after spawning. Assign that ID to <b>Target ID</b> to change a particular copy. Apply updates with <b>Apply</b> and remove the copy with <b>Destroy</b>.</li></ol>
+<p>Target ID zero follows the newest surviving instance. The render output still includes every live copy. The Scene panel distinguishes authored Stage Fixtures from runtime Instances.</p>
+<h2>Give a scene its own window</h2><p>Add a Window to the child and route its frames there. Each instance gets a separate surface in the editor and its own window in the desktop player. Unloading the instance closes its window. All windows share one simulation step.</p>
+<p>Resizing fits the game inside the window and preserves its aspect ratio. Pointer coordinates are mapped back to the game’s original dimensions.</p>
