@@ -7,6 +7,12 @@ pub struct Staged {
     pub package: str
 }
 
+pub fn player_title(project: Staged) -> str needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(project.application,"player-title")
+    if exists(path) { return read_text(path)? }
+    project.package.replace("_"," ")
+}
+
 // Read only string-valued manifest fields; Blood still validates the rewritten manifest.
 priv fn string_field(text: str, field: str, offset: u64) -> Option<(u64, u64, str)> {
     let at = text.find_from("$field:", offset) ?? return .None
@@ -105,13 +111,78 @@ pub fn stage(root: str, application: Package, packages: Vec<Package>) -> Staged 
         members.push(std.json.encode("packages/${package.name}"))
     }
     let member_text = std.text.join(members, ", ")
-    write_text(std.path.join(workspace, "workspace.blood"), "Workspace { members: [$member_text], toolchain: \"0.0.24\" }\n")?
+    write_text(std.path.join(workspace, "workspace.blood"), "Workspace { members: [$member_text], toolchain: \"0.0.30\" }\n")?
     let lock = project_lock(original) ?? std.path.join(root, "package.lock")
     if exists(lock) { copy_file(lock, std.path.join(workspace, "package.lock"))? }
     let generated = std.path.join(workspace, "packages/${application.name}/generated")
     mkdir(generated)?
     let bootstrap = read_text(std.path.join(root, "modules/app/templates/host.blood"))?
         .replace("__PACKAGE__", application.name)
+    let unicode = application.name == "scene_player" && exists("$original/font-mode") && read_text("$original/font-mode")? == "unicode"
+    bootstrap.push(read_text("$root/modules/app/templates/live.blood")?.replace("__FONTS__",if unicode { "PlayerFonts" } else { "heme.NoFonts" }))
+    if application.name == "scene_player" && exists("$original/assets/scene.json") {
+        bootstrap = bootstrap.replace("heme.runtime.dispose(address)","release_scene(address); heme.runtime.dispose(address)").replace("heme.app.image_size","image_size").replace("heme.app.load_sprite","load_sprite").replace("heme.app.asset_path","asset_path")
+        bootstrap = bootstrap.replace("__PREPARE__","heme.runtime.initialize(address)")
+    } else {
+        bootstrap = bootstrap.replace("__PREPARE__","host_init(address)")
+        bootstrap.push(read_text("$root/modules/app/templates/standalone.blood")?)
+    }
     write_text(std.path.join(generated, "host.blood"), bootstrap)?
     Staged { workspace, application: original, output, package: application.name.clone() }
+}
+
+// Editors are ordinary Blood executables. Stage dependencies without the app host bootstrap.
+pub fn stage_editor(root: str, application: Package, packages: Vec<Package>) -> Staged needs { std.sys.Fs } fails { Error } {
+    stage_native(root, application, packages, "editor")?
+}
+
+pub fn stage_native(root: str, application: Package, packages: Vec<Package>, kind: str) -> Staged needs { std.sys.Fs } fails { Error } {
+    let output = std.path.join(application.directory, "build/$kind")
+    let workspace = std.path.join(output, "workspace")
+    reset_directory(workspace)?
+    mkdir(std.path.join(workspace, "packages"))?
+    let members: Vec<str> = []
+    stage_sdk(packages,"$workspace/packages")?
+    for package in packages {
+        members.push(std.json.encode("packages/${package.name}"))
+    }
+    write_text(std.path.join(workspace, "workspace.blood"), "Workspace { members: [${std.text.join(members, ", ")}], toolchain: \"0.0.30\" }\n")?
+    let lock = project_lock(application.directory) ?? std.path.join(root, "package.lock")
+    if exists(lock) { copy_file(lock, std.path.join(workspace, "package.lock"))? }
+    Staged { workspace, output, application: application.directory.clone(), package: application.name.clone() }
+}
+
+priv fn copy_support(source: str, destination: str) needs { std.sys.Fs } fails { Error } {
+    mkdir(destination)?
+    for entry in list(source)? {
+        if entry.name.starts_with(".") || entry.name == "build" || entry.name == "dist" || entry.name == "out" || entry.name == "target" || entry.name == "node_modules" { continue }
+        let from = std.path.join(source, entry.name)
+        let to = std.path.join(destination, entry.name)
+        if entry.kind is .Dir {
+            if exists(std.path.join(from, "package.blood")) { continue }
+            copy_support(from, to)?
+        } else if !entry.name.ends_with(".blood") && entry.name != "package.lock" { copy_file(from, to)? }
+    }
+}
+
+pub fn package_entry(manifest: str, name: str) -> str {
+    if string_field(manifest, "entry", 0) is .Some(field) { field.2.clone() } else { "$name.main" }
+}
+
+pub fn package_version(text: str, name: str) -> str fails { Error } {
+    let .Some(field) = string_field(text,"version",0) else { fail .Message("Add a semantic version to $name/package.blood.") }
+    if field.0 > (text.find_from("deps:",0) ?? text.len()) || !heme.modules.valid_version(field.2) {
+        fail .Message("Expected a semantic package version for $name.")
+    }
+    field.2
+}
+
+pub fn stage_sdk(packages: Vec<Package>,destination_root: str) needs { std.sys.Fs } fails { Error } {
+    for package in packages {
+        let destination = std.path.join(destination_root, package.name)
+        copy_sources(std.path.join(package.directory, package.src), std.path.join(destination, "sources"))?
+        if package.name != "heme" { copy_support(package.directory, destination)? }
+        let manifest = stage_manifest(read_text(std.path.join(package.directory, "package.blood"))?, package.directory, packages, false)?
+        write_text(std.path.join(destination, "package.blood"), manifest)?
+    }
 }

@@ -1,0 +1,35 @@
+namespace heme.editor
+
+@derive(Copy)
+pub struct ProjectedPoint {
+    pub center: ui.canvas.Pt
+    // World units per UI point at this depth.
+    pub units: f64
+    pub depth: bool = false
+}
+
+pub fn Viewport.project2d(v: Viewport,x: f64,y: f64) -> Option<ProjectedPoint> {
+    if v.pixels.width == 0 || v.pixels.height == 0 || v.size.w <= 0.0 || v.size.h <= 0.0 { return .None }
+    let factor = v.size.w.to_f64()/v.pixels.width.to_f64()
+    .Some(ProjectedPoint { center: ui.canvas.Pt.new((x*factor).to_f32(),(y*factor).to_f32()),units: 1.0/factor })
+}
+
+pub fn Viewport.project3d(v: Viewport,p: heme.types.Vector3,view: heme.View3D) -> Option<ProjectedPoint> {
+    if view.focal > 0.0 && p.z >= view.z { return .None }
+    let zoom = if view.focal > 0.0 { view.focal/(view.z-p.z) } else { view.zoom }
+    if zoom <= 0.0 { return .None }
+    let x = v.pixels.width.to_f64()*0.5+(p.x-view.x)*zoom
+    let y = v.pixels.height.to_f64()*0.5+(p.y-view.y)*zoom
+    let point = v.project2d(x,y)?
+    .Some(ProjectedPoint { center: point.center,units: point.units/zoom,depth: true })
+}
+
+pub fn tool_initial(s: State,reference: FieldRef) -> Option<heme.schema.Value> {
+    for edit in s.tooling.originals { if edit.field == reference { return .Some(edit.value.clone()) } }
+    read_field(s,reference)
+}
+
+pub fn ToolReply.set_role(mut reply: ToolReply,s: State,n: Node,role: str,value: heme.schema.Value) {
+    let field = tool_field(s,n,role) ?? return
+    reply.edits.push(ToolEdit { field,value: value.clone() })
+}

@@ -1,0 +1,57 @@
+namespace heme.schema
+
+// Wire values without a dedicated Blood storage struct.
+@derive(ValueType)
+@ValueType(id: "heme.any", label: "Any")
+pub struct AnyType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.number", label: "Number", editor: "heme.control.number")
+pub struct NumberType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.text", label: "Text", editor: "heme.control.text")
+pub struct TextType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.bool", label: "Boolean", editor: "heme.control.bool")
+pub struct BoolType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.render_texture", label: "Render Texture", editor: "heme.control.resource", empty_label: "Window")
+pub struct RenderTextureType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.tick", label: "Tick", editor: "heme.control.tick")
+pub struct TickType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.frame", label: "Frame")
+pub struct FrameType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.projection", label: "Projection", editor: "heme.control.choice", choices: "Orthographic|Perspective")
+pub struct ProjectionType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.scene.resource", label: "Scene", editor: "heme.control.scene")
+pub struct SceneType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.scene.spawner_ref", label: "Spawner")
+pub struct SpawnerType {}
+
+@derive(ValueType)
+@ValueType(id: "heme.color",label: "Color",base: "heme.vector4",accept_base: true,columns: 4, editor: "heme.control.color")
+pub struct ColorChannels {
+    @ValueType(label: "R", min: 0, max: 255)
+    pub r: u8
+    @ValueType(label: "G", min: 0, max: 255)
+    pub g: u8
+    @ValueType(label: "B", min: 0, max: 255)
+    pub b: u8
+    @ValueType(label: "A", min: 0, max: 255)
+    pub a: u8
+}
+
+pub fn text_type() -> Type { ValueType.contract<TextType>() }

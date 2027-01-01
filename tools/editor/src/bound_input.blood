@@ -1,0 +1,28 @@
+namespace heme.editor
+
+pub fn bound_input(s: State, reference: FieldRef, key: str, label: str, height: f32, mut v: ui.View<Msg>, st: Styles) -> bool {
+    let .Some(source) = binding_source(s, reference) else { return false }
+    let style = v.lookup_style(st.field)
+    style.bg = .Some(ink(0x19272e))
+    style.color = .Some(ink(0x91aaa9))
+    let base = v.style(style)
+    let linked_style = drop_style(s, reference, mut v, base)
+    let name = if inactive_binding(s, reference) is .Some(link) { inactive_binding_label(s, link) } else { field_name(s, source) }
+    v.text_field(key, label, ui.TextField { read_only: true, value: name },
+        ui.FieldSpec { h: .Fixed { pt: height }, style: linked_style }) { move _change => .Noop }
+    v.on_input { move event =>
+        match event.kind {
+            .Down { button: .Left, clicks } => {
+                if clicks >= 2 { .Send(.Unbind(reference)) }
+                else if event.mods.cmd || event.mods.ctrl { .Send(.TransferInput { source: .Field(reference), event: move event }) }
+                else { .Take }
+            },
+            .Key { key: .Escape, .. } => .Pass,
+            .Key { key: .Tab, .. } => .Pass,
+            .Key { .. } => .Take,
+            .Text { .. } => .Take,
+            _ => .Pass
+        }
+    }
+    true
+}

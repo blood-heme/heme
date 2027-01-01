@@ -1,0 +1,103 @@
+namespace heme.modules.web
+
+pub const API: u64 = 1
+@derive(std.Json)
+pub struct Cell { pub live: str = "0", pub integers: Vec<str>, pub numbers: Vec<f64>, pub bytes: Vec<u8>, pub revision: str = "0" }
+@derive(std.Json)
+pub struct Frame {
+    pub scripts: Vec<heme.script.Asset> = []
+    pub delta: f64 = 0.0
+    pub cells: Vec<Cell> = []
+    pub texels: Vec<u32> = []
+    pub pixels: Vec<u32> = []
+    pub target_window: Option<u64> = .None
+}
+@derive(std.Json)
+pub struct Field {
+    pub display: heme.schema.Presentation = heme.schema.Presentation {}
+    pub group: str = ""
+    pub hidden: str = ""
+    pub role: str = ""
+    pub choices: Vec<str> = []
+    pub key: str, pub label: str, pub type_id: str
+    pub min: Option<f64>, pub max: Option<f64>, pub step: f64
+    pub integer: bool, pub read_only: bool, pub span: u64
+    pub value: heme.schema.Value
+}
+@derive(std.Json)
+pub struct Property { pub label: str, pub field: Field, pub members: Vec<Field>, pub columns: u64, pub inline_members: bool, pub related: Vec<str> }
+@derive(std.Json)
+pub struct Port { pub name: str, pub input: bool, pub kind: str, pub type_label: str, pub color: u32, pub cell: u64, pub many: bool, pub exclusive: bool, pub callable: bool, pub association: bool }
+@derive(std.Json)
+pub struct Action { pub label: str, pub field: str, pub command: str }
+@derive(std.Json)
+pub struct Description { pub kind: str, pub label: str, pub name: str, pub cell: u64, pub capabilities: Map<str, u64>, pub composite: bool, pub properties: Vec<Property>, pub ports: Vec<Port>, pub actions: Vec<Action> }
+@derive(std.Json)
+pub struct NodeType { pub id: str, pub label: str, pub category: str, pub cells: u64 }
+@derive(std.Json)
+pub struct Conversion { pub other: str, pub incoming: bool, pub explicit: bool }
+@derive(std.Json)
+pub struct ValueType { pub display: heme.schema.Presentation, pub members: Vec<heme.schema.Hint>, pub id: str, pub label: str, pub base: str, pub accept_base: bool, pub conversions: Vec<Conversion> }
+@derive(std.Json)
+pub struct Link { pub source: u64, pub output: str, pub target: u64, pub input: str }
+@derive(std.Json)
+pub struct Request {
+    pub explicit: bool = false
+    pub api: u64 = API
+    pub op: str
+    pub kind: str = ""
+    pub cell: u64 = 0
+    pub source: u64 = 0
+    pub key: str = ""
+    pub member: Option<str> = .None
+    pub value: Option<heme.schema.Value> = .None
+    pub selected: u64 = std.u64.MAX
+    pub defaults: Map<str, u64> = Map.new()
+    pub nodes: Vec<Description> = []
+    pub frame: Frame = Frame {}
+    pub seen: Vec<u64> = []
+}
+@derive(std.Json)
+pub struct Response {
+    pub value: Option<heme.schema.Value> = .None
+    pub api: u64 = API
+    pub ok: bool = true
+    pub error: str = ""
+    pub changed: bool = false
+    pub command: str = ""
+    pub nodes: Vec<NodeType> = []
+    pub types: Vec<ValueType> = []
+    pub node: Option<Description> = .None
+    pub frame: Option<Frame> = .None
+    pub links: Vec<Link> = []
+    pub seen: Vec<u64> = []
+}
+
+pub fn snapshot_cell(cell: heme.runtime.Cell) -> Cell { Cell { live: "${cell.live}",integers: ["$n" for n in cell.integers], numbers: [n for n in cell.numbers], bytes: [b for b in cell.bytes], revision: "${cell.revision}" } }
+pub fn snapshot_frame(frame: heme.runtime.Frame) -> Frame { Frame { scripts: frame.scripts.clone(),delta: frame.delta, cells: [snapshot_cell(c) for c in frame.cells], texels: frame.texels.clone(), pixels: frame.pixels.clone(), target_window: if frame.target_window == std.u64.MAX { .None } else { .Some(frame.target_window) } } }
+pub fn restore_frame(saved: Frame) -> Option<heme.runtime.Frame> {
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), scripts: saved.scripts.clone(),delta: saved.delta, cells: [], texels: saved.texels.clone(), pixels: saved.pixels.clone(), target_window: saved.target_window ?? std.u64.MAX }
+    for data in saved.cells {
+        if data.integers.len() != 16 || data.numbers.len() != 16 || data.bytes.len() != 256 { return .None }
+        let cell = heme.runtime.Cell { live: std.num.parse_u64(data.live) ?? return .None,revision: std.num.parse_u64(data.revision) ?? return .None }
+        for i in 0..16 { cell.integers[i] = std.num.parse_u64(data.integers[i]) ?? return .None; cell.numbers[i] = data.numbers[i] }
+        for i in 0..256 { cell.bytes[i] = data.bytes[i] }
+        frame.cells.push(cell)
+    }
+    .Some(frame)
+}
+priv fn snapshot_field(field: heme.schema.Field, cell: u64, frame: heme.runtime.Frame) -> Field {
+    let read = field.read
+    Field { display: field.display.clone(),choices: field.choices.clone(),role: field.role.clone(),hidden: field.hidden.clone(),group: field.group.clone(), key: field.key.clone(), label: field.label.clone(), type_id: field.type_id.clone(), min: field.min, max: field.max, step: field.step,
+        integer: field.integer, read_only: field.read_only, span: field.span, value: read(cell, field.context, frame).clone() }
+}
+pub fn describe(node: heme.schema.Description, frame: heme.runtime.Frame) -> Description {
+    Description { kind: node.kind.clone(), label: node.label.clone(), name: node.name.clone(), cell: node.cell, capabilities: node.capabilities.clone(), composite: node.composite,
+        properties: [Property { label: p.label.clone(), field: snapshot_field(p.input.field, node.cell, frame), members: [snapshot_field(f, node.cell, frame) for f in p.input.members], columns: p.input.columns, inline_members: p.input.inline_members, related: p.input.related.clone() } for p in node.properties],
+        ports: [Port { name: p.name.clone(), input: p.input, kind: p.kind.clone(), type_label: p.type_label.clone(), color: p.color, cell: p.cell, many: p.many, exclusive: p.exclusive, callable: p.invoke.is_some(), association: p.association.is_some() } for p in node.ports],
+        actions: [Action { label: a.label.clone(), field: a.field.clone(), command: a.command.clone() } for a in node.actions] }
+}
+pub fn context_node(node: Description) -> heme.schema.Description {
+    heme.schema.Description { kind: node.kind.clone(), label: node.label.clone(), name: node.name.clone(), cell: node.cell, capabilities: node.capabilities.clone(), composite: node.composite,
+        ports: [heme.schema.Port { name: p.name.clone(), input: p.input, kind: p.kind.clone(), type_label: p.type_label.clone(), cell: p.cell, color: p.color, many: p.many, exclusive: p.exclusive } for p in node.ports] }
+}

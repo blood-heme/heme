@@ -1,0 +1,10 @@
+namespace heme.sample_extension
+
+pub const ANGLE_TYPE: str = heme.dial.ANGLE_TYPE
+pub const DIAL_NODE: str = heme.dial.DIAL_NODE
+
+pub fn angle_wheel(mut state: heme.editor.State, reference: heme.editor.FieldRef, amount: f64) {
+    let current = (heme.editor.read_field(state, reference) ?? return).decode<heme.dial.Angle>() ?? return
+    let _ = heme.editor.write_field(mut state, reference, heme.dial.angle_value(current.degrees+amount))
+    state.preview.render()
+}

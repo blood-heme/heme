@@ -1,0 +1,113 @@
+namespace heme.editor
+
+@derive(Copy)
+pub struct GraphLocation { pub scope: u64, pub camera: Camera }
+
+pub fn in_group(s: State, node: u64, group: u64) -> bool {
+    let owner = s.nodes[find_node(s.nodes, node)].graph
+    while owner != 0 {
+        if owner == group { return true }
+        owner = s.nodes[find_node(s.nodes, owner)].graph
+    }
+    group == 0
+}
+
+pub fn graph_visible(s: State, node: Node) -> bool { node.id != 0 && node.graph == s.scope }
+
+pub fn resolve_endpoint(s: State, endpoint: Endpoint) -> Endpoint {
+    let current = endpoint
+    loop {
+        let port = port_at(s, current)
+        if port.binding is .Some(binding) { current = binding } else { return current }
+    }
+}
+
+pub fn refresh_composites(mut s: State) {
+    for index in 0..s.nodes.len() {
+        let group = s.nodes[index].clone().id
+        if !s.nodes[index].composite || group == 0 { continue }
+        let ports: Vec<Port> = []
+        for node in s.nodes {
+            if node.composite || !in_group(s, node.id, group) { continue }
+            for p in 0..node.ports.len() {
+                let endpoint = Endpoint { node: node.id, port: p }
+                let connected = false
+                let crossing = false
+                for edge in s.edges {
+                    if edge.source == endpoint { connected = true; if !in_group(s, edge.target.node, group) { crossing = true } }
+                    if edge.target == endpoint { connected = true; if !in_group(s, edge.source.node, group) { crossing = true } }
+                }
+                if crossing || !connected {
+                    let port = node.ports[p].clone()
+                    port.name = "${node.name}.${port.title()}"
+                    port.binding = .Some(endpoint)
+                    ports.push(move port)
+                }
+            }
+        }
+        s.nodes[index].ports = move ports
+    }
+}
+
+pub fn visible_endpoint(s: State, endpoint: Endpoint) -> Option<Endpoint> {
+    let leaf = resolve_endpoint(s, endpoint)
+    let id = leaf.node
+    while s.nodes[find_node(s.nodes, id)].graph != s.scope {
+        let owner = s.nodes[find_node(s.nodes, id)].graph
+        if owner == 0 { return .None }
+        id = owner
+    }
+    if id == leaf.node { return .Some(leaf) }
+    let node = s.nodes[find_node(s.nodes, id)]
+    for p in 0..node.ports.len() { if node.ports[p].binding == .Some(leaf) { return .Some(Endpoint { node: id, port: p }) } }
+    .None
+}
+
+pub fn visible_edge(s: State, edge: Edge) -> Option<Edge> {
+    let .Some(source) = visible_endpoint(s, edge.source) else { return .None }
+    let .Some(target) = visible_endpoint(s, edge.target) else { return .None }
+    if source.node == target.node { return .None }
+    .Some(Edge { source, target })
+}
+
+pub fn open_graph(mut s: State, id: u64, width: f32, height: f32) {
+    if id != 0 && !s.nodes[find_node(s.nodes, id)].composite { return }
+    if id == s.scope { return }
+    s.locations = [location for location in s.locations if location.scope != s.scope]
+    s.locations.push(GraphLocation { scope: s.scope, camera: s.camera })
+    s.scope = id
+    s.monitor.activity = false; s.graph_view = true; s.resource_tab = false; s.resource_selection = .None
+    s.context = .None
+    s.pending_source = .None
+    s.gesture = .None
+    s.show_color = false
+    cancel_transfer(mut s)
+    s.binding_menu = .None
+    clear_live_selection(mut s)
+    s.selection = []
+    s.selected = id
+    let saved = for location in s.locations { if location.scope == id { s.camera = location.camera; break true } } else { false }
+    if !saved { fit_graph(mut s, width, height) }
+    s.refresh_inputs()
+}
+
+pub fn scope_path(s: State) -> Vec<u64> {
+    let path: Vec<u64> = []
+    let id = s.scope
+    while id != 0 { path.push(id); id = s.nodes[find_node(s.nodes, id)].graph }
+    [path[path.len()-1-i] for i in 0..path.len()]
+}
+
+pub fn ungroup(mut s: State, id: u64) {
+    let index = find_node(s.nodes, id)
+    let group = s.nodes[index].clone()
+    if id == 0 || !group.composite { return }
+    s.project.dirty = true
+    for node in mut s.nodes {
+        if node.graph == id { node.graph = group.graph }
+    }
+    if s.scope == id { s.scope = group.graph }
+    s.nodes = [n.clone() for n in s.nodes if n.id != id]
+    select_node(mut s, group.graph)
+    refresh_composites(mut s)
+}

@@ -1,0 +1,110 @@
+namespace heme
+
+// Entries are one-based texture references. Zero in an override inherits that
+// index. Keep slot zero in its original location so existing projects load.
+pub const SAMPLERS_VALUE: str = "heme.samplers"
+
+@derive(std.Json, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.samplers", label: "Texture2D[]", opaque: true, editor: "heme.control.samplers")
+pub struct Samplers { pub slots: Vec<u64> = [] }
+
+pub fn Samplers.get(list: Samplers, index: u64) -> Option<u64> {
+    if index >= list.slots.len() || list.slots[index] == 0 { return .None }
+    .Some(list.slots[index]-1)
+}
+
+priv fn read_list(frame: runtime.Frame, owner: u64, first: u64) -> Samplers {
+    let slots = frame.samplers.get_cloned(owner) ?? []
+    let id = frame.cells[owner].integers[first]
+    if slots.is_empty() { if id != 0 { slots.push(id) } }
+    else { slots[0] = id }
+    Samplers { slots }
+}
+
+priv fn write_list(mut frame: runtime.Frame, owner: u64, first: u64, list: Samplers) -> bool {
+    for id in list.slots { if id > frame.cells.len() { return false } }
+    if frame.samplers.len() <= owner {
+        frame.samplers.reserve(owner+1-frame.samplers.len())
+        while frame.samplers.len() <= owner { frame.samplers.push([]) }
+    }
+    frame.samplers[owner] = list.slots.clone()
+    frame.cells[owner].integers[first] = if list.slots.is_empty() { 0 } else { list.slots[0] }
+    frame.cells[owner].revision += 1
+    true
+}
+
+pub fn Material.samplers(material: Material, frame: runtime.Frame) -> Samplers {
+    if material.id == 0 || !material.valid(frame) { return Samplers {} }
+    read_list(frame,material.id-1,4)
+}
+
+pub fn Material.set_samplers(material: Material, mut frame: runtime.Frame, list: Samplers) -> bool {
+    if material.id == 0 || !material.valid(frame) { return false }
+    write_list(mut frame,material.id-1,4,list)
+}
+
+pub struct MaterialUse {
+    pub material: Material
+    pub overrides: Samplers = Samplers {}
+}
+
+pub fn MaterialUse.from_cell(cell: u64, frame: runtime.Frame) -> MaterialUse {
+    MaterialUse { material: Material { id: frame.cells[cell].integers[5] }, overrides: read_list(frame,cell,7) }
+}
+
+pub fn Renderable.material_use(object: Renderable, frame: runtime.Frame) -> MaterialUse {
+    MaterialUse.from_cell(object.cell,frame)
+}
+
+pub fn Renderable.set_material_use(object: Renderable, mut frame: runtime.Frame, binding: MaterialUse) -> bool {
+    if !binding.material.valid(frame) || !write_list(mut frame,object.cell,7,binding.overrides) { return false }
+    frame.cells[object.cell].integers[5] = binding.material.id
+    true
+}
+
+pub fn MaterialUse.resolve(binding: MaterialUse, frame: runtime.Frame) -> Samplers {
+    let result = binding.material.samplers(frame)
+    for i in 0..binding.overrides.slots.len() {
+        let id = binding.overrides.slots[i]
+        if i >= result.slots.len() { result.slots.push(id) }
+        else if id != 0 { result.slots[i] = id }
+    }
+    result
+}
+
+@derive(schema.Inspect)
+priv struct SamplerProperties {
+    @schema.Inspect(label: "Samplers",type_id: "heme.samplers")
+    pub samplers: Samplers
+}
+
+@derive(schema.ValueType)
+priv struct SamplerHead {
+    @schema.ValueType(key: "0",label: "Sampler 0",type_id: "heme.texture2d")
+    pub texture: Texture2D
+}
+
+pub fn sampler_property() -> schema.Property {
+    let members = schema.ValueType.contract<SamplerHead>().components(read_first,write_first)
+    let props = schema.properties<SamplerProperties>([schema.Accessor { key: "samplers",get: .Some(read_samplers),
+        set: .Some(write_samplers),members,inline_members: false }])
+    props[0].clone()
+}
+
+priv fn read_samplers(cell: u64, index: u64, frame: runtime.Frame) -> schema.Value {
+    schema.Value.pack(SAMPLERS_VALUE,read_list(frame,cell+index,7))
+}
+priv fn write_samplers(cell: u64, index: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    write_list(mut frame,cell+index,7,value.decode<Samplers>() ?? return false)
+}
+priv fn read_first(cell: u64, index: u64, frame: runtime.Frame) -> schema.Value {
+    schema.texture_value(Texture2D { cell: read_list(frame,cell+index,7).get(0) ?? schema.ROOT })
+}
+priv fn write_first(cell: u64, index: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let texture = value.decode<schema.TextureValue>() ?? return false
+    if texture.cell != schema.ROOT && texture.cell >= frame.cells.len() { return false }
+    let list = read_list(frame,cell+index,7)
+    let id = if texture.cell == schema.ROOT { 0u64 } else { texture.cell+1 }
+    if list.slots.is_empty() { list.slots.push(id) } else { list.slots[0] = id }
+    write_list(mut frame,cell+index,7,list)
+}

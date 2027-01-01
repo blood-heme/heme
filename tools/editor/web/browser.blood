@@ -1,0 +1,170 @@
+namespace heme.editor
+
+pub extern service Browser {
+    fn build_file(path: [u8],data: [u8]) = "web_build_file"
+    fn build(target: [u8]) = "web_build"
+    fn busy() -> u32 = "web_busy"
+    fn gpu() -> u32 = "web_gpu"
+    fn render(id: u32,words: [u32],atlas: [u32]) = "web_render"
+    fn popup(menu: [u8],x: f32,y: f32,file: u32) -> u32 = "web_popup"
+    fn save(data: [u8]) = "web_save"
+    fn folder_file(path: [u8]) -> u32 = "web_folder_file"
+    fn read(mut data: [u8]) -> u32 = "web_read"
+    fn request(action: u32) = "web_request"
+    fn image(id: u32,w: u32,h: u32,bytes: [u8]) = "web_image"
+    fn event(mut data: [f32]) -> u32 = "web_event"
+    fn next() -> f64 = "web_next"
+    fn block(kind: u32, data: [f32]) = "web_block"
+    fn bytes(kind: u32, data: [u8]) = "web_bytes"
+}
+
+@export("web_editor_start")
+pub fn editor_start(bytes: [u8]) -> u32 {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, Browser } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let texture = heme.png.decode(bytes) catch { _ => return 0 }
+            let state = State.sprite_example(texture)
+            state.graph_view = true
+            let scene = ui.Scene.open<Msg>(1024,1240.0,780.0)
+            let shell = ui.Window.headless(.Dark)
+            let first = true
+            defer unload_editor_scene(mut state)
+            loop {
+                let delta = Browser.next()
+                if delta < 0.0 { break }
+                state.building = Browser.busy() != 0
+                state.hover_clock += (delta*1000000000.0).to_u64()
+                let data = [0.0f32; 4]
+                loop {
+                    let kind = Browser.event(mut data)
+                    if kind == 0 { break }
+                    let x = data[0]
+                    let y = data[1]
+                    if kind == 10 && first {
+                        first = false
+                        if x < 1100.0 {
+                            state.panels.scene = 144.0
+                            state.panels.inspector = 212.0
+                            let sizes = panel_sizes(state,x,y)
+                            fit_graph(mut state,sizes.center-12.0,sizes.graph-56.0)
+                        }
+                    }
+                    if kind == 1 {
+                        reveal_at(mut state,graph_rect(scene),ui.canvas.Pt.new(x,y),data[2] != 0.0)
+                    }
+                    if kind >= 11 {
+                        browser_action(mut state,kind)
+                        continue
+                    }
+                    if kind == 9 {
+                        let rect = graph_rect(scene)
+                        if state.graph_view && contains(rect,ui.canvas.Pt.new(x,y)) {
+                            graph_input(mut state,ui.InputEvent { kind: .Down { button: .Right,clicks: 1 },x: x-rect.x,y: y-rect.y,rect,mods: ui.Mods {},time_ns: state.hover_clock })
+                        }
+                        else { scene_context(mut state,scene,x,y) }
+                        continue
+                    }
+                    let input: ui.Input = match kind {
+                        10 => .Resize { width: x,height: y },
+                        1 => .Move { x,y },
+                        2 => .Down { x,y },
+                        3 => .Up { x,y },
+                        4 => .Wheel { x,y,dy: data[2],dx: data[3] },
+                        5 => .Key { key: .Backspace },
+                        6 => .Key { key: .Enter },
+                        7 => .Key { key: .Escape },
+                        8 => .Key { key: .Char { ch: x.to_u32() } },
+                        _ => .Cancel
+                    }
+                    if transfer_pointer_input(mut scene,mut state,input) { continue }
+                    scene.input_with(mut state,input,
+                        { s,mut v => draw(0,s,mut v) },
+                        { mut s,move msg,move cmds => update(mut s,move msg,mut cmds); move cmds })
+                    apply_drop(mut state,scene)
+                    apply_pending(mut state)
+                }
+                if state.project_command.is_some() { browser_action(mut state,0) }
+                if state.context is .Some(context) {
+                    let popup = context_menu(state,context)
+                    browser_menu(mut state,move popup,context.x,context.y,0)
+                    state.context = .None
+                }
+                apply_pending(mut state)
+                state.toolbar_inset = 138.0
+                if std.mem.take(mut state.build_command) is .Some(target) { browser_build(state,target) }
+                let gpu = Browser.gpu() != 0
+                state.preview.gpu_name = "WebGPU"
+                if state.preview.graph.frame.recording != gpu {
+                    state.value_versions = Map.new()
+                    state.preview.graph.frame.recording = gpu
+                    state.preview.render()
+                }
+                apply_field_bindings(mut state)
+                let _ = advance_playback(mut state,delta)
+                apply_field_bindings(mut state)
+                prepare_surfaces(mut state)
+                prepare_value_views(mut state)
+                for upload in std.mem.take(mut state.value_uploads) {
+                    Browser.image(upload.slot.raw,upload.width.to_u32(),upload.height.to_u32(),upload.bytes)
+                }
+                if gpu {
+                    for preview in state.shader_previews {
+                        Browser.render(preview.slot.raw,preview.commands,state.preview.graph.frame.texels)
+                    }
+                }
+                state.shader_previews.clear()
+                scene.invalidate()
+                let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+                Browser.bytes(0,scene.slab.v.decl.bytes)
+                let size = state.preview.window.size(state.preview.graph.frame)
+                if state.preview.dirty && state.project.active != 0 {
+                    if gpu { Browser.render(1,state.preview.graph.frame.commands,state.preview.graph.frame.texels) }
+                    else { Browser.image(1,size.width,size.height,state.preview.bytes) }
+                    state.preview.dirty = false
+                }
+                paint_browser(shell.core.fb)
+            }
+            1
+        }
+    }
+}
+
+priv fn paint_browser(fb: ui.engine.FrameBuffers) needs { Browser } {
+    for q in fb.quads {
+        let r = std.simd.f32x4.to_array(q.rect)
+        let c = std.simd.f32x4.to_array(q.clip)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let b = std.simd.f16x4.to_array(q.second_ink)
+        let radius = std.simd.f16x4.to_array(q.radii)
+        let border = std.simd.f16x4.to_array(q.border)
+        Browser.block(1,[r[0],r[1],r[2],r[3],c[0],c[1],c[2],c[3],
+            f[0].to_f32(),f[1].to_f32(),f[2].to_f32(),f[3].to_f32(),
+            b[0].to_f32(),b[1].to_f32(),b[2].to_f32(),b[3].to_f32(),
+            radius[0].to_f32(),border[0].to_f32(),q.kind.to_f32(),q.flags.to_f32()])
+    }
+    for img in fb.images {
+        let r = std.simd.f32x4.to_array(img.rect)
+        let c = std.simd.f32x4.to_array(img.clip)
+        Browser.block(2,[r[0],r[1],r[2],r[3],c[0],c[1],c[2],c[3],(img.image & 0x7fffffffu32).to_f32(),img.flags.to_f32()])
+    }
+    for t in fb.tris {
+        let a = std.simd.f32x2.to_array(t.a)
+        let b = std.simd.f32x2.to_array(t.b)
+        let c = std.simd.f32x2.to_array(t.c)
+        let f = std.simd.f16x4.to_array(t.ink_a)
+        Browser.block(3,[a[0],a[1],b[0],b[1],c[0],c[1],f[0].to_f32(),f[1].to_f32(),f[2].to_f32(),f[3].to_f32()])
+    }
+    for t in fb.strokes {
+        let a = std.simd.f32x4.to_array(t.ctrl)
+        let b = std.simd.f32x4.to_array(t.end_w)
+        let f = std.simd.f16x4.to_array(t.ink)
+        Browser.block(4,[a[0],a[1],a[2],a[3],b[0],b[1],b[2],b[3],f[0].to_f32(),f[1].to_f32(),f[2].to_f32(),f[3].to_f32()])
+    }
+    for run in fb.runs {
+        let r = std.simd.f32x4.to_array(run.rect)
+        let c = std.simd.f32x4.to_array(run.clip)
+        let f = run.rgba
+        Browser.block(5,[r[0],r[1],r[2],r[3],c[0],c[1],c[2],c[3],f[0].to_f32(),f[1].to_f32(),f[2].to_f32(),f[3].to_f32(),
+            run.byte_off.to_f32(),run.byte_len.to_f32(),run.size_milli.to_f32(),run.align.to_f32(),run.face.to_f32()])
+    }
+}

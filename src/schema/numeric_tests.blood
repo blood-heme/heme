@@ -1,0 +1,22 @@
+namespace heme.schema
+
+@derive(Numeric)
+priv struct NumericSettings {
+    @Numeric(min: -10, max: 100, step: "0.5")
+    pub amount: f64
+    pub scale: f64
+}
+
+test "native field annotations provide numeric constraints and leave unbounded fields open" {
+    let hints = Numeric.constraints<NumericSettings>()
+    assert hints[0].min == .Some(-10.0) && hints[0].max == .Some(100.0) && hints[0].step == .Some(0.5)
+    assert hints[1].min.is_none() && hints[1].max.is_none()
+    let field = Field { label: "Amount", type_id: NUMBER_VALUE, read: read_amount, write: write_amount }.with_number<NumericSettings>("amount")
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), delta: 0.0, cells: [heme.runtime.Cell {}], texels: [], pixels: [] }
+    assert field.set(0, mut frame, number_value(200.0))
+    assert frame.cells[0].numbers[0] == 100.0
+    assert field.set(0, mut frame, number_value(0.5))
+    assert frame.cells[0].numbers[0] == 0.5
+}
+priv fn read_amount(cell: u64, _context: u64, frame: heme.runtime.Frame) -> Value { number_value(frame.cells[cell].numbers[0]) }
+priv fn write_amount(cell: u64, _context: u64, mut frame: heme.runtime.Frame, value: Value) -> bool { frame.cells[cell].numbers[0] = value.number() ?? return false; true }

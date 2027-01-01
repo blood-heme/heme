@@ -1,0 +1,68 @@
+namespace heme.editor
+
+@derive(std.Json)
+pub struct TextureBrowser {
+    pub drag_u: f64 = 0.0
+    pub drag_v: f64 = 0.0
+    pub original: Vec<f64> = [0.0, 0.0, 1.0, 1.0]
+}
+
+pub fn texture_browser(s: State, reference: FieldRef) -> TextureBrowser {
+    if s.editor_data.lookup(reference) is .Some(text) {
+        if (try std.json.decode<TextureBrowser>(text)) is .Ok(browser) { return browser.clone() }
+    }
+    TextureBrowser {}
+}
+
+pub fn save_texture_browser(mut s: State, reference: FieldRef, browser: TextureBrowser) { s.editor_data.insert(reference, std.json.encode(browser)) }
+
+pub fn prepare_texture(mut s: State, reference: FieldRef) {
+    let image = field_texture(s, reference) ?? return
+    prepare_texture_cell(mut s, image.cell)
+}
+
+pub fn prepare_texture_cell(mut s: State, cell: u64) {
+    let image = heme.Texture2D { cell }
+    let data = s.preview.graph.frame.cells[image.cell]
+    let key = "heme.texture2d.${image.cell}"
+    if is_target(s,cell) && s.preview.graph.frame.recording {
+        for pass in s.preview.graph.frame.targets {
+            if pass.image == cell {
+                let commands = pass.commands.clone()
+                let slot = s.external_slot(key)
+                s.shader_previews.push(ShaderPreview { slot,commands })
+                return
+            }
+        }
+    }
+    if s.value_versions.lookup(key) == .Some(data.revision) { return }
+    let width = data.integers[0]
+    let height = data.integers[1]
+    let offset = data.integers[3]
+    if width == 0 || height == 0 || offset+width*height > s.preview.graph.frame.texels.len() { return }
+    let bytes: Vec<u8> = Vec.with_capacity(width*height*4)
+    for i in offset..offset+width*height {
+        let pixel = s.preview.graph.frame.texels[i]
+        bytes.push((pixel&255).to_u8())
+        bytes.push(((pixel>>8)&255).to_u8())
+        bytes.push(((pixel>>16)&255).to_u8())
+        bytes.push((pixel>>24).to_u8())
+    }
+    let slot = s.external_slot(key)
+    s.value_versions.insert(key, data.revision)
+    s.value_uploads.push(ValueUpload { slot, width, height, bytes })
+}
+
+pub fn texture_event(mut s: State, reference: FieldRef, name: str, data: heme.schema.Value) {
+    if name == "select" {
+        if binding_source(s, reference).is_none() { let _ = write_field(mut s, reference, data) }
+    } else if name == "rename" {
+        let texture = field_texture(s, reference) ?? return
+        let label = data.text() ?? return
+        for i in 0..s.textures.len() { if s.textures[i].texture.cell == texture.cell { s.textures[i].name = label.clone() } }
+    } else if name == "uv" { texture_uv_drag(mut s, reference, data) }
+    else if name == "new" || name == "copy" || name == "open" || name == "replace" {
+        if name != "replace" && binding_source(s, reference).is_some() { return }
+        s.pending.push(.ValueEffect { reference, name: "heme.texture2d.$name", data: text_value("") })
+    }
+}

@@ -1,0 +1,73 @@
+namespace heme.editor
+
+pub struct GlobalModules {
+    pub recent: RecentProjects = RecentProjects {}
+    pub focus_delay_ms: u64 = 1000
+    pub delay_text: str = "1000"
+    pub bundled: str = ""
+    pub file: str = ""
+    pub modules: Vec<ModuleRequirement> = []
+    pub statuses: Vec<ModuleStatus> = []
+}
+
+pub fn read_globals(file: str, bundled: str = "") -> Result<GlobalModules, str> needs { std.sys.Fs } {
+    let globals = GlobalModules { file: file.clone(), bundled: bundled.clone() }
+    let .Ok(prefs) = heme.modules.preferences(file,bundled) else { return .Err("Cannot read global module settings.") }
+    globals.focus_delay_ms = prefs.focus_delay_ms
+    globals.delay_text = "${prefs.focus_delay_ms}"
+    for path in prefs.paths {
+        globals.modules.push(ModuleRequirement { id: globals.modules.len()+1, path: path.clone() })
+    }
+    .Ok(globals)
+}
+
+pub fn save_globals(bundled: str, file: str, modules: Vec<ModuleRequirement>, focus_delay_ms: u64 = 1000) -> bool needs { std.sys.Fs } {
+    let directory = std.path.parent(file) ?? return false
+    if file.is_empty() { return false }
+    std.sys.Fs.make_dir_all(directory) ?? return false
+    let paths = [module.path.clone() for module in modules]
+    let .Ok(names) = heme.modules.defaults(bundled) else { return false }
+    let prefs = heme.modules.Preferences { paths: [],focus_delay_ms }
+    for name in names {
+        let path = std.path.join(bundled,name)
+        if !paths.contains(path) { prefs.removed.push(name.clone()) }
+        paths = [item.clone() for item in paths if item != path]
+    }
+    prefs.paths = move paths
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(std.json.encode_pretty(prefs))) ?? return false
+    true
+}
+
+pub fn change_globals(mut state: State, index: u64, path: Option<str>) needs { std.sys.Fs, heme.modules.Native, std.Unsafe } {
+    let modules = state.globals.modules.clone()
+    if path is .Some(file) {
+        for i in 0..modules.len() {
+            if i != index && modules[i].path == file { state.report(.Notice, "Module already listed globally."); return }
+        }
+        if index == modules.len() { modules.push(ModuleRequirement { id: index+1, path: file.clone() }) }
+        else { modules[index] = ModuleRequirement { id: index+1, path: file.clone() } }
+    } else {
+        modules = [modules[i].clone() for i in 0..modules.len() if i != index]
+        for i in 0..modules.len() { modules[i].id = i+1 }
+    }
+    if !save_globals(state.globals.bundled,state.globals.file, modules,state.globals.focus_delay_ms) { state.report(.Error, "Cannot save global module settings."); return }
+    state.globals.modules = move modules
+    let dirty = state.project.dirty
+    reload_project_modules(mut state)
+    state.project.dirty = dirty
+}
+
+pub fn save_focus_delay(mut s: State) needs { std.sys.Fs } {
+    let ms = focus_delay(s.globals) ?? return
+    if ms == s.globals.focus_delay_ms { return }
+    if save_globals(s.globals.bundled,s.globals.file,s.globals.modules,ms) {
+        s.globals.focus_delay_ms = ms
+    } else {
+        s.globals.delay_text = "${s.globals.focus_delay_ms}"
+        s.report(.Error,"Cannot save the global focus delay.")
+    }
+}
+
+pub fn focus_delay(globals: GlobalModules) -> Option<u64> {
+    .Some(std.num.parse_u64(globals.delay_text.trim()) ?? return .None)
+}

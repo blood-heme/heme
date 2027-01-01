@@ -1,0 +1,72 @@
+namespace heme
+
+// Zero is the default white material, including sprites from older projects.
+@derive(Copy, Eq, std.Json, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.material", label: "Material", opaque: true, editor: "heme.control.material")
+pub struct Material { pub id: u64 = 0 }
+pub const MATERIAL_VALUE: str = "heme.material"
+priv const MATERIAL_TAG: u64 = 0x48454d454d41544c
+
+pub fn Material.create(mut frame: runtime.Frame, tint: u32) -> Option<Material> {
+    let cell = runtime.Cell {}
+    cell.integers[0] = tint.to_u64()
+    cell.integers[15] = MATERIAL_TAG
+    cell.integers[2] = 255
+    cell.integers[3] = 4
+    frame.cells.push(cell)
+    .Some(Material { id: frame.cells.len() })
+}
+
+pub fn Material.valid(material: Material, frame: runtime.Frame) -> bool {
+    material.id == 0 || (material.id <= frame.cells.len() && frame.cells[material.id-1].integers[15] == MATERIAL_TAG)
+}
+
+pub fn Material.tint(material: Material, frame: runtime.Frame) -> u32 {
+    if material.id == 0 || !material.valid(frame) { return 0xffffffff }
+    frame.cells[material.id-1].integers[0].to_u32()
+}
+
+pub fn Material.set_tint(material: Material, mut frame: runtime.Frame, tint: u32) {
+    if material.id == 0 || !material.valid(frame) { return }
+    frame.cells[material.id-1].integers[0] = tint.to_u64()
+    frame.cells[material.id-1].revision += 1
+}
+
+pub fn Sprite2D.material(sprite: Sprite2D, frame: runtime.Frame) -> Material {
+    Material { id: frame.cells[sprite.cell].integers[5] }
+}
+
+pub fn Sprite2D.set_material(sprite: Sprite2D, mut frame: runtime.Frame, material: Material) -> bool {
+    if !material.valid(frame) { return false }
+    frame.cells[sprite.cell].integers[5] = material.id
+    frame.cells[sprite.cell].revision += 1
+    true
+}
+
+pub fn read_material(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value {
+    schema.Value.pack(MATERIAL_VALUE, Material { id: frame.cells[cell].integers[5] })
+}
+
+pub fn write_material(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    if value.type_id != MATERIAL_VALUE { return false }
+    let material = value.decode<Material>() ?? return false
+    if !material.valid(frame) { return false }
+    frame.cells[cell].integers[5] = material.id
+    frame.cells[cell].revision += 1
+    true
+}
+
+pub fn Material.surface(material: Material, frame: runtime.Frame) -> types.Surface {
+    if material.id == 0 || !material.valid(frame) { return types.Surface {} }
+    let cell = frame.cells[material.id-1]
+    let shader = types.shader_program(material.shader(frame).id)
+    types.Surface { shader, tint: material.tint(frame), strength: cell.integers[2].to_u32(), levels: cell.integers[3].to_u32() }
+}
+
+pub fn Material.set_surface(material: Material, mut frame: runtime.Frame, surface: types.Surface) {
+    if material.id == 0 || !material.valid(frame) { return }
+    material.set_tint(mut frame, surface.tint)
+    frame.cells[material.id-1].integers[1] = surface.shader.code().to_u64()
+    frame.cells[material.id-1].integers[2] = std.num.min(surface.strength, 255u32).to_u64()
+    frame.cells[material.id-1].integers[3] = std.num.clamp(surface.levels, 2u32, 256u32).to_u64()
+}

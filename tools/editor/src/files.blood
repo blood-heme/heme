@@ -1,0 +1,40 @@
+namespace heme.editor
+
+pub service FilePicker { fn open_font(mut atlas: [u32]) -> Option<str>
+    fn open_texture() -> Option<str> }
+
+pub extern service FileHost {
+    fn font(mut atlas: [u32],mut name: [u8]) -> u64 = "heme_editor_files_font"
+    fn build(folder: [u8],target: [u8]) -> u32 = "heme_editor_files_build"
+    fn build_result(mut message: [u8]) -> u32 = "heme_editor_files_build_result"
+    fn script(source: [u8], hint: [u8]) -> u64 = "heme_editor_files_script"
+    fn shader(source: [u8]) -> u64 = "heme_editor_files_shader"
+    fn shader_result(mut bytes: [u8]) -> u64 = "heme_editor_files_shader_result"
+    fn open_png(mut path: [u8]) -> u64 = "heme_editor_files_open_png"
+    fn open_module(mut path: [u8]) -> u64 = "heme_editor_files_open_module"
+    fn open_project(mut path: [u8]) -> u64 = "heme_editor_files_open_project"
+    fn save_project(suggested: [u8], mut path: [u8]) -> u64 = "heme_editor_files_save_project"
+    fn unsaved() -> u32 = "heme_editor_files_unsaved"
+}
+
+pub layer NativeFilePicker: FilePicker needs { FileHost } {
+    fn open_font(mut atlas: [u32]) -> Option<str> {
+        let bytes = [0u8;4096]
+        let length = FileHost.font(mut atlas,mut bytes)
+        if length == 0 { return .None }
+        if length > 4096 { return .Some("") }
+        let name = std.text.from_utf8_slice(bytes[0..length]) ?? return .Some("")
+        .Some(name.clone())
+    }
+    fn open_texture() -> Option<str> {
+        let bytes = [0u8; 4096]
+        let length = FileHost.open_png(mut bytes)
+        if length == 0 { return .None }
+        let path = std.text.from_utf8_slice(bytes[0..length]) ?? return .None
+        .Some(path.clone())
+    }
+}
+
+pub layer NoFilePicker: FilePicker {
+    fn open_font(mut _atlas: [u32]) -> Option<str> { .None }
+    fn open_texture() -> Option<str> { .None } }

@@ -1,0 +1,193 @@
+namespace heme
+
+pub const TEXT_NODE: str = "heme.text2d"
+pub const TEXT_TAG: u64 = 0x48454d4554455854
+
+pub fn cell_label(data: runtime.Cell) -> str {
+    std.text.from_utf8_slice(data.bytes[0..std.num.min(data.integers[14],256u64)]) ?? ""
+}
+
+pub fn read_label(cell: u64,index: u64,frame: runtime.Frame) -> schema.Value {
+    schema.text_value(cell_label(frame.cells[cell+index]))
+}
+
+pub fn write_label(cell: u64,index: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let text = value.text() ?? return false
+    if text.len() > 256 { return false }
+    for i in 0..text.len() { frame.cells[cell+index].bytes[i] = text.byte(i) }
+    frame.cells[cell+index].integers[14] = text.len()
+    frame.cells[cell+index].revision += 1
+    true
+}
+
+pub fn register_text(mut registry: schema.Registry) {
+    let _ = registry.register(schema.NodeType { id: TEXT_NODE,label: "Text",category: "2D",cells: 1,
+        construct: .Some(make_text),describe: describe_text,
+        adapter: .Some(schema.Adapter { policy: .Some(schema.Association { connect: attach_sprite,disconnect: detach_sprite }),copy: mirror_text }) })
+}
+
+priv fn make_text(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let cell = c.frame.cells.len()
+    let data = text_cell()
+    .Ok(schema.Blueprint { node: describe_text(cell,c.frame),cells: [data],
+        links: [schema.Link { source: cell,output: "renderable",target: c.preferred("renderer"),input: "renderables" }] })
+}
+
+@derive(Copy)
+pub struct Text2D { pub cell: u64 }
+
+pub fn Text2D.create(mut frame: runtime.Frame,renderer: Renderer2D,label: str) -> Option<Text2D> {
+    if label.len() > 256 || renderer.cell >= frame.cells.len() { return .None }
+    let cell = frame.cells.len()
+    frame.cells.push(text_cell())
+    let text = Text2D { cell }
+    let _ = text.set_text(mut frame,label)
+    text.renderable().attach(renderer,mut frame)
+    .Some(text)
+}
+
+pub fn Text2D.set_text(text: Text2D,mut frame: runtime.Frame,label: str) -> bool {
+    write_label(text.cell,0,mut frame,schema.text_value(label))
+}
+
+pub fn Text2D.color(text: Text2D,frame: runtime.Frame) -> u32 { frame.cells[text.cell].integers[2].to_u32() }
+pub fn Text2D.scale(text: Text2D,frame: runtime.Frame) -> f64 { frame.cells[text.cell].numbers[2] }
+pub fn Text2D.position(text: Text2D,frame: runtime.Frame) -> types.Vector2 {
+    types.Vector2 { x: frame.cells[text.cell].numbers[0],y: frame.cells[text.cell].numbers[1] }
+}
+
+pub fn Text2D.layout(text: Text2D,mut frame: runtime.Frame,x: f64,y: f64,scale: f64,color: u32) {
+    frame.cells[text.cell].numbers[0] = x
+    frame.cells[text.cell].numbers[1] = y
+    frame.cells[text.cell].numbers[2] = std.num.max(1.0,std.f64.floor(scale))
+    frame.cells[text.cell].integers[2] = color.to_u64()
+    frame.cells[text.cell].revision += 1
+}
+
+priv fn text_cell() -> runtime.Cell {
+    let data = runtime.Cell {}
+    data.integers[15] = TEXT_TAG
+    data.integers[1] = schema.ROOT
+    data.integers[3] = schema.ROOT
+    data.integers[2] = 0xffffffff
+    data.numbers[0] = 16.0
+    data.numbers[1] = 16.0
+    data.numbers[2] = 3.0
+    data.integers[14] = 4
+    for i in 0..4 { data.bytes[i] = "Text".byte(i) }
+    data
+}
+
+@derive(schema.Inspect)
+priv struct TextProperties {
+    @schema.Inspect(label: "Text")
+    pub text: str
+    @schema.Inspect(role: "transform.x",key: "X",slot: 0)
+    pub x: f64
+    @schema.Inspect(role: "transform.y",key: "Y",slot: 1)
+    pub y: f64
+    @schema.Inspect(role: "transform.scale2d",key: "Scale",slot: 2,min: 1,integer: true)
+    pub scale: f64
+    @schema.Inspect(key: "Value",slot: 3)
+    pub value: f64
+    @schema.Inspect(label: "Color",type_id: "heme.color")
+    pub color: types.Vector4
+}
+
+priv fn describe_text(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    let node = signal_node(cell,TEXT_NODE,"Text",[],[],signal_input)
+    node.properties = schema.properties<TextProperties>([
+        schema.Accessor { key: "color",get: .Some(read_ink),set: .Some(write_ink) }])
+    node.properties.push(asset_property("font","Font",FONT_VALUE))
+    node.ports.push(Text2D { cell }.renderable().output("renderable"))
+    node
+}
+
+priv fn read_ink(cell: u64,_index: u64,frame: runtime.Frame) -> schema.Value {
+    schema.color_value(Text2D { cell }.color(frame))
+}
+
+priv fn write_ink(cell: u64,_index: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    frame.cells[cell].integers[2] = (value.color() ?? return false).to_u64()
+    frame.cells[cell].revision += 1
+    true
+}
+
+priv fn mirror_text(source: u64,child: runtime.Frame,dest: u64,mut parent: runtime.Frame) {
+    let data = child.cells[source]
+    data.integers[1] = parent.cells[dest].integers[1]
+    data.integers[3] = parent.cells[dest].integers[3]
+    parent.cells[dest] = data
+}
+
+pub fn draw_text(data: runtime.Cell,width: u64,height: u64,mut frame: runtime.Frame) {
+    let scale = std.num.max(1.0,std.f64.floor(data.numbers[2]))
+    let tint = data.integers[2].to_u32()
+    let text = formatted(data)
+    let left = std.f64.floor(data.numbers[0])
+    let x = left
+    let y = std.f64.floor(data.numbers[1])
+    let id = data.integers[ASSET_SLOT]
+    if id != 0 && id <= frame.cells.len() {
+        let face = frame.cells[id-1]
+        if face.integers[15] == FONT_TAG && face.integers[4] != 0 {
+            unicode_text(face,text,x,y,scale,tint,width,height,mut frame)
+            return
+        }
+    }
+    for i in 0..text.len() {
+        let ch = text.byte(i)
+        if ch == 10 { x = left; y += scale*9.0; continue }
+        if ch == 13 || (ch >= 128 && ch < 192) { continue }
+        let font = data.integers[ASSET_SLOT]
+        if font != 0 && font <= frame.cells.len() && frame.cells[font-1].integers[15] == FONT_TAG {
+            let face = frame.cells[font-1]
+            let glyph_id = if ch <= 126 && ch >= 32 { ch.to_u64()-32 } else { 31u64 }
+            let factor = scale/4.0
+            if ch != 32 { draw_letter(face,glyph_id,x-4.0*factor,y-10.0*factor,factor,tint,width,height,mut frame) }
+            x += face.bytes[glyph_id].to_f64()*factor
+            continue
+        }
+        if ch != 32 && x < width.to_f64() && y < height.to_f64() && x+5.0*scale > 0.0 && y+7.0*scale > 0.0 {
+            let bits = glyph(ch)
+            if frame.recording {
+                // A glyph fits into the two crop words of a sprite record.
+                for word in [x.to_f32().to_bits(),y.to_f32().to_bits(),scale.to_f32().to_bits(),0,0xffffffff,
+                    (bits & 0xfffff).to_u32(),(bits >> 20).to_u32(),5,7,tint,0,0] { frame.commands.push(word) }
+                frame.commands[3] += 1
+            } else {
+                let y0 = std.num.clamp(y,0.0,height.to_f64()).to_u64()
+                let y1 = std.num.clamp(y+7.0*scale,0.0,height.to_f64()).to_u64()
+                let x0 = std.num.clamp(x,0.0,width.to_f64()).to_u64()
+                let x1 = std.num.clamp(x+5.0*scale,0.0,width.to_f64()).to_u64()
+                for row in y0..y1 {
+                    for col in x0..x1 {
+                        let bit = ((row.to_f64()-y)/scale).to_u32()*5+4-((col.to_f64()-x)/scale).to_u32()
+                        if ((bits >> bit)&1) == 0 { continue }
+                        let at = row*width+col
+                        frame.pixels[at] = nodes.renderer2d.blend(tint,frame.pixels[at],tint >> 24)
+                    }
+                }
+            }
+        }
+        x += scale*6.0
+    }
+}
+
+pub fn Text2D.text(text: Text2D,frame: runtime.Frame) -> str { cell_label(frame.cells[text.cell]) }
+pub fn Text2D.value(text: Text2D,frame: runtime.Frame) -> f64 { frame.cells[text.cell].numbers[3] }
+pub fn Text2D.set_value(text: Text2D,mut frame: runtime.Frame,value: f64) {
+    frame.cells[text.cell].numbers[3] = value
+    frame.cells[text.cell].revision += 1
+}
+pub fn Text2D.font(text: Text2D,frame: runtime.Frame) -> Option<Font> {
+    let id = frame.cells[text.cell].integers[ASSET_SLOT]
+    if id == 0 { return .None }
+    .Some(Font { cell: id-1 })
+}
+
+pub fn formatted(data: runtime.Cell) -> str {
+    let value = data.numbers[3]
+    let number = if std.f64.floor(value) == value { "${value.to_i64()}" } else { "$value" }
+    cell_label(data).replace("{value}",number).replace("\\n","\n")
+}

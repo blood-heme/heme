@@ -1,0 +1,44 @@
+namespace heme.editor
+
+pub fn accepts_field_value(s: State, target: FieldRef, value: heme.schema.Value, explicit: bool = false) -> bool {
+    let owner = find_node(s.nodes, target.node)
+    if owner == ROOT || s.nodes[owner].unavailable { return false }
+    let current = read_field(s, target) ?? return false
+    let value = value.for_type(destination_type(s,target,current),s.catalog.types,explicit) ?? return false
+    if extension_field(s, target) is .Some(field) { return field.accepts_value(s.nodes[find_node(s.nodes, target.node)].cell, s.preview.graph.frame, value) }
+
+    true
+}
+pub fn can_bind_field(s: State, source: FieldRef, target: FieldRef, explicit: bool = false) -> bool {
+    if monitored(s,source) { return false }
+    let value = read_field(s, source) ?? return false
+    let source = canonical_field(s, source)
+    let target = canonical_field(s, target)
+    accepts_field_value(s, target, value,explicit) && s.bindings.can_bind(source, target, fields_overlap)
+}
+pub fn offered_node_value(s: State, id: u64, target: FieldRef) -> Option<heme.schema.Value> {
+    let field = extension_field(s, target)?
+    let offer = field.from_node?
+    offer(node_description(s.nodes[find_node(s.nodes, id)], s.preview.graph.frame), s.preview.graph.frame).clone()
+}
+pub fn can_drop_field(s: State, source: DragPayload, target: FieldRef) -> bool {
+    match source {
+        .Field(reference) => can_bind_field(s, reference, target),
+        .Resource(reference) => { let value = resource_value(s, reference) ?? return false; accepts_field_value(s, target, value) },
+        .Node(id) => {
+            if find_node(s.nodes, id) == ROOT { return false }
+            if offered_node_value(s, id, target) is .Some(value) { return accepts_field_value(s, target, value) }
+            !compatible_fields(s, target, .Some(id)).is_empty()
+        }
+    }
+}
+pub fn valid_drop_target(s: State, reference: FieldRef) -> bool { s.transfer is .Some(value) && value.moved && can_drop_field(s, value.source, reference) }
+
+pub fn destination_type(s: State, target: FieldRef, current: heme.schema.Value) -> str {
+    if extension_field(s,target) is .Some(field) { return field.type_id.clone() }
+    current.type_id.clone()
+}
+
+pub fn monitored(s: State, target: FieldRef) -> bool {
+    extension_field(s,target) is .Some(field) && field.monitor
+}

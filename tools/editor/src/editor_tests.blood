@@ -1,0 +1,410 @@
+namespace heme.editor
+
+priv fn test_texture() -> heme.png.TextureData {
+    heme.png.TextureData { texture: heme.types.Texture { width: 1, height: 1 },
+        pixels: [heme.types.rgba(255, 80, 30, 255)] }
+}
+
+priv fn count_tick(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    frame.cells[cell].revision += 1
+    false
+}
+
+test "extra windows and preview repaints never run simulation drivers" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let cmds = ui.Cmds.new<Msg>()
+            send(mut s,.Add(WINDOW_NODE),mut cmds)
+            let index = s.preview.graph.frame.cells.len()
+            s.preview.graph.frame.cells.push(heme.runtime.Cell {})
+            s.preview.graph.drivers.push(heme.runtime.Job { context: index,invoke: count_tick })
+            s.preview.render()
+            prepare_surfaces(mut s)
+            assert s.preview.graph.frame.cells[index].revision == 0
+            send(mut s,.Step,mut cmds)
+            prepare_surfaces(mut s)
+            s.preview.render()
+            assert s.preview.graph.frame.cells[index].revision == 1
+        }
+    }
+}
+
+test "embedded preview runs timers and repaints property edits while paused" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let clock = s.preview.timer.tick.cell
+        let _ = s.preview.graph.advance(1.0 / 60.0)
+        assert s.preview.graph.frame.cells[clock].integers[0] == 1
+        s.preview.playing = false
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut s, .Value { index: 0, text: "40" }, mut cmds)
+        assert s.preview.sprite.position(s.preview.graph.frame).x == 40.0
+        let width = s.preview.window.size(s.preview.graph.frame).width.to_u64()
+        assert s.preview.graph.frame.pixels[152 * width + 40] == heme.types.rgba(255, 80, 30, 255)
+        assert s.preview.graph.frame.pixels[152 * width + 272] != heme.types.rgba(255, 80, 30, 255)
+        send(mut s, .Select(1), mut cmds)
+        send(mut s, .Value { index: 0, text: "320" }, mut cmds)
+        assert s.preview.graph.frame.pixels.len() == 320 * 400
+        assert s.preview.bytes.len() == 320 * 400 * 4
+    }
+    }
+}
+
+test "editor draws the tree inspector and routes a tree selection" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let state = State.sprite_example(test_texture())
+        let scene = ui.Scene.open<Msg>(512, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
+        scene.input_with(mut state,
+            .Activate { id: ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-1") },
+            { s, mut v => draw(0, s, mut v) },
+            { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
+        assert state.selected == 1
+        state.graph_view = true
+        scene.invalidate()
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
+    }
+    }
+}
+
+test "new sprites render independently and removal preserves their siblings" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut s, .Add(SPRITE_NODE), mut cmds)
+        let added = s.selected
+        send(mut s, .Value { index: 0, text: "40" }, mut cmds)
+        send(mut s, .Value { index: 0, component: 1, text: "40" }, mut cmds)
+        let color = heme.types.rgba(255, 80, 30, 255)
+        assert s.preview.graph.frame.pixels[40 * 640 + 40] == color
+        assert s.preview.graph.frame.pixels[152 * 640 + 272] == color
+        assert s.nodes[find_node(s.nodes, added)].kind == SPRITE_NODE
+        send(mut s, .Remove, mut cmds)
+        assert s.preview.graph.frame.pixels[40 * 640 + 40] != color
+        assert s.preview.graph.frame.pixels[152 * 640 + 272] == color
+    }
+    }
+}
+
+test "new windows have separate targets and graph ports rewire real timers" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut s, .Add(WINDOW_NODE), mut cmds)
+        let window = s.selected
+        send(mut s, .Value { index: 0, text: "320" }, mut cmds)
+        send(mut s, .Add(RENDERER_NODE), mut cmds)
+        let renderer = s.selected
+        send(mut s, .Add(SPRITE_NODE), mut cmds)
+        assert s.preview.graph.frame.pixels.len() == 320 * 400
+        send(mut s, .Add(TIMER_NODE), mut cmds)
+        let timer = s.selected
+        send(mut s, .Value { index: 0, text: "2" }, mut cmds)
+        connect(mut s, Endpoint { node: timer, port: 0 }, Endpoint { node: renderer, port: 0 })
+        assert !s.preview.graph.advance(0.1)
+        assert s.preview.graph.advance(0.4)
+        assert s.preview.graph.frame.target_window == s.nodes[find_node(s.nodes, window)].cell
+        send(mut s, .Select(1), mut cmds)
+        assert s.preview.graph.frame.pixels.len() == 640 * 400
+    }
+    }
+}
+
+priv fn send(mut s: State, move message: Msg, mut commands: ui.Cmds<Msg>) needs { std.Unsafe, heme.runtime.Storage, std.sys.Fs, heme.schema.Constructors, ValueEffects } {
+    update(mut s, move message, mut commands)
+    apply_pending(mut s)
+}
+
+test "graph camera and wire gestures use transformed coordinates and disconnect only the chosen edge" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        s.camera = Camera { zoom: 0.75, x: 42.0, y: -18.0 }
+        let anchor = ui.canvas.Pt.new(312.0, 180.0)
+        let before = s.camera.world(anchor)
+        s.camera.zoom_at(1.5, anchor)
+        let after = s.camera.world(anchor)
+        assert std.f32.abs(before.x-after.x) < 0.001 && std.f32.abs(before.y-after.y) < 0.001
+        let source = Endpoint { node: 5, port: 0 }
+        let target = Endpoint { node: 2, port: 0 }
+        disconnect(mut s, target)
+        assert s.edges.len() == 2
+        let from = s.camera.screen(port_point(s, source))
+        let to = s.camera.screen(port_point(s, target))
+        graph_pointer(mut s, .Down { button: .Left, clicks: 1 }, from)
+        graph_pointer(mut s, .Move, to)
+        assert s.gesture is .Wire { moved: true, .. }
+        graph_pointer(mut s, .Up { button: .Left }, to)
+        assert s.edges.len() == 3
+        let middle = s.camera.screen(curve_point(port_point(s, source), port_point(s, target), 0.5))
+        graph_pointer(mut s, .Down { button: .Right, clicks: 1 }, middle)
+        assert s.context is .Some(menu) && menu.target is .Edge(_)
+        disconnect_context(mut s)
+        assert s.edges.len() == 2
+        assert !s.preview.graph.advance(1.0 / 60.0)
+        let invalid = s.camera.screen(port_point(s, Endpoint { node: 1, port: 0 }))
+        graph_pointer(mut s, .Down { button: .Left, clicks: 1 }, from)
+        graph_pointer(mut s, .Move, invalid)
+        graph_pointer(mut s, .Up { button: .Left }, invalid)
+        assert s.edges.len() == 2
+    }
+    }
+}
+
+priv fn graph_pointer(mut s: State, kind: ui.InputKind, point: ui.canvas.Pt) {
+    graph_input(mut s, ui.InputEvent { kind: kind.clone(), x: point.x, y: point.y,
+        rect: ui.Rect { x: 200.0, y: 90.0, w: 760.0, h: 440.0 }, mods: ui.Mods {}, time_ns: 0 })
+}
+
+test "BG color accepts RGBA and preserves transparency in preview and picker rendering" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let state = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut state, .Select(2), mut cmds)
+        send(mut state, .OpenColor(0), mut cmds)
+        send(mut state, .ColorHex("#3288CC60"), mut cmds)
+        let expected = heme.types.rgba(50, 136, 204, 96)
+        assert state.preview.renderer.background(state.preview.graph.frame) == expected
+        assert state.preview.graph.frame.pixels[0] == expected
+        assert state.picker.rgba() == expected
+        assert color_hex(expected) == "#3288CC60"
+        assert parse_color("#fff") is .None
+        send(mut state, .ColorAlpha(0.0), mut cmds)
+        assert state.preview.graph.frame.pixels[0] >> 24 == 0
+        assert state.color_inputs[3] == "0"
+        state.graph_view = true
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
+    }
+    }
+}
+
+test "delete shortcut leaves text editing alone and removes a focused graph node" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let state = State.sprite_example(test_texture())
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        let name = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("name").child("input").child("value")
+        scene.input_with(mut state, .Focus { id: name },
+            { s, mut v => draw(0, s, mut v) },
+            { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
+        scene.input_with(mut state, .Key { key: .Backspace },
+            { s, mut v => draw(0, s, mut v) },
+            { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
+        assert find_node(state.nodes, 3) != ROOT
+        scene.input_with(mut state, .Activate { id: ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-3") },
+            { s, mut v => draw(0, s, mut v) },
+            { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
+        scene.input_with(mut state, .Focus { id: ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-3") },
+            { s, mut v => draw(0, s, mut v) },
+            { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
+        scene.input_with(mut state, .Key { key: .Delete },
+            { s, mut v => draw(0, s, mut v) },
+            { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
+        assert find_node(state.nodes, 3) == ROOT
+    }
+    }
+}
+
+test "typed vectors lay out components together and edit them independently" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let state = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut state, .Select(1), mut cmds)
+        send(mut state, .Value { index: 0, component: 1, text: "240" }, mut cmds)
+        assert state.preview.window.size(state.preview.graph.frame).width == 640
+        assert state.preview.window.size(state.preview.graph.frame).height == 240
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        let components = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("property-0").child("members").child("row-0")
+        let width = shown_rect(scene, components.child("member-0").child("input").child("value"))
+        let height = shown_rect(scene, components.child("member-1").child("input").child("value"))
+        assert width.w > 50.0 && width.y == height.y && height.x >= width.x+width.w
+        send(mut state, .Select(3), mut cmds)
+        let members: Vec<heme.schema.Field> = []
+        for axis in 0..3 { members.push(heme.schema.Field { key: ["x", "y", "z"][axis].clone(), label: ["X", "Y", "Z"][axis].clone(), type_id: NUMBER_VALUE,
+            min: .Some(-128.0), max: .Some(1024.0), context: axis, read: test_vector_member, write: write_test_vector_member }) }
+        state.nodes[find_node(state.nodes, 3)].properties.push(heme.schema.Property { label: "Vector", input: heme.schema.Input { field: heme.schema.Field { key: "vector", label: "Vector", type_id: VECTOR3_VALUE,
+            read: test_vector, write: write_test_vector }, members, columns: 3 } })
+        state.refresh_inputs()
+        let vector = property_index(state.nodes[find_node(state.nodes, 3)], "vector") ?? return
+        send(mut state, .Value { index: vector, component: 2, text: "3.5" }, mut cmds)
+        assert state.preview.sprite.position(state.preview.graph.frame).z == 3.5
+        assert state.preview.sprite.position(state.preview.graph.frame).x == 272.0
+        scene.invalidate()
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        let triple = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("property-$vector").child("members").child("row-0")
+        let x = shown_rect(scene, triple.child("member-0").child("input").child("value"))
+        let y = shown_rect(scene, triple.child("member-1").child("input").child("value"))
+        let z_rect = shown_rect(scene, triple.child("member-2").child("input").child("value"))
+        assert x.y == y.y && y.y == z_rect.y && x.x < y.x && y.x < z_rect.x
+    }
+    }
+}
+
+
+priv fn shown_rect(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    for i in 0..scene.slab.shown.id.len() { if scene.slab.shown.id[i] == id { return scene.slab.shown.presented[i] } }
+    assert false
+    ui.Rect.zero()
+}
+
+test "color swatch opens a popup that blocks node deletion and dismisses by Escape or outside click" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let state = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut state, .Select(2), mut cmds)
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        let swatch = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("property-0").child("input").child("color")
+        let popup_hex = ui.key("shell").child("color-position").child("color-popup").child("color-value").child("hex")
+        assert scene.control(popup_hex).is_none()
+        let rect = shown_rect(scene, swatch)
+        route_test_input(mut scene, mut state, .Down { x: rect.x+14.0, y: rect.y+12.0 })
+        route_test_input(mut scene, mut state, .Up { x: rect.x+14.0, y: rect.y+12.0 })
+        assert state.show_color
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
+        assert scene.control(popup_hex).is_some()
+        route_test_input(mut scene, mut state, .Key { key: .Delete })
+        assert find_node(state.nodes, 2) != ROOT
+        route_test_input(mut scene, mut state, .Focus { id: popup_hex })
+        route_test_input(mut scene, mut state, .Key { key: .Escape })
+        assert !state.show_color
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        route_test_input(mut scene, mut state, .Activate { id: swatch })
+        assert state.show_color
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        route_test_input(mut scene, mut state, .Down { x: 30.0, y: 80.0 })
+        route_test_input(mut scene, mut state, .Up { x: 30.0, y: 80.0 })
+        assert !state.show_color
+    }
+    }
+}
+
+priv fn route_test_input(mut scene: ui.Scene<Msg>, mut state: State, input: ui.Input) {
+    if transfer_pointer_input(mut scene, mut state, input) { return }
+    scene.input_with(mut state, input,
+        { s, mut v => draw(0, s, mut v) },
+        { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
+    apply_drop(mut state, scene)
+}
+
+test "context menus retain disconnection actions alongside categorized node creation" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let state = State.sprite_example(test_texture())
+        let context = GraphMenu { target: .Port(Endpoint { node: 5, port: 0 }), x: 500.0, y: 160.0 }
+        state.context = .Some(context)
+        let menu = context_menu(state, context)
+        assert menu.nodes().any { node => node is .SubmenuStart { label } && label == "Add Node" }
+        let command: u32 = 0
+        for node in menu.nodes() { if node is .Item { id, label, .. } && label == "Disconnect" { command = id } }
+        assert command != 0 && menu.is_enabled(command)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut state, .Dismiss, mut cmds)
+        assert state.context.is_none() && state.edges.len() == 3
+        state.context = .Some(context)
+        let message = menu.take(command) ?? return
+        update(mut state, move message, mut cmds)
+        assert state.context.is_none() && state.edges.len() == 2
+    }
+}
+
+test "tree modifier clicks and graph marquee retain multiple selected nodes" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs, ui.WindowHost } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let state = State.sprite_example(test_texture())
+        state.graph_view = true
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
+        let timer = ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-5")
+        let rect = shown_rect(scene, timer)
+        for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let _ = shell.route_event_with(ui.engine.HostEvent { kind, mods: 1, a: ((rect.x+50.0)*16.0).to_i32(), b: ((rect.y+12.0)*16.0).to_i32(), t_ns: 1000000 }, mut scene, mut state,
+                { s, mut v => draw(0, s, mut v) },
+                { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
+        }
+        assert state.selection.contains(3) && state.selection.contains(5)
+        let bounds = ui.Rect { x: 200.0, y: 90.0, w: 760.0, h: 440.0 }
+        graph_input(mut state, ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: 4.0, y: 4.0, rect: bounds, mods: ui.Mods { shift: true }, time_ns: 0 })
+        graph_pointer(mut state, .Move, ui.canvas.Pt.new(195.0, 230.0))
+        graph_pointer(mut state, .Up { button: .Left }, ui.canvas.Pt.new(195.0, 230.0))
+        assert state.selection.contains(3) && state.selection.contains(5) && !state.selection.contains(2)
+    }
+    }
+}
+
+test "pinch zoom preserves the graph point under the gesture and ignores other panels" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let state = State.sprite_example(test_texture())
+        state.graph_view = true
+        let rect = ui.Rect { x: 200.0, y: 90.0, w: 760.0, h: 440.0 }
+        state.camera = Camera { zoom: 0.8, x: -15.0, y: 24.0 }
+        let point = ui.canvas.Pt.new(310.0, 160.0)
+        let before = state.camera.world(point)
+        pinch_graph(mut state, rect, Pinch { x: rect.x+point.x, y: rect.y+point.y, factor: 1.25 })
+        let after = state.camera.world(point)
+        assert state.camera.zoom == 1.0
+        assert std.f32.abs(after.x-before.x) < 0.001 && std.f32.abs(after.y-before.y) < 0.001
+        pinch_graph(mut state, rect, Pinch { x: 20.0, y: 40.0, factor: 1.5 })
+        assert state.camera.zoom == 1.0
+    }
+    }
+}
+
+priv fn test_vector(cell: u64, _context: u64, frame: heme.runtime.Frame) -> heme.schema.Value { let p = heme.Sprite2D { cell }.position(frame); heme.schema.vector3_value(heme.types.Vector3 { x: p.x, y: p.y, z: p.z }) }
+priv fn write_test_vector(cell: u64, _context: u64, mut frame: heme.runtime.Frame, value: heme.schema.Value) -> bool { let v = value.vector3() ?? return false; heme.Sprite2D { cell }.set_position(mut frame, heme.types.Position { x: v.x, y: v.y, z: v.z }) }
+priv fn test_vector_member(cell: u64, axis: u64, frame: heme.runtime.Frame) -> heme.schema.Value { let p = heme.Sprite2D { cell }.position(frame); number_value([p.x, p.y, p.z][axis]) }
+priv fn write_test_vector_member(cell: u64, axis: u64, mut frame: heme.runtime.Frame, value: heme.schema.Value) -> bool { let p = heme.Sprite2D { cell }.position(frame); let n = value.number() ?? return false; match axis { 0 => p.x = n, 1 => p.y = n, _ => p.z = n }; heme.Sprite2D { cell }.set_position(mut frame, p) }
+
+test "array slots reorder sprite draws, survive reload and keep one empty row" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let input = Endpoint { node: 2, port: 1 }
+            let renderer = s.preview.renderer.cell
+            add_node(mut s, SPRITE_NODE)
+            let second = s.selected
+            let cell = s.nodes[find_node(s.nodes,second)].cell
+            let from = s.camera.screen(slot_point(s,input,1))
+            let to = s.camera.screen(slot_point(s,input,0))
+            assert slot_edges(s,input).len() == 2
+            graph_pointer(mut s, .Down { button: .Left, clicks: 1 }, from)
+            graph_pointer(mut s, .Move, to)
+            graph_pointer(mut s, .Up { button: .Left }, to)
+            assert slot_edges(s,input)[0].source.node == second
+            assert s.preview.graph.frame.cells[renderer].integers[2] == cell
+            let saved = snapshot_project(s)
+            for edge in mut saved.edges { if edge.target.port == "renderables" { edge.target.port = "sprites" } }
+            let restored = State.sprite_example(test_texture())
+            assert restore_project(mut restored,saved)
+            assert slot_edges(restored,input)[0].source.node == second
+            assert restored.preview.graph.frame.cells[renderer].integers[2] == cell
+            disconnect(mut restored,input)
+            assert port_rect(restored,restored.nodes[find_node(restored.nodes,2)],1).h == PORT_HEIGHT
+        }
+    }
+}

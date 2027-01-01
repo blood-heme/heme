@@ -1,0 +1,50 @@
+namespace heme.schema
+
+pub struct NumericAttrs {
+    pub min: i64 = 0
+    pub max: i64 = 0
+    pub step: str = ""
+    pub integer: bool = false
+}
+
+@derive(std.Json)
+pub struct NumberConstraint {
+    pub key: str
+    pub min: Option<f64> = .None
+    pub max: Option<f64> = .None
+    pub step: Option<f64> = .None
+    pub integer: bool = false
+}
+
+@deriver(derive_numeric, attrs: NumericAttrs, uses: [decode_number_constraints])
+pub trait Numeric { fn constraints() -> Vec<NumberConstraint> from {} }
+
+pub fn decode_number_constraints(data: str) -> Vec<NumberConstraint> { std.json.decode<Vec<NumberConstraint>>(data) ?? [] }
+
+pub fn Field.with_number<T: Numeric>(field: Field, key: str) -> Field {
+    let result = field.clone()
+    for constraint in Numeric.constraints<T>() {
+        if constraint.key != key { continue }
+        result.min = constraint.min
+        result.max = constraint.max
+        if constraint.step is .Some(step) { result.step = step }
+        result.integer = constraint.integer
+        break
+    }
+    result
+}
+
+pub fn derive_numeric(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let constraints: Vec<NumberConstraint> = []
+    try {
+        for field in s.fields() {
+            let hint = field_hint(s,field,0)?
+            constraints.push(NumberConstraint { key: field.name.clone(),min: hint.min,max: hint.max,integer: hint.integer,
+                step: if std.meta.has_attr(field.attrs,"step")? { .Some(hint.step) } else { .None } })
+        }
+        let b = std.meta.builder(s)
+        let json = std.meta.str_lit(mut b, std.json.encode(constraints))
+        let body = std.meta.fn_call(mut b, s.uses[0], [std.meta.read_arg(json)])
+        std.meta.emit_one(b, "constraints", .Default, body)
+    } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}

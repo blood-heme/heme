@@ -1,0 +1,61 @@
+namespace heme.scene
+
+@derive(Copy)
+pub struct Listener {
+    pub cell: u64
+    pub invoke: Option<fn(mut heme.runtime.Cell)> = .None
+    pub finish: Option<fn(u64,mut heme.runtime.Frame)> = .None
+}
+
+pub fn listeners(nodes: [Node], types: [heme.schema.NodeType]) -> Vec<Listener> {
+    let result: Vec<Listener> = []
+    for node in nodes {
+        if node.cell == heme.schema.ROOT { continue }
+        for descriptor in types {
+            if descriptor.id != node.kind { continue }
+            if descriptor.on_unload.is_some() || descriptor.finish.is_some() {
+                result.push(Listener { cell: node.cell,invoke: descriptor.on_unload,finish: descriptor.finish })
+            }
+            break
+        }
+    }
+    result
+}
+
+pub fn notify(list: [Listener], mut frame: heme.runtime.Frame) {
+    for listener in list {
+        if listener.cell >= frame.cells.len() { continue }
+        if listener.finish is .Some(finish) { finish(listener.cell,mut frame) }
+        if listener.invoke is .Some(invoke) { invoke(mut frame.cells[listener.cell]) }
+    }
+}
+
+// Instances are stored parent first. Walk backwards so every descendant
+// finishes before its owner. Only transitions out of loaded state reach here.
+pub fn unload_instances(mut list: Vec<Instance>, branch: Option<u64>, mut root: heme.runtime.Frame) {
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        if branch is .Some(index) {
+            if i < index { break }
+            let at = i
+            while at > index { at = list[at].parent ?? break }
+            if at != index { continue }
+        }
+        if branch != .Some(i) { list[i].previous = 0; list[i].serial = 0 }
+        if !list[i].loaded { continue }
+        if root.transactional {
+            list[i].graph.frame.transactional = true
+            for listener in list[i].listeners {
+                if listener.cell >= list[i].graph.frame.cells.len() { continue }
+                if listener.finish is .Some(finish) { finish(listener.cell,mut list[i].graph.frame) }
+                let invoke = listener.invoke ?? continue
+                root.pending_unloads.push(heme.runtime.Unload { invoke,state: list[i].graph.frame.cells[listener.cell] })
+            }
+            for change in list[i].graph.frame.changes { root.changes.push(change) }
+        } else { notify(list[i].listeners,mut list[i].graph.frame) }
+        list[i].loaded = false
+        list[i].ticket = 0
+        list[i].graph = list[i].initial.clone()
+    }
+}

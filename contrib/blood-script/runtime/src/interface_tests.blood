@@ -1,0 +1,27 @@
+namespace heme.bloodscript
+
+priv const LEGACY_EXAMPLE: str = """
+    pub struct Script {
+        pub speed: f64 = 1.0
+        phase: f64 = 0.0
+    }
+
+    pub fn tick(mut s: Script, delta: f64) -> f64 {
+        s.phase += s.speed * delta
+        0.5 + 0.5 * std.f64.sin(s.phase)
+    }
+    """
+
+test "Blood script interfaces preserve typed state and reject duplicate fields" {
+    let .Ok(slots) = inspect(LEGACY_EXAMPLE) else { assert false; return }
+    assert slots.len() == 4 && slots[0].role == "properties" && slots[1].role == "state"
+    assert slots[2].name == "tick" && slots[3].name == "value"
+    assert inspect("pub struct Script {\n x: bool = false\n pub x: f64 = 0.0\n}") is .Err(_)
+    assert inspect("pub struct Script {\n pub tick: bool = false\n}") is .Err(_)
+    assert inspect("pub struct Script {\n pub enabled: bool = true\n}") is .Ok(_)
+}
+
+test "inline registration bypasses legacy field inference" {
+    let source = "pub struct Script {\n    private_data: Vec<str> = []\n}\npub fn register(api: heme.sdk.Api) -> heme.schema.Registry { heme.schema.Registry {} }"
+    assert inspect(source) is .Ok(fields) && fields.is_empty()
+}

@@ -1,0 +1,79 @@
+namespace heme.schema
+
+// A base shares its JSON representation with the derived type. Reverse
+// assignment requires opt-in. Callbacks handle different representations.
+pub struct Type {
+    pub source: str = ""
+    pub display: Presentation = Presentation {}
+    pub members: Vec<Hint> = []
+    pub id: str
+    pub label: str
+    pub base: str = ""
+    pub accept_base: bool = false
+    pub normalize: Option<fn(Value) -> Option<Value>> = .None
+    pub conversions: Vec<Conversion> = []
+}
+
+pub struct Conversion {
+    pub other: str
+    pub incoming: bool = false
+    pub explicit: bool = false
+    pub convert: fn(Value) -> Option<Value>
+}
+
+// Only the two endpoints may declare a direct conversion. Reject ambiguous
+// declarations instead of letting module registration order decide.
+pub fn Value.for_type(value: Value, target: str, types: [Type], explicit: bool = false) -> Option<Value> {
+    let conversion = resolve_conversion(value.type_id,target,types,explicit)?
+    conversion.apply(value,target)
+}
+
+@derive(Copy)
+pub struct ConversionOp {
+    pub callback: Option<fn(Value) -> Option<Value>> = .None
+    pub normalize: Option<fn(Value) -> Option<Value>> = .None
+    pub retype: bool = false
+}
+
+pub fn resolve_conversion(source: str,target: str,types: [Type],explicit: bool = false) -> Option<ConversionOp> {
+    if target == ANY_VALUE || source == target { return .Some(ConversionOp {}) }
+    let found = false
+    let callback: Option<fn(Value) -> Option<Value>> = .None
+    let normalize: Option<fn(Value) -> Option<Value>> = .None
+    for item in types {
+        if item.id != source && item.id != target { continue }
+        let incoming = item.id == target
+        let other = if incoming { source } else { target }
+        if !item.base.is_empty() && item.base == other && (!incoming || item.accept_base) {
+            if found { return .None }
+            found = true
+            normalize = item.normalize
+        }
+        for rule in item.conversions {
+            if rule.incoming != incoming || rule.other != other || (rule.explicit && !explicit) { continue }
+            if found { return .None }
+            found = true
+            callback = .Some(rule.convert)
+        }
+    }
+    if !found { return .None }
+    .Some(ConversionOp { callback,normalize,retype: true })
+}
+
+pub fn ConversionOp.apply(op: ConversionOp,value: Value,target: str) -> Option<Value> {
+    if !op.retype {
+        if target != ANY_VALUE && value.type_id != target { return .None }
+        return .Some(value.clone())
+    }
+    if op.callback is .Some(convert) {
+        let result = convert(value)?
+        if result.type_id != target { return .None }
+        return .Some(result.clone())
+    }
+    let result = Value { type_id: target.clone(),data: value.data.clone() }
+    if op.normalize is .Some(canonical) {
+        let normalized = canonical(value)?
+        result.data = normalized.data.clone()
+    }
+    .Some(move result)
+}

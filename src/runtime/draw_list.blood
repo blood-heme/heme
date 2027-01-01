@@ -1,0 +1,29 @@
+namespace heme.runtime
+
+// Shared wire format for GPU hosts. The header is width, height, RGBA8 clear,
+// record count. Each record occupies twelve words. Word 10 tags a sprite
+// shader (0..3), primitive (4..8), light (9), or camera (10).
+// Bit 31 of word 11 marks draws with a trailing sampler table.
+pub const DRAW_WORDS: u64 = 12
+pub fn draw_capacity() -> u64 { 4 + DRAW_WORDS*8 }
+
+pub fn begin_pass(mut words: Vec<u32>, width: u32, height: u32, clear: u32) {
+    words.clear()
+    words.push(width); words.push(height); words.push(clear); words.push(0)
+}
+
+pub fn draw_sprite(mut words: Vec<u32>, sprite: heme.nodes.sprite2d.Sprite2D, texture: heme.types.Texture, offset: u64) {
+    if !sprite.uv.valid() || !std.f64.is_finite(sprite.scale) || sprite.scale == 0.0 { return }
+    let crop = sprite.uv.pixels(texture)
+    let surface = sprite.surface
+    let shader: u32 = surface.shader.code()
+    let corner = sprite.corner(crop.2-crop.0,crop.3-crop.1)
+    words.push(corner.x.to_i64().to_f32().to_bits())
+    words.push(corner.y.to_i64().to_f32().to_bits())
+    words.push(sprite.scale.to_f32().to_bits())
+    words.push(offset.to_u32())
+    words.push(texture.width); words.push(crop.0.to_u32()); words.push(crop.1.to_u32())
+    words.push((crop.2-crop.0).to_u32()); words.push((crop.3-crop.1).to_u32())
+    words.push(surface.tint); words.push(shader); words.push(surface.strength | (surface.levels << 8))
+    words[3] += 1
+}

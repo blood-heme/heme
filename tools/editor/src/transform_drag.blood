@@ -1,0 +1,81 @@
+namespace heme.editor.transform
+
+@derive(std.Json)
+priv struct Drag { handle: str,x: f64,y: f64,units: f64,sx: f64,sy: f64 }
+
+priv fn initial(s: heme.editor.State,n: heme.editor.Node,role: str) -> Option<heme.schema.Value> {
+    let ref = heme.editor.tool_field(s,n,"transform.$role")?
+    heme.editor.tool_initial(s,ref)
+}
+
+priv fn put(s: heme.editor.State,n: heme.editor.Node,mut r: heme.editor.ToolReply,role: str,v: heme.schema.Value) {
+    r.set_role(s,n,"transform.$role",v)
+}
+
+priv fn offset(s: heme.editor.State,n: heme.editor.Node,mut r: heme.editor.ToolReply,role: str,delta: f64) {
+    let v = initial(s,n,role) ?? return
+    let x = v.number() ?? return
+    put(s,n,mut r,role,heme.schema.number_value(x+delta))
+}
+
+priv fn translate(s: heme.editor.State,n: heme.editor.Node,mut r: heme.editor.ToolReply,d: Drag,dx: f64,dy: f64) {
+    let x = if d.handle == "center" || d.handle == "origin" || d.handle == "x" { dx*d.units } else { 0.0 }
+    let y = if d.handle == "center" || d.handle == "origin" || d.handle == "y" { dy*d.units } else { 0.0 }
+    if initial(s,n,"position3d") is .Some(v) && v.vector3() is .Some(p) {
+        let z = if d.handle == "z" { -(dx+dy)*0.70710678*d.units } else { 0.0 }
+        put(s,n,mut r,"position3d",heme.schema.vector3_value(heme.types.Vector3 { x: p.x+x,y: p.y+y,z: p.z+z }))
+    } else if initial(s,n,"position2d") is .Some(v) {
+        if d.handle == "origin" {
+            let extent = n.extent ?? return
+            let size = extent(n.cell,s.preview.graph.frame)
+            if size.x <= 0.0 || size.y <= 0.0 { return }
+            let origin = initial(s,n,"origin2d") ?? return
+            let p = origin.vector2() ?? return
+            put(s,n,mut r,"origin2d",heme.schema.vector2_value(heme.types.Vector2 { x: p.x+x/size.x,y: p.y+y/size.y }))
+        }
+        if v.position() is .Some(p) {
+            let next = p
+            next.x += x; next.y += y
+            put(s,n,mut r,"position2d",heme.schema.position_value(next))
+        } else if v.vector2() is .Some(p) {
+            put(s,n,mut r,"position2d",heme.schema.vector2_value(heme.types.Vector2 { x: p.x+x,y: p.y+y }))
+        }
+    } else {
+        offset(s,n,mut r,"x",x)
+        offset(s,n,mut r,"y",y)
+    }
+}
+
+pub fn interact(s: heme.editor.State,v: heme.editor.Viewport,input: ui.Input) -> heme.editor.ToolReply {
+    let r = heme.editor.ToolReply {}
+    let n = s.nodes[heme.editor.find_node(s.nodes,s.selected)]
+    if input is .Down { .. } {
+        let projection = project(s,n,v) ?? return r
+        let g = handles(s,n,projection)
+        let handle = g.hit(v.x,v.y) ?? return r
+        let sx = (v.x-projection.center.x).to_f64()
+        let sy = (v.y-projection.center.y).to_f64()
+        r.capture = true
+        r.data = .Some(std.json.encode(Drag { sx,sy,handle: handle.clone(),x: v.x.to_f64(),y: v.y.to_f64(),units: projection.units }))
+        return r
+    }
+    if !s.tooling.captured || (!(input is .Move { .. }) && !(input is .Up { .. })) { return r }
+    let d = std.json.decode<Drag>(s.tooling.data) ?? return r
+    let dx = v.x.to_f64()-d.x
+    let dy = v.y.to_f64()-d.y
+    if d.handle == "scale" || d.handle == "corner" {
+        let role = if has(s,n,"scale3d") { "scale3d" } else { "scale2d" }
+        let original = initial(s,n,role) ?? return r
+        let scale = original.number() ?? return r
+        let delta = if d.handle == "corner" { (dx*d.sx+dy*d.sy)/std.num.max(1.0,d.sx*d.sx+d.sy*d.sy) } else { (dx-dy)/70.0 }
+        let next = std.num.max(0.01,scale*(1.0+delta))
+        let ref = heme.editor.tool_field(s,n,"transform.$role") ?? return r
+        let field = heme.editor.extension_field(s,ref) ?? return r
+        if field.integer { next = std.f64.floor(next+0.5) }
+        put(s,n,mut r,role,heme.schema.number_value(next))
+    } else if d.handle == "turn" {
+        if has(s,n,"rotation2d") { offset(s,n,mut r,"rotation2d",dx) }
+        else { offset(s,n,mut r,"yaw",dx); offset(s,n,mut r,"pitch",dy) }
+    } else { translate(s,n,mut r,d,dx,dy) }
+    r
+}

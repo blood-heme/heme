@@ -1,0 +1,41 @@
+namespace heme.runtime
+
+// An owned session can be hosted by an editor, a test, or another application.
+pub struct Graph {
+    pub frame: Frame
+    pub drivers: Vec<Job>
+    pub reactions: Vec<Job>
+    pub resources: Vec<Resource> = []
+    pub running: bool
+}
+
+pub fn Graph.capture(address: u64) -> Graph needs { std.Unsafe } {
+    let header = read<Header>(address)
+    Graph {
+        frame: Frame { sdk: heme.sdk.host(), delta: 0.0,
+            cells: [read_cell(address, i) for i in 0..header.cells], texels: [], pixels: [] }
+        drivers: [read<Job>(header.driver_data.base + i * std.mem.size_of<Job>()) for i in 0..header.drivers]
+        reactions: [read<Job>(header.reaction_data.base + i * std.mem.size_of<Job>()) for i in 0..header.reactions]
+        resources: [read<Resource>(header.resource_data.base + i * std.mem.size_of<Resource>()) for i in 0..header.resources]
+        running: header.running
+    }
+}
+
+// Reopen an owned graph for constructors using the same public Session API.
+pub fn Graph.store(graph: Graph, address: u64) needs { std.Unsafe, Storage } {
+    initialize(address)
+    provide { Live(address) } {
+        for cell in graph.frame.cells { let _ = Session.create(cell) }
+        for job in graph.drivers { Session.drive(job) }
+        for job in graph.reactions { Session.react(job) }
+        for resource in graph.resources { Session.publish(resource.key, resource.cell) }
+        if graph.running { Session.start() }
+    }
+}
+
+pub fn Graph.advance(mut graph: Graph, delta: f64) -> bool {
+    if !graph.running { return false }
+    graph.frame.sounds.clear()
+    graph.frame.delta = delta
+    dispatch(mut graph.frame, graph.drivers, mut graph.reactions)
+}

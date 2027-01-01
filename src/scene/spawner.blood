@@ -1,0 +1,129 @@
+namespace heme.scene
+
+pub const SPAWNER: str = "heme.scene.spawner"
+
+@derive(heme.schema.Inspect)
+priv struct SpawnProperties {
+    @heme.schema.Inspect(key: "Scene", type_id: "heme.scene.resource", custom: true)
+    pub scene: u64
+    @heme.schema.Inspect(key: "Spawn", min: 0)
+    pub spawn: f64
+    @heme.schema.Inspect(key: "Target ID", min: 0, integer: true)
+    pub target_id: f64
+    @heme.schema.Inspect(key: "Apply", min: 0)
+    pub apply: f64
+    @heme.schema.Inspect(key: "Destroy", min: 0)
+    pub destroy: f64
+    @heme.schema.Inspect(key: "Destroy All", min: 0)
+    pub destroy_all: f64
+    @heme.schema.Inspect(key: "Last ID", min: 0, readonly: true)
+    pub last_id: f64
+    @heme.schema.Inspect(key: "Count", min: 0, readonly: true)
+    pub count: f64
+    @heme.schema.Inspect(key: "Selected ID", min: 0, readonly: true)
+    pub selected_id: f64
+}
+
+pub fn describe_spawner(cell: u64,frame: heme.runtime.Frame) -> heme.schema.Description {
+    let node = heme.signal_node(cell,SPAWNER,"Scene Spawner",[],[],read_instance)
+    node.properties = heme.schema.properties<SpawnProperties>([
+        heme.schema.Accessor { key: "Scene",get: .Some(read_instance),set: .Some(set_instance) }])
+    node.activate = .Some(activate_spawner)
+    node.ports.push(heme.schema.Port { name: "spawn",label: "Spawn on Tick",input: true,kind: "heme.tick",type_label: "Tick",cell,color: 0xc8aa78,invoke: .Some(queue_spawn) })
+    append_interface(mut node,frame)
+    node.ports.push(heme.schema.Port { name: "instances",input: false,cell,kind: SPAWNER_REF,type_label: "Spawner" })
+    node
+}
+
+priv fn activate_spawner(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.Activation {
+    frame.cells[cell].integers[1] = 1
+    for i in 6..9 { frame.cells[cell].numbers[i] = 0.0 }
+    heme.schema.Activation {}
+}
+
+// Tick deliveries are queued separately from the edge-triggered Number fields.
+// live is process-local and never enters the authored project.
+priv fn queue_spawn(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    frame.cells[cell].live += 1
+    true
+}
+
+// Grow only when all slots are occupied. Copy the initial graph and its
+// precompiled routes, never the running VM or an asset's current state.
+priv fn acquire(mut list: Vec<Instance>,group: u64) -> u64 {
+    for i in group..list.len() {
+        if list[i].group == .Some(group) && list[i].ticket == 0 { return i }
+    }
+    let index = list.len()
+    let copies = Map.new<u64,u64>()
+    for i in group..index {
+        let parent = list[i].parent
+        if i != group {
+            let original = parent ?? continue
+            let mapped = copies.lookup(original) ?? continue
+            if list[i].group is .Some(g) && g != i { continue }
+            parent = .Some(mapped)
+        }
+        let next = list.len()
+        let source = list[i]
+        let item = Instance { parent,owner: source.owner,id: source.id,base: source.base,
+            group: if i == group { .Some(group) } else if source.group.is_some() { .Some(next) } else { .None },
+            initial: source.initial.clone(),graph: source.initial.clone(),program: source.program.clone(),
+            code: source.code.clone(),plan: source.plan.clone(),frames: source.frames.clone(),
+            listeners: source.listeners.clone(),surfaces: source.surfaces.clone() }
+        copies.insert(i,next)
+        list.push(move item)
+    }
+    index
+}
+
+priv fn latest(list: [Instance],group: u64) -> u64 {
+    let id: u64 = 0
+    for item in list { if item.group == .Some(group) && item.ticket > id { id = item.ticket } }
+    id
+}
+
+pub fn update_spawner(mut list: Vec<Instance>,group: u64,mut root: heme.runtime.Frame) {
+    let owner = list[group].owner
+    let parent = list[group].parent
+    let state = if parent is .Some(p) { list[p].graph.frame.cells[owner] } else { root.cells[owner] }
+    let flags: u64 = 0
+    for i in [1u64,3,4,5] { if state.numbers[i] > 0.0 { flags |= 1u64 << i.to_u32() } }
+    let rising = flags & ~list[group].previous
+    list[group].previous = flags
+    let target = std.num.max(0.0,state.numbers[2]).to_u64()
+    let spawn = (rising & 2) != 0
+    let apply = (rising & 8) != 0
+    let destroy = (rising & 16) != 0
+    let clear = (rising & 32) != 0
+    if destroy || clear {
+        let victim = if target == 0 { latest(list,group) } else { target }
+        for i in group..list.len() {
+            if list[i].group != .Some(group) || list[i].ticket == 0 { continue }
+            if !clear && list[i].ticket != victim { continue }
+            unload_instances(mut list,.Some(i),mut root)
+            list[i].ticket = 0
+        }
+    }
+    let requests = state.live + (if spawn { 1u64 } else { 0u64 })
+    state.live = 0
+    for _request in 0..requests {
+        let slot = acquire(mut list,group)
+        list[group].serial += 1
+        list[slot].ticket = list[group].serial
+    }
+    let selected = if target == 0 { latest(list,group) } else { target }
+    state.numbers[6] = list[group].serial.to_f64()
+    state.numbers[7] = 0.0
+    state.numbers[8] = 0.0
+    for i in group..list.len() {
+        if list[i].group != .Some(group) || list[i].ticket == 0 { continue }
+        list[i].selected = list[i].ticket == selected
+        list[i].apply = !list[i].loaded || (list[i].selected && apply)
+        state.numbers[7] += 1.0
+        if list[i].selected { state.numbers[8] = selected.to_f64() }
+    }
+    state.integers[1] = if state.numbers[8] == 0.0 { 1 } else { 0 }
+    if parent is .Some(p) { list[p].graph.frame.cells[owner] = state }
+    else { root.cells[owner] = state }
+}

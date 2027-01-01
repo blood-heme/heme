@@ -1,0 +1,26 @@
+namespace heme.debug
+
+pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+    let add = api.add_node
+    let registry = heme.schema.Registry { label: "Debug", category: "Diagnostics" }
+    let _ = add(mut registry,heme.schema.NodeType { id: "heme.debug", label: "Debug", category: "Diagnostics",
+        editor_only: true, plain: true, describe: describe_debug })
+    registry
+}
+
+@derive(heme.schema.Inspect)
+priv struct DebugProperties {
+    @heme.schema.Inspect(label: "Value",type_id: "heme.any",monitor: true)
+    pub value: heme.schema.Value
+}
+
+pub fn describe_debug(_cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description {
+    heme.schema.Description { kind: "heme.debug", name: "Debug", label: "Debug",
+        properties: heme.schema.bound_properties<DebugProperties>(empty,_frame.sdk.reject),
+        ports: [heme.schema.Port { name: "Event", kind: heme.schema.ANY_VALUE, type_label: "Any", input: true, cell: heme.schema.ROOT }],
+        actions: [heme.schema.Action { label: "Delete", command: "node.delete" }] }
+}
+
+priv fn empty(_cell: u64, _i: u64, _frame: heme.runtime.Frame) -> heme.schema.Value {
+    heme.schema.Value { type_id: heme.schema.ANY_VALUE, data: "null" }
+}

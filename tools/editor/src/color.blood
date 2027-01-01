@@ -1,0 +1,93 @@
+namespace heme.editor
+
+@derive(Copy)
+pub struct Picker { pub hue: f32 = 0.0, pub saturation: f32 = 0.0, pub value: f32 = 0.0, pub alpha: f32 = 1.0 }
+
+pub fn Picker.rgba(p: Picker) -> u32 {
+    let h = p.hue * 6.0
+    let fraction = h - std.f32.floor(h)
+    let low = p.value * (1.0 - p.saturation)
+    let falling = p.value * (1.0 - p.saturation * fraction)
+    let rising = p.value * (1.0 - p.saturation * (1.0 - fraction))
+    let rgb = match std.f32.floor(h).to_u64() % 6 {
+        0 => (p.value, rising, low), 1 => (falling, p.value, low), 2 => (low, p.value, rising),
+        3 => (low, falling, p.value), 4 => (rising, low, p.value), _ => (p.value, low, falling)
+    }
+    heme.types.rgba((rgb.0*255.0+0.5).to_u32(), (rgb.1*255.0+0.5).to_u32(), (rgb.2*255.0+0.5).to_u32(), (p.alpha*255.0+0.5).to_u32())
+}
+
+pub fn Picker.from_rgba(value: u32) -> Picker {
+    let r = (value & 255).to_f32() / 255.0
+    let g = ((value >> 8) & 255).to_f32() / 255.0
+    let b = ((value >> 16) & 255).to_f32() / 255.0
+    let high = std.num.max(r, std.num.max(g, b))
+    let low = std.num.min(r, std.num.min(g, b))
+    let delta = high - low
+    let h: f32 = 0.0
+    if delta > 0.0 {
+        h = if high == r { (g-b)/delta } else if high == g { 2.0+(b-r)/delta } else { 4.0+(r-g)/delta }
+        if h < 0.0 { h += 6.0 }
+    }
+    Picker { hue: h / 6.0, saturation: if high > 0.0 { delta / high } else { 0.0 }, value: high, alpha: (value >> 24).to_f32() / 255.0 }
+}
+
+pub fn color_hex(value: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let text = "#"
+    for shift in [0u32, 8u32, 16u32, 24u32] {
+        let channel = (value >> shift) & 255
+        let high = (channel / 16).to_u64()
+        let low = (channel % 16).to_u64()
+        text.push(digits[high..high+1])
+        text.push(digits[low..low+1])
+    }
+    text
+}
+
+pub fn parse_color(text: str) -> Option<u32> {
+    let source = if text.starts_with("#") { text[1..text.len()].clone() } else { text.clone() }
+    if source.len() != 6 && source.len() != 8 { return .None }
+    let value: u32 = 0
+    for channel in 0..source.len()/2 {
+        let byte: u32 = 0
+        for offset in 0..2 {
+            let digit = source.byte(channel*2+offset)
+            let number = if digit >= 48 && digit <= 57 { (digit-48).to_u32() }
+                else if digit >= 65 && digit <= 70 { (digit-55).to_u32() }
+                else if digit >= 97 && digit <= 102 { (digit-87).to_u32() } else { return .None }
+            byte = byte*16 + number
+        }
+        value |= byte << (channel.to_u32()*8)
+    }
+    if source.len() == 6 { value |= 255u32 << 24 }
+    .Some(value)
+}
+
+pub fn refresh_color(mut s: State) {
+    let node = s.nodes[find_node(s.nodes, s.selected)]
+    if s.color_property >= node.properties.len() { return }
+    let rgba = (read_field(s, FieldRef { node: node.id, part: .Value(s.color_property) }) ?? return).color() ?? return
+    s.picker = Picker.from_rgba(rgba)
+    s.color_hex = color_hex(rgba)
+    s.color_inputs = ["${(rgba >> shift) & 255}" for shift in [0u32, 8u32, 16u32, 24u32]]
+}
+
+pub fn apply_picker(mut s: State) {
+    let node = s.nodes[find_node(s.nodes, s.selected)]
+    if s.color_property >= node.properties.len() { return }
+    if node.properties[s.color_property].input.field.type_id != COLOR_VALUE { return }
+    let rgba = s.picker.rgba()
+    let _ = write_field(mut s, FieldRef { node: node.id, part: .Value(s.color_property) }, color_value(rgba))
+    s.color_hex = color_hex(rgba)
+    s.color_inputs = ["${(rgba >> shift) & 255}" for shift in [0u32, 8u32, 16u32, 24u32]]
+    s.preview.render()
+}
+
+pub fn open_color(mut s: State, index: u64) {
+    s.color_property = index
+    s.show_color = true
+    s.value_popup = .Some(ValuePopup { reference: FieldRef { node: s.selected, part: .Value(index) }, anchor: s.color_anchor })
+    s.context = .None
+    s.gesture = .None
+    refresh_color(mut s)
+}

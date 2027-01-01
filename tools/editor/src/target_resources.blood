@@ -1,0 +1,81 @@
+namespace heme.editor
+
+pub struct SizeEdit { pub cell: u64 = ROOT,pub w: str = "",pub h: str = "" }
+
+pub fn is_target(s: State,cell: u64) -> bool {
+    cell < s.preview.graph.frame.cells.len() && s.preview.graph.frame.cells[cell].integers[15] == heme.TARGET_TEXTURE_TAG
+}
+
+pub fn target_items(s: State) -> Vec<ResourceItem> {
+    [ResourceItem { key: item.texture.cell,name: item.name.clone(),detail: "${s.preview.graph.frame.cells[item.texture.cell].integers[0]} × ${s.preview.graph.frame.cells[item.texture.cell].integers[1]}" } for item in s.textures if is_target(s,item.texture.cell)]
+}
+
+pub fn new_target(mut s: State) -> Option<u64> {
+    let texture = heme.Texture2D.render_target(mut s.preview.graph.frame,256,256) ?? return .None
+    let cell = texture.cell
+    let name = texture_name(s,"Render Texture")
+    s.textures.push(TextureResource { texture,name })
+    .Some(cell)
+}
+
+pub fn resize_target(mut s: State,cell: u64,w: u64,h: u64) {
+    if !is_target(s,cell) { return }
+    let texture = heme.Texture2D { cell }
+    if !texture.resize_target(mut s.preview.graph.frame,w,h) {
+        s.report(.Error,"Choose positive dimensions within 16,384 per side and 16 megapixels.")
+        return
+    }
+    s.preview.render()
+}
+
+priv fn edit_size(s: State,cell: u64) -> SizeEdit {
+    if s.size_edit.cell == cell { return s.size_edit.clone() }
+    let data = s.preview.graph.frame.cells[cell]
+    SizeEdit { cell,w: "${data.integers[0]}",h: "${data.integers[1]}" }
+}
+
+pub fn target_event(mut s: State,cell: u64,name: str,data: heme.schema.Value) {
+    if name == "rename" { texture_resource_event(mut s,cell,name,data); return }
+    let size = edit_size(s,cell)
+    if name == "width" { size.w = data.text() ?? return }
+    if name == "height" { size.h = data.text() ?? return }
+    if name == "resize" {
+        resize_target(mut s,cell,std.num.parse_u64(size.w) ?? 0,std.num.parse_u64(size.h) ?? 0)
+        s.size_edit = SizeEdit {}
+    } else { s.size_edit = move size }
+}
+
+pub fn target_view(s: State,cell: u64,mut v: ui.View<Msg>,st: Styles) {
+    let reference = s.resource_selection ?? return
+    let data = s.preview.graph.frame.cells[cell]
+    let size = edit_size(s,cell)
+    v.col("target-$cell",ui.Box { gap: 8.0 }) { mut v =>
+        heading(mut v,"title","Render Texture")
+        resource_preview(s,"heme.texture2d.$cell",data.integers[0],data.integers[1],mut v)
+        v.field("name","Texture name",resource_label(s,reference),ui.FieldSpec { h: .Fixed { pt: 26.0 },style: st.field }) { move text => .ResourceEvent { reference,name: "rename",data: text_value(text) } }
+        v.row("size",ui.Box { gap: 6.0,align: .Center }) { mut v =>
+            v.field("width","Width",size.w,ui.FieldSpec { h: .Fixed { pt: 26.0 },style: st.field }) { move text => .ResourceEvent { reference,name: "width",data: text_value(text) } }
+            v.text("times","×",st.muted)
+            v.field("height","Height",size.h,ui.FieldSpec { h: .Fixed { pt: 26.0 },style: st.field }) { move text => .ResourceEvent { reference,name: "height",data: text_value(text) } }
+            button(mut v,"apply","Resize",st.button,.ResourceEvent { reference,name: "resize",data: text_value("") })
+        }
+        v.text("hint","Assign as Renderer → Output Texture",st.muted)
+    }
+}
+
+pub fn uses_target(scene: ProjectData,cell: u64) -> bool {
+    for n in scene.nodes {
+        if n.cell >= scene.cells.len() { continue }
+        let data = scene.cells[n.cell]
+        if n.kind == heme.RENDERER_NODE && data.integers[heme.ASSET_SLOT] == cell+1 { return true }
+        if n.kind == heme.SPRITE_NODE && data.integers[2] == cell { return true }
+    }
+    for slots in scene.samplers { if slots.contains(cell+1) { return true } }
+    uses_texture(scene,cell)
+}
+
+pub fn delete_target(mut s: State,cell: u64) -> bool {
+    if uses_target(snapshot_project(s,false),cell) || !delete_texture(mut s,cell) { return false }
+    s.preview.graph.frame.cells[cell].integers[15] = 0
+    true
+}

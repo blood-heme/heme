@@ -1,0 +1,73 @@
+namespace heme.scene
+
+// A simulation owns one CPU atlas. Each GPU surface gets the same producer
+// stream, since windows can run on different devices or different backends.
+pub fn begin_draws(mut root: heme.runtime.Frame,children: [Instance],shared: [u64]) {
+    root.shared_passes.clear()
+    root.draws.clear()
+    root.defer_draws = !children.is_empty() && (shared.any { i => i < root.cells.len() && root.cells[i].integers[15] == heme.TARGET_TEXTURE_TAG })
+}
+
+priv fn paint(mut frame: heme.runtime.Frame,producer: bool,gpu: bool,cpu: bool) {
+    frame.shared_gpu = gpu
+    frame.shared_cpu = cpu
+    frame.combined = true
+    for i in 0..frame.draws.len() {
+        let cell = frame.draws[i]
+        if cell >= frame.cells.len() || (frame.cells[cell].integers[heme.ASSET_SLOT] != 0) != producer { continue }
+        let _ = heme.preview_window(0,cell,mut frame)
+    }
+    frame.shared_gpu = false
+    frame.shared_cpu = false
+    frame.combined = false
+    if !producer {
+        frame.defer_draws = false
+        frame.draws.clear()
+    }
+}
+
+priv fn paint_child(mut root: heme.runtime.Frame,mut child: heme.runtime.Frame,producer: bool,gpu: bool,cpu: bool) {
+    child.texels = std.mem.take(mut root.texels)
+    child.glyphs = std.mem.take(mut root.glyphs)
+    child.shared_passes = std.mem.take(mut root.shared_passes)
+    paint(mut child,producer,gpu,cpu)
+    root.shared_passes = std.mem.take(mut child.shared_passes)
+    root.glyphs = std.mem.take(mut child.glyphs)
+    root.texels = std.mem.take(mut child.texels)
+}
+
+pub fn finish_draws(mut root: heme.runtime.Frame,mut list: Vec<Instance>) {
+    if !root.defer_draws { return }
+    let gpu = if root.outputs.is_empty() { root.recording } else { root.outputs.any { o => o.recording } }
+    let cpu = if root.outputs.is_empty() { !root.recording } else { root.outputs.any { o => !o.recording } }
+    for item in list {
+        if !item.loaded { continue }
+        if item.graph.frame.outputs.is_empty() && item.graph.frame.recording { gpu = true }
+        for output in item.graph.frame.outputs {
+            if output.recording { gpu = true } else { cpu = true }
+        }
+    }
+    for item in mut list {
+        if !item.loaded { continue }
+        paint_child(mut root,mut item.graph.frame,true,gpu,cpu)
+        heme.collect_targets(item.graph.frame.targets,item.graph.frame.cells,mut root.shared_passes)
+    }
+    paint(mut root,true,gpu,cpu)
+    let split = root.shared_passes.len()
+    heme.collect_targets(root.targets,root.cells,mut root.shared_passes)
+    for i in 0..list.len() {
+        if !list[i].loaded { continue }
+        paint_child(mut root,mut list[i].graph.frame,false,gpu,cpu)
+        list[i].graph.frame.mirrors.clear()
+        while !list[i].graph.frame.outputs.is_empty() {
+            let n = list[i].graph.frame.outputs.len()
+            if list[i].graph.frame.outputs[n-1].source == heme.schema.ROOT { break }
+            let surface = list[i].graph.frame.outputs.pop() ?? break
+            if list[i].parent is .Some(parent) { forward_surface(move surface,mut list[parent].graph.frame) }
+            else { forward_surface(move surface,mut root) }
+        }
+    }
+    paint(mut root,false,gpu,cpu)
+    // A paused editor redraw appends its own local passes separately.
+    while root.shared_passes.len() > split { let _ = root.shared_passes.pop() ?? break }
+}

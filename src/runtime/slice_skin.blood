@@ -1,0 +1,38 @@
+namespace heme
+
+// A skin occupies a regular material-use cell. The same field contract
+// works for the base rectangle and any optional state in a module.
+pub fn skin_fields(mut node: schema.Description,name: str,offset: u64) {
+    let texture = "$name Texture"
+    let material = "$name Material"
+    let slots = "$name Samplers"
+    node.properties.push(schema.Property { label: texture.clone(),input: schema.Input { field: schema.Hint { group: name.clone(), key: texture.clone(),
+        label: texture.clone(), type_id: schema.TEXTURE2D_VALUE, nullable: true, slot: offset }.bind(skin_read,skin_write) } })
+    node.properties.push(schema.Property { label: material.clone(),input: schema.Input { field: schema.Hint { group: name.clone(), key: material.clone(),
+        label: material.clone(), type_id: MATERIAL_VALUE, slot: offset }.bind(skin_material,skin_set_material) } })
+    let prop = sampler_property()
+    prop.input.field.group = name.clone()
+    prop.label = slots.clone()
+    prop.input.field.key = slots.clone()
+    prop.input.field.label = slots.clone()
+    prop.input.field.context = offset
+    prop.input.members[0].context = offset
+    node.properties.push(move prop)
+}
+
+pub fn skin_read(cell: u64,index: u64,frame: runtime.Frame) -> schema.Value {
+    schema.texture_value(Texture2D { cell: frame.cells[cell+index].integers[2] })
+}
+pub fn skin_write(cell: u64,index: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let image = value.decode<schema.TextureValue>() ?? return false
+    if image.cell != schema.ROOT && image.cell >= frame.cells.len() { return false }
+    frame.cells[cell+index].integers[2] = image.cell
+    frame.cells[cell+index].revision += 1
+    true
+}
+priv fn skin_material(cell: u64,index: u64,frame: runtime.Frame) -> schema.Value {
+    read_material(cell+index,0,frame)
+}
+priv fn skin_set_material(cell: u64,index: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    write_material(cell+index,0,mut frame,value)
+}

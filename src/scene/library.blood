@@ -1,0 +1,85 @@
+namespace heme.scene
+
+// Stable resource IDs keep file paths independent of user-editable names.
+// Commit the manifest last, leaving the previous generation intact on failure.
+@derive(std.Json)
+pub struct Entry {
+    pub id: u64
+    pub name: str
+    pub alternate: bool = false
+}
+
+@derive(std.Json)
+pub struct Library {
+    pub format: u64 = 1
+    pub startup: u64 = 1
+    pub entries: Vec<Entry> = [Entry { id: 1, name: "Main" }]
+}
+
+pub fn Library.find(library: Library, id: u64) -> Option<u64> {
+    for i in 0..library.entries.len() { if library.entries[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Library.valid(library: Library) -> bool {
+    if library.format != 1 || library.find(library.startup).is_none() { return false }
+    let ids = Set.new<u64>()
+    for entry in library.entries {
+        if entry.id == 0 || !ids.insert(entry.id) { return false }
+    }
+    true
+}
+
+pub fn Entry.file(entry: Entry) -> str {
+    let slot = if entry.alternate { "b" } else { "a" }
+    "Scenes/${entry.id}-$slot.hescene"
+}
+
+@derive(std.Json)
+pub struct SharedCell { pub index: u64, pub cell: Cell, pub slots: Vec<u64> }
+
+@derive(std.Json)
+pub struct Assets {
+    pub cells: Vec<SharedCell> = []
+    pub resources: Vec<Resource> = []
+    pub texels: Vec<u32> = []
+}
+
+pub fn asset_file(alternate: bool) -> str {
+    if alternate { "Resources/library-b.json" } else { "Resources/library-a.json" }
+}
+
+pub fn Assets.install(assets: Assets, mut cells: Vec<Cell>, mut samplers: Vec<Vec<u64>>) -> bool {
+    if !assets.valid_surfaces() { return false }
+    for item in assets.cells {
+        if item.index >= cells.len() { return false }
+        cells[item.index] = item.cell.clone()
+        if samplers.len() <= item.index { samplers.reserve(item.index+1-samplers.len()) }
+        while samplers.len() <= item.index { samplers.push([]) }
+        samplers[item.index] = item.slots.clone()
+    }
+    true
+}
+
+pub fn Assets.valid_surfaces(assets: Assets) -> bool {
+    let ranges: Vec<(u64,u64)> = []
+    let seen = Set.new<u64>()
+    for item in assets.cells {
+        let v = item.cell.integers
+        if !seen.insert(item.index) || v.len() != 16 || item.cell.numbers.len() != 16 || item.cell.bytes.len() != 256 { return false }
+        if v[15] != heme.TARGET_TEXTURE_TAG && v[15] != heme.FONT_TAG { continue }
+        let start = v[3]
+        if start > assets.texels.len() { return false }
+        let length = v[4]
+        if v[15] == heme.TARGET_TEXTURE_TAG {
+            if !heme.target_size(v[0],v[1]) { return false }
+            length = v[0]*v[1]
+        } else if length == 0 { length = heme.FONT_WIDTH*heme.FONT_HEIGHT }
+        if length > assets.texels.len()-start { return false }
+        let end = start+length
+        if v[15] == heme.FONT_TAG && v[4] != 0 && !heme.valid_font(assets.texels[start..end]) { return false }
+        for interval in ranges { if start < interval.1 && end > interval.0 { return false } }
+        ranges.push((start,end))
+    }
+    true
+}

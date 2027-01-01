@@ -1,0 +1,33 @@
+namespace heme.schema
+
+test "direct field bindings follow individual values, resync targets and isolate instances without observation" {
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(),delta: 0.0,cells: [heme.runtime.Cell {},heme.runtime.Cell {}],texels: [],pixels: [] }
+    let other = frame.clone()
+    let node = heme.signal_node(0,"test","Test",["a","b"],[],heme.signal_input)
+    let field = node.properties[0].input.field
+    let code = heme.scene.Code { flows: [heme.scene.Flow { source: heme.scene.reader(0,field),
+        target: heme.scene.sink(1,field),conversion: ConversionOp {} }] }
+    let plan = heme.scene.Plan { kinds: [NUMBER_VALUE] }
+    provide { heme.scene.Inline } {
+        assert node.set("a",mut frame,number_value(3.0))
+        heme.scene.run_links(plan,code,mut frame)
+        assert frame.cells[1].numbers[0] == 3.0
+        assert node.set("b",mut frame,number_value(4.0))
+        assert !node.set("a",mut frame,number_value(3.0))
+        heme.scene.run_links(plan,code,mut frame)
+        assert frame.cells[1].revision == 1
+        frame.cells[1].numbers[0] = 42.0
+        heme.scene.run_links(plan,code,mut frame)
+        assert frame.cells[1].numbers[0] == 3.0 && frame.cells[1].revision == 2
+        other.cells[0].numbers[0] = 8.0
+        heme.scene.run_links(plan,code,mut other)
+        assert other.cells[1].numbers[0] == 8.0 && frame.cells[1].numbers[0] == 3.0
+    }
+}
+
+test "inspect preserves public keys and groups on slice fields" {
+    let hints = Inspect.hints<heme.SliceStyle>()
+    assert hints.len() == 10
+    assert hints[0].key == "Width" && hints[0].group == "Size"
+    assert hints[7].label == "Border Scale" && hints[7].group == "Insets"
+}

@@ -1,0 +1,91 @@
+namespace heme.editor
+
+@derive(Eq, std.Json)
+pub struct ParameterTarget { pub material: u64, pub shader: u64, pub name: str, pub component: u64 }
+@derive(std.Json)
+pub struct ParameterLink { pub target: ParameterTarget, pub source: SavedField }
+@derive(std.Json)
+pub struct LinkedShaders { pub library: heme.ShaderLibrary, pub links: Vec<ParameterLink> }
+
+pub fn link_parameter(mut s: State, target: ParameterTarget, source: Option<FieldRef>) {
+    s.parameter_picker = .None
+    if source is .Some(field) && ((read_field(s,field) ?? return).for_type(NUMBER_VALUE,s.catalog.types) ?? return).number().is_none() { return }
+    s.parameter_links = [link.clone() for link in s.parameter_links if link.target != target]
+    if source is .Some(field) {
+        let saved = snapshot_field(s,field)
+        s.parameter_links.push(ParameterLink { target: target.clone(), source: saved })
+    }
+    s.project.dirty = true
+    resolve_parameters(mut s)
+    apply_field_bindings(mut s)
+}
+
+// Shader inputs are terminal numeric consumers. Resolve after ordinary field chains.
+pub fn apply_parameter_links(mut s: State) -> bool {
+    let changed = false
+    for link in mut s.live_parameters {
+        let target = link.target.clone()
+        let material = heme.Material { id: target.material }
+        if material.id == 0 || !material.valid(s.preview.graph.frame) || material.shader(s.preview.graph.frame).id != target.shader { continue }
+        link.op.source.convert(mut link.cache,s.preview.graph.frame,link.op.conversion,NUMBER_VALUE)
+        let value = (link.cache.result ?? continue).number() ?? continue
+        if !std.f32.is_finite(value.to_f32()) { continue }
+        if s.preview.graph.frame.shaders.parameter(material.id,target.shader,target.name,target.component) == value { continue }
+        s.preview.graph.frame.shaders.set(material.id,target.shader,target.name,target.component,value)
+        s.preview.graph.frame.cells[material.id-1].revision += 1
+        changed = true
+    }
+    changed
+}
+
+pub fn parameter_control(s: State, selected: ResourceRef, target: ParameterTarget, width: u64, mut v: ui.View<Msg>, st: Styles) {
+    let key = "param-${target.name}-${target.component}"
+    let axis = ["X","Y","Z","W"][target.component].clone()
+    let expanded = s.parameter_picker == .Some(target.clone())
+    let label = ""
+    for link in s.parameter_links {
+        if link.target == target {
+            label = if restore_field(s,link.source) is .Some(source) { field_name(s,source) } else { "Missing source" }
+        }
+    }
+    let bound = !label.is_empty()
+    v.row("component-$key",ui.Box { gap: 4.0,align: .Center }) { mut v =>
+        if width > 1 { v.text("axis",axis,st.muted) }
+        let spec = ui.FieldSpec { w: .Fill,h: .Fixed { pt: 26.0 },style: st.field }
+        if bound {
+            v.text_field("bound",target.name,ui.TextField { read_only: true,value: label.clone() },spec) { move _text => .Noop }
+            v.on_input { move event =>
+                if event.kind is .Down { button: .Left, clicks } && clicks >= 2 {
+                    return .Send(.LinkParameter { target: target.clone(),source: .None })
+                }
+                .Pass
+            }
+        } else {
+            let n = s.preview.graph.frame.shaders.parameter(target.material,target.shader,target.name,target.component)
+            v.field(key,axis,"$n",spec) { move text =>
+                .ResourceEvent { reference: selected,name: key.clone(),data: text_value(text) }
+            }
+        }
+        v.stack("link",ui.Box { w: .Fixed { pt: 26.0 },h: .Fixed { pt: 26.0 },style: if bound || expanded { st.active } else { st.button } }) { mut v =>
+            v.canvas("icon",ui.Size { w: 24.0,h: 26.0 }) { mut ctx, _time => link_icon(mut ctx,bound) }
+            v.decorative()
+        }
+        v.on_click(.ParameterPicker(if expanded { .None } else { .Some(target.clone()) }))
+        v.describe_click_label("Link ${target.name} $axis")
+    }
+    if expanded {
+        v.col("sources-$key",ui.Box { gap: 3.0 }) { mut v =>
+            if bound { button(mut v,"unlink","Unlink",st.button,.LinkParameter { target: target.clone(),source: .None }) }
+            let index = 0u64
+            for node in s.nodes {
+                for field in node_fields(node) {
+                    if ((read_field(s,field) ?? continue).for_type(NUMBER_VALUE,s.catalog.types) ?? continue).number().is_none() { continue }
+                    index += 1
+                    v.button_box("source-$index",field_name(s,field),.Fill,.Fixed { pt: 26.0 },st.button,
+                        .LinkParameter { target: target.clone(),source: .Some(field) })
+                }
+            }
+            if index == 0 { v.text("empty","No numeric fields",st.muted) }
+        }
+    }
+}

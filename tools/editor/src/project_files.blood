@@ -1,0 +1,98 @@
+namespace heme.editor
+
+pub fn read_project(path: str) -> Result<ProjectData, str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return .Err("Cannot open project."), std.Malformed {} => return .Err("Project is not valid UTF-8.") }
+    let data = std.json.decode<ProjectData>(text) ?? return .Err("Project is not valid HEME JSON.")
+    if validate_project(data) is .Some(error) { return .Err(error.clone()) }
+    if upgrade_geometry(mut data) is .Some(error) { return .Err(error.clone()) }
+    .Ok(data.clone())
+}
+
+pub fn save_project(mut state: State, save_as: bool) -> bool needs { std.sys.Fs, FileHost } {
+    if !save_as && state.project.folder { return save_folder(mut state,project_directory(state.project)) }
+    let path = {
+        let bytes = [0u8; 4096]
+        let suggested = if state.project.folder { project_directory(state.project) } else { state.project.name.clone() }
+        let count = FileHost.save_project(std.bytes.of_str(suggested), mut bytes)
+        if count == 0 { return false }
+        std.text.from_utf8_slice(bytes[0..count]) ?? return false
+    }
+    if std.sys.Fs.exists(path) ?? true { state.report(.Error,"Choose a new folder name."); return false }
+    save_folder(mut state,path)
+}
+pub fn confirm_project_change(mut state: State) -> bool needs { std.sys.Fs, FileHost } {
+    if !state.project.dirty { return true }
+    match FileHost.unsaved() { 1 => save_project(mut state, false), 2 => true, _ => false }
+}
+
+pub fn perform_project_command(mut state: State, command: ProjectCommand) needs { FileHost, std.sys.Fs, heme.modules.Native, std.Unsafe, heme.runtime.Storage } {
+    match command {
+        .LoadScene(id) => switch_scene(mut state,id),
+        .UnloadScene => switch_scene(mut state,0),
+        .Save => { let _ = save_project(mut state, false) },
+        .SaveAs => { let _ = save_project(mut state, true) },
+        .OpenRecent(path) => {
+            if read_document(path) is .Err(error) {
+                forget_project(mut state.globals.recent,path)
+                state.report(.Error,error)
+                return
+            }
+            if confirm_project_change(mut state) { open_document(mut state,path) }
+        },
+        .Open => {
+            let bytes = [0u8; 4096]
+            let count = FileHost.open_project(mut bytes)
+            if count == 0 { return }
+            let path = std.text.from_utf8_slice(bytes[0..count]) ?? return
+            if read_document(path) is .Err(error) { state.report(.Error, error); return }
+            if !confirm_project_change(mut state) { return }
+            open_document(mut state,path)
+        },
+        .New => {
+            if !confirm_project_change(mut state) { return }
+            let next = State.new()
+            next.base_catalog = state.base_catalog.clone(); next.catalog = state.base_catalog.clone(); next.preview.asset_root = state.preview.asset_root.clone()
+            next.inline_module = .None
+            next.building = state.building
+            next.sdk_ready = state.sdk_ready
+            next.globals = state.globals.clone()
+            refresh_project_modules(mut next)
+            unload_editor_scene(mut state)
+            state = move next
+        },
+        .AddGlobal => {
+            let path = choose_module() ?? return
+            let index = state.globals.modules.len()
+            change_globals(mut state, index, .Some(path))
+        },
+        .LocateGlobal(index) => {
+            let path = choose_module() ?? return
+            change_globals(mut state, index, .Some(path))
+        },
+        .RemoveGlobal(index) => change_globals(mut state, index, .None),
+        .AddModule => open_module(mut state),
+        .LocateModule(index) => {
+            let path = choose_module() ?? return
+            state.project.modules[index].path = if state.project.path.is_some() { std.path.relative(project_directory(state.project), path) } else { path.clone() }
+            reload_project_modules(mut state)
+        },
+        .RetryModules | .CheckModules => { let dirty = state.project.dirty; reload_project_modules(mut state); state.project.dirty = dirty },
+        .RemoveModule(index) => { state.project.modules = [state.project.modules[i].clone() for i in 0..state.project.modules.len() if i != index]; reload_project_modules(mut state) }
+    }
+}
+
+pub fn open_project_data(mut state: State, data: ProjectData, path: str) needs { std.sys.Fs, heme.modules.Native, std.Unsafe } {
+    unload_editor_scene(mut state)
+    state.inline_module = .None
+    state.project.disabled_modules = data.disabled_modules.clone()
+    for key in data.disabled_stdlib { if !state.project.disabled_modules.contains(key) { state.project.disabled_modules.push(key.clone()) } }
+    state.project.path = .Some(path.clone()); state.project.modules = data.modules.clone()
+    refresh_project_modules(mut state)
+    let restored = data.clone(); restored.modules = state.project.modules.clone()
+    if !restore_project(mut state, restored,true) { return }
+    remember_project(mut state.globals.recent,path)
+    state.undo.clear(); state.redo.clear(); state.history_group = ""
+    state.preview.asset_root = project_directory(state.project)
+    let missing = state.nodes.any { node => node.unavailable }
+    state.report(.Notice, if missing { "Opened project with unavailable nodes. See File → Settings." } else { "Opened ${data.name}" })
+}

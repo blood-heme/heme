@@ -1,0 +1,26 @@
+namespace heme.editor.transform
+
+priv fn value(s: heme.editor.State,n: heme.editor.Node,role: str) -> Option<heme.schema.Value> {
+    let ref = heme.editor.tool_field(s,n,"transform.$role",false)?
+    heme.editor.read_field(s,ref)
+}
+
+pub fn project(s: heme.editor.State,n: heme.editor.Node,v: heme.editor.Viewport) -> Option<heme.editor.ProjectedPoint> {
+    let width = v.pixels.width.to_u64()
+    let height = v.pixels.height.to_u64()
+    if value(s,n,"position3d") is .Some(spatial) {
+        let p = spatial.vector3()?
+        let pass = if n.renderer is .Some(renderer) { renderer(n.cell,s.preview.graph.frame) } else { heme.schema.ROOT }
+        let view = heme.renderer_view(pass,width,height,s.preview.graph.frame)
+        return v.project3d(p,view)
+    }
+    if value(s,n,"position2d") is .Some(position) {
+        if position.position() is .Some(local) {
+            let world = local.world(s.preview.graph.frame)
+            return v.project2d(world.x,world.y)
+        }
+        let p = position.vector2()?
+        return v.project2d(p.x,p.y)
+    }
+    v.project2d(value(s,n,"x")?.number()?,value(s,n,"y")?.number()?)
+}

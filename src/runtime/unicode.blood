@@ -1,0 +1,143 @@
+namespace heme
+
+// Packed SFNT source: magic, byte count, then little-endian words.
+pub const FONT_SOURCE: u32 = 0x48454632
+pub const FONT_WORDS: u64 = 4194306
+pub const MASK: u32 = 0xfffffffe
+
+pub struct GlyphRun {
+    pub key: str
+    pub w: u64
+    pub h: u64
+    pub mask: Vec<u32>
+}
+
+@derive(std.Default)
+pub struct GlyphCache {
+    pub runs: Vec<GlyphRun> = []
+    pub used: u64 = 0
+}
+
+pub fn Font.from_source(mut frame: runtime.Frame,source: [u32]) -> Option<Font> {
+    if source.len() < 5 || source[0] != FONT_SOURCE { return .None }
+    let bytes = source[1].to_u64()
+    let words = 2+(bytes+3)/4
+    if bytes < 12 || words > FONT_WORDS || words > source.len() { return .None }
+    if !valid_font(source[0..words]) { return .None }
+    let cell = frame.cells.len()
+    let face = runtime.Cell {}
+    face.integers[15] = FONT_TAG
+    face.integers[3] = frame.texels.len()
+    face.integers[4] = words
+    frame.cells.push(face)
+    frame.texels.reserve(words)
+    for i in 0..words { frame.texels.push(source[i]) }
+    .Some(Font { cell })
+}
+
+pub service FontHost {
+    fn shape(source: [u32],text: [u8],px: u32,mut output: [u32]) -> u64
+}
+pub layer NoFonts: FontHost {
+    fn shape(_source: [u32],_text: [u8],_px: u32,mut _output: [u32]) -> u64 { 0 }
+}
+
+pub fn prepare_fonts(mut frame: runtime.Frame) needs { FontHost } {
+    if frame.texels.len() < 5 { return }
+    for i in 0..frame.cells.len() {
+        if frame.cells[i].integers[15] != TEXT_TAG { continue }
+        let data = frame.cells[i]
+        let id = data.integers[ASSET_SLOT]
+        if id == 0 || id > frame.cells.len() || frame.cells[id-1].integers[4] == 0 { continue }
+        prepare_label(frame.cells[id-1],formatted(data),data.numbers[2],mut frame)
+    }
+}
+
+pub fn prepare_label(face: runtime.Cell,text: str,scale: f64,mut frame: runtime.Frame) needs { FontHost } {
+    if face.integers[15] != FONT_TAG || !std.f64.is_finite(scale) { return }
+    let offset = face.integers[3]
+    let size = face.integers[4]
+    if size < 5 || size > FONT_WORDS || offset > frame.texels.len() || size > frame.texels.len()-offset { return }
+    let px = std.num.clamp(std.f64.floor(scale)*8.0,8.0,256.0).to_u32()
+    for line in text.replace("\r","").split("\n") {
+        if line.is_empty() { continue }
+        let key = "$offset/$size/$px/$line"
+        let index = for i in 0..frame.glyphs.runs.len() { if frame.glyphs.runs[i].key == key { break i } } else { frame.glyphs.runs.len() }
+        if index == frame.glyphs.runs.len() {
+            if !valid_font(frame.texels[offset..offset+size]) { continue }
+            let dimensions = FontHost.shape(frame.texels[offset..offset+size],std.bytes.of_str(line),px,mut frame.mask_query)
+            let w = dimensions & 0xffffffff
+            let h = dimensions >> 32
+            if w == 0 || h == 0 || w > 32768 || h > 512 || w*h > 4194304 { continue }
+            let mask = Vec.filled((w*h+3)/4,0u32)
+            if FontHost.shape(frame.texels[offset..offset+size],std.bytes.of_str(line),px,mut mask) != dimensions { continue }
+            if frame.glyphs.used+mask.len() > 4194304 || index >= 512 {
+                frame.glyphs.runs.clear()
+                frame.glyphs.used = 0
+            }
+            frame.glyphs.used += mask.len()
+            frame.glyphs.runs.push(GlyphRun { key,w,h,mask: move mask })
+        }
+    }
+}
+
+pub fn unicode_text(face: runtime.Cell,text: str,x: f64,y: f64,scale: f64,tint: u32,width: u64,height: u64,mut frame: runtime.Frame) {
+    let offset = face.integers[3]
+    let size = face.integers[4]
+    if !std.f64.is_finite(scale) || !std.f64.is_finite(x) || !std.f64.is_finite(y) { return }
+    let px = std.num.min(256.0,scale*8.0).to_u32()
+    let zoom = scale*8.0/px.to_f64()
+    let top = y
+    for line in text.replace("\r","").split("\n") {
+        let baseline = top
+        top += scale*10.0
+        if line.is_empty() || baseline >= height.to_f64() || baseline+scale*16.0 < 0.0 { continue }
+        let key = "$offset/$size/$px/$line"
+        let index = for i in 0..frame.glyphs.runs.len() { if frame.glyphs.runs[i].key == key { break i } } else { frame.glyphs.runs.len() }
+        if index == frame.glyphs.runs.len() { continue }
+        draw_run(frame.glyphs.runs[index],x-std.f64.ceil(px.to_f64()/4.0)*zoom,baseline,zoom,tint,width,height,
+            frame.recording,mut frame.commands,mut frame.masks,mut frame.pixels)
+    }
+}
+
+priv fn draw_run(run: GlyphRun,x: f64,y: f64,zoom: f64,tint: u32,width: u64,height: u64,
+    gpu: bool,mut commands: Vec<u32>,mut masks: Vec<u32>,mut pixels: Vec<u32>) {
+    if x >= width.to_f64() || x+zoom*run.w.to_f64() <= 0.0 { return }
+    if gpu {
+        if masks.len()+run.mask.len() > 8388608 { return }
+        for word in [x.to_f32().to_bits(),y.to_f32().to_bits(),zoom.to_f32().to_bits(),masks.len().to_u32(),MASK,
+            0,0,run.w.to_u32(),run.h.to_u32(),tint,0,0] { commands.push(word) }
+        commands[3] += 1
+        for word in run.mask { masks.push(word) }
+        return
+    }
+    let bottom = std.num.clamp(std.f64.ceil(y+zoom*run.h.to_f64()-0.5),0.0,height.to_f64()).to_u64()
+    let right = std.num.clamp(std.f64.ceil(x+zoom*run.w.to_f64()-0.5),0.0,width.to_f64()).to_u64()
+    for row in std.num.clamp(y,0.0,height.to_f64()).to_u64()..bottom {
+        for col in std.num.clamp(x,0.0,width.to_f64()).to_u64()..right {
+            let u = ((col.to_f64()+0.5-x)/zoom).to_u64()
+            let v = ((row.to_f64()+0.5-y)/zoom).to_u64()
+            if u >= run.w || v >= run.h { continue }
+            let i = v*run.w+u
+            let alpha = (((run.mask[i/4] >> ((i%4)*8).to_u32())&255)*(tint>>24)+127)/255
+            let at = row*width+col
+            if alpha != 0 && at < pixels.len() { pixels[at] = nodes.renderer2d.blend(tint,pixels[at],alpha) }
+        }
+    }
+}
+
+pub fn finish_masks(mut frame: runtime.Frame) {
+    if frame.masks.is_empty() { return }
+    let start = frame.commands.len().to_u32()
+    for i in 0..frame.commands[3].to_u64() {
+        let at = 4+12*i
+        if frame.commands[at+4] == MASK && frame.commands[at+10] == 0 { frame.commands[at+3] += start }
+    }
+    for word in frame.masks { frame.commands.push(word) }
+    frame.masks.clear()
+}
+
+pub fn Renderer2D.draw_with_fonts(renderer: Renderer2D,mut frame: runtime.Frame) needs { FontHost } {
+    prepare_fonts(mut frame)
+    renderer.draw(mut frame)
+}

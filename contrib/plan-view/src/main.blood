@@ -1,0 +1,62 @@
+namespace heme.plan_view
+
+pub fn register(_api: heme.sdk.Api) -> heme.schema.Registry {
+    heme.schema.Registry { label: "Plan View",category: "Viewport" }
+}
+priv fn controls(mut catalog: heme.editor.Catalog) -> bool {
+    catalog.register_tool(heme.editor.ViewportTool { id: "example.plan",label: "Plan",layer: .Provider,supports,draw,input })
+}
+priv fn supports(s: heme.editor.State,n: heme.editor.Node) -> bool {
+    heme.editor.tool_field(s,n,"transform.position3d").is_some()
+}
+priv fn draw(s: heme.editor.State,v: heme.editor.Viewport,mut view: ui.View<heme.editor.Msg>,_st: heme.editor.Styles) {
+    let g = heme.editor.Gizmo {}
+    let w = v.size.w
+    let h = v.size.h
+    for i in 0..=16 {
+        let x = w*i.to_f32()/16.0
+        let y = h*i.to_f32()/16.0
+        g.line("",ui.canvas.Pt.new(x,0.0),ui.canvas.Pt.new(x,h),if i == 8 { 0x457ed0 } else { 0x253349 },1.0)
+        g.line("",ui.canvas.Pt.new(0.0,y),ui.canvas.Pt.new(w,y),if i == 8 { 0xcf626b } else { 0x253349 },1.0)
+    }
+    for n in s.nodes {
+        if n.unavailable { continue }
+        let ref = heme.editor.tool_field(s,n,"transform.position3d",false) ?? continue
+        let current = heme.editor.read_field(s,ref) ?? continue
+        let p = current.vector3() ?? continue
+        let point = ui.canvas.Pt.new(p.x.to_f32()*w/v.pixels.width.to_f32(),h*(0.5-p.z.to_f32()/v.pixels.height.to_f32()))
+        g.ring("",point,if n.id == s.selected { 9.0 } else { 5.0 },if n.id == s.selected { 0xffcf66 } else { 0x89b6cb })
+    }
+    let bg = view.style(ui.Style { bg: .Some(heme.editor.ink(0x101825)),clip_children: true })
+    view.col("plan",ui.Box { w: .Fixed { pt: w },h: .Fixed { pt: h },style: bg }) { mut panel =>
+        panel.canvas("map",v.size) { mut ctx,_time => g.paint(mut ctx,"") }
+    }
+}
+priv fn input(s: heme.editor.State,v: heme.editor.Viewport,event: ui.Input) -> heme.editor.ToolReply {
+    let r = heme.editor.ToolReply {}
+    if event is .Down { .. } { r.capture = true }
+    else if !s.tooling.captured || (!(event is .Move { .. }) && !(event is .Up { .. })) { return r }
+    let n = s.nodes[heme.editor.find_node(s.nodes,s.selected)]
+    let field = heme.editor.tool_field(s,n,"transform.position3d") ?? return r
+    let current = heme.editor.read_field(s,field) ?? return r
+    let p = current.vector3() ?? return r
+    let x = (v.x/v.size.w).to_f64()*v.pixels.width.to_f64()
+    let z = (0.5-(v.y/v.size.h).to_f64())*v.pixels.height.to_f64()
+    r.edits.push(heme.editor.ToolEdit { field,value: heme.schema.vector3_value(heme.types.Vector3 { x,y: p.y,z }) })
+    r
+}
+
+@export("heme_module_entry")
+pub fn entry(address: u64,size: u64,abi: u64) -> u32 {
+    provide { std.Unsafe } {
+        if abi == heme.editor.MODULE_UI_ABI {
+            return heme.editor.publish_module_ui(address,size,abi,heme.editor.ModuleUI { register: controls })
+        }
+        heme.modules.publish(address,size,abi,heme.modules.Exports { register })
+    }
+}
+
+@export("heme_module_web")
+pub fn web(request: [u8],mut response: [u8]) -> u64 {
+    heme.modules.web.call(register(heme.sdk.host()),request,mut response)
+}

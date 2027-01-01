@@ -1,0 +1,14 @@
+namespace heme.modules
+
+// Native Blood ABI: bump whenever the schema or runtime layout changes.
+// Modules and hosts must use Blood 0.0.30 and the same HEME revision.
+pub const ABI: u64 = 0x48454d4500300025
+
+@derive(Copy)
+pub struct Exports { pub register: fn(heme.sdk.Api) -> heme.schema.Registry }
+
+pub fn publish(address: u64, size: u64, abi: u64, exports: Exports) -> u32 needs { std.Unsafe } {
+    if address == 0 || abi != ABI || size != std.mem.size_of<Exports>() { return 0 }
+    std.ffi.MutPtr.from_raw<Exports>(address).write(exports)
+    1
+}

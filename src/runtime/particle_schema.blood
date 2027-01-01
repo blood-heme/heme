@@ -1,0 +1,86 @@
+namespace heme
+
+pub fn ParticleEmitter2D.register(mut registry: schema.Registry) {
+    let _ = registry.register(schema.NodeType { id: PARTICLE_NODE,label: "ParticleEmitter2D",category: "2D",cells: 2,
+        construct: .Some(make_particles),describe: particle_description,adapter: .Some(schema.Adapter {
+            policy: .Some(schema.Association { connect: attach_sprite,disconnect: detach_sprite }),copy: mirror_particles }) })
+}
+
+priv fn make_particles(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let cell = c.frame.cells.len()
+    let links: Vec<schema.Link> = []
+    let renderer = c.preferred("renderer")
+    if renderer != schema.ROOT { links.push(schema.Link { source: cell,output: "renderable",target: renderer,input: "renderables" }) }
+    .Ok(schema.Blueprint { node: particle_description(cell,c.frame),cells: [particle_cell(cell,ParticleSettings {}),runtime.Cell {}],links })
+}
+
+pub fn particle_description(cell: u64,frame: runtime.Frame) -> schema.Description {
+    let node = sprite_description(cell,frame)
+    node.kind = PARTICLE_NODE
+    node.name = "ParticleEmitter2D"
+    node.label = node.name.clone()
+    node.activate = .Some(activate_particles)
+    node.extent = .Some(particle_extent)
+    node.ports[0].name = "renderable"
+    node.ports.push(schema.Port { name: "burst",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(burst_particles) })
+    for prop in mut node.properties {
+        if prop.input.field.key == "texture" {
+            prop.input.field.nullable = true
+            prop.input.field.read = skin_read
+            prop.input.field.write = skin_write
+        }
+    }
+    for prop in schema.properties<ParticleSettings>([]) { node.properties.push(prop.clone()) }
+    node
+}
+
+priv fn particle_extent(cell: u64,frame: runtime.Frame) -> types.Vector2 {
+    let size = frame.cells[cell].numbers[13]*frame.cells[cell].numbers[4]
+    types.Vector2 { x: size,y: size }
+}
+
+priv fn activate_particles(cell: u64,mut frame: runtime.Frame) -> schema.Activation {
+    frame.cells[cell].integers[3] = schema.ROOT
+    ParticleEmitter2D { cell }.clear(mut frame)
+    schema.Activation { drivers: [runtime.Job { context: cell,invoke: step_particles }] }
+}
+
+priv fn step_particles(_source: u64,cell: u64,mut frame: runtime.Frame) -> bool {
+    let dt = frame.delta
+    ParticleEmitter2D { cell }.advance(mut frame,dt)
+    false
+}
+
+priv fn burst_particles(_source: u64,cell: u64,mut frame: runtime.Frame) -> bool {
+    ParticleEmitter2D { cell }.burst(mut frame)
+    true
+}
+
+priv fn mirror_particles(source: u64,child: runtime.Frame,destination: u64,mut parent: runtime.Frame) {
+    scene.mirror_sprite(source,child,destination,mut parent)
+    let i = particle_cloud(destination,mut parent)
+    parent.clouds[i].items.clear()
+    for cloud in child.clouds {
+        if cloud.owner == source { parent.clouds[i].items = cloud.items.clone(); break }
+    }
+}
+
+pub fn draw_particles(cell: u64,width: u64,height: u64,mut frame: runtime.Frame,mut pass: SamplerPass) {
+    let emitter = ParticleEmitter2D { cell }
+    let s = emitter.settings(frame)
+    let sprite = emitter.sprite()
+    let uv = sprite.uv(frame)
+    if !uv.valid() { return }
+    let scale = sprite.scale(frame)
+    let origin = sprite.origin(frame)
+    let i = particle_cloud(cell,mut frame)
+    for j in 0..frame.clouds[i].items.len() {
+        let p = frame.clouds[i].items[j]
+        let age = p.age/p.life
+        let size = std.f64.floor((s.size+(s.finish-s.size)*age)*scale*p.size+0.5)
+        if !std.f64.is_finite(size) || size < 1.0 || size > 4294967295.0 { continue }
+        let x = std.f64.floor(p.x-origin.x*size)
+        let y = std.f64.floor(p.y-origin.y*size)
+        draw_patch(cell,width,height,SliceStyle { sliced: false },uv,1.0,x,y,size,size,1.0-age*age,mut frame,mut pass)
+    }
+}

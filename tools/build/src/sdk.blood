@@ -1,0 +1,75 @@
+namespace heme.build
+
+// An opt-in archive can carry its staged SDK dependencies. Never package
+// the author's checkout, generated binaries or a second Blood installation.
+pub fn package_sdk(directory: str,workspace: str,mut archive: zip.Archive) needs { std.sys.Fs } fails { Error } {
+    let file = "$directory/sdk-packages.json"
+    if !exists(file) { return }
+    let packages = std.json.decode<Vec<str>>(read_text(file)?) ?? fail .Message("Invalid $file")
+    for name in packages {
+        if !valid_namespace(name) { fail .Message("Invalid SDK package: $name") }
+        add_files(workspace,"packages/$name",mut archive)?
+    }
+    let manifest = std.sys.Fs.read("$workspace/packages/heme/package.blood") ?? fail .Message("Missing HEME SDK manifest")
+    archive.put("sdk/package.blood",manifest,.Deflated) ?? fail .Message("Cannot package SDK")
+}
+
+priv fn add_files(root: str,path: str,mut archive: zip.Archive) needs { std.sys.Fs } fails { Error } {
+    for entry in list("$root/$path")? {
+        let name = "$path/${entry.name}"
+        if entry.kind is .Dir { add_files(root,name,mut archive)?; continue }
+        let bytes = std.sys.Fs.read("$root/$name") ?? fail .Message("Cannot read $name")
+        archive.put("sdk/$name",bytes,.Deflated) ?? fail .Message("Cannot package $name")
+    }
+}
+
+priv fn safe_file(path: str) -> bool {
+    if !path.starts_with("sdk/") || path.contains("\\") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+        for i in 0..part.len() { if part.byte(i) == 0 { return false } }
+    }
+    true
+}
+
+pub fn install_sdk(path: str) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process } fails { Error } {
+    let data = std.sys.Fs.read(path) ?? fail .Message("Cannot read SDK module.")
+    let archive = zip.Archive.from_bytes(data) ?? fail .Message("Invalid SDK archive.")
+    let manifest = archive.bytes("module.json",zip.Options.default()) ?? fail .Message("Missing SDK manifest.")
+    let info = std.json.decode_bytes<heme.modules.Bundle>(manifest) ?? fail .Message("Invalid SDK manifest.")
+    if heme.modules.compatibility(info,"macos-arm64") is .Some(reason) { fail .Message(reason.clone()) }
+    if info.editor_abi != "${heme.modules.UI_ABI}" { fail .Message("SDK does not match this editor.") }
+    let base = heme.modules.sdk_directory()
+    let key = ""
+    std.enc.push_hex(mut key,std.hash.blake3(data),32)
+    let destination = "$base/$key"
+    if !exists("$destination/installed") {
+        let work = "$base/build/${std.sys.Process.pid()}"
+        reset_directory(work)?
+        let files = Set.new<str>()
+        let remaining = 67108864u64
+        for entry in archive.entries() {
+            let name = entry.path.clone()
+            if !name.starts_with("sdk/") { continue }
+            if !safe_file(name) || !files.insert(name.clone()) || entry.uncompressed_size > remaining {
+                fail .Message("Invalid SDK file: $name")
+            }
+            let bytes = archive.bytes(name,zip.Options { max_inflate_bytes: remaining }) ?? fail .Message("Cannot unpack $name")
+            remaining -= bytes.len()
+            mkdir(parent("$work/$name")?)?
+            std.sys.Fs.write("$work/$name",bytes) ?? fail .Message("Cannot install $name")
+        }
+        for file in ["package.blood","packages/heme/package.blood","packages/heme.modules/package.blood","packages/heme.editor/package.blood"] {
+            if !exists("$work/sdk/$file") { fail .Message("Incomplete SDK: $file") }
+        }
+        write_text("$work/sdk/installed",key)?
+        std.sys.Fs.rename("$work/sdk",destination) ?? fail .Message("Cannot finish SDK installation")
+    }
+    std.sys.Fs.write_atomic("$base/current",std.bytes.of_str(key)) ?? fail .Message("Cannot activate SDK")
+    std.sys.Stdio.eprintln("Installed $destination")
+}
+
+test "SDK extraction stays under the staging directory" {
+    assert safe_file("sdk/packages/heme/package.blood")
+    assert !safe_file("sdk/../outside") && !safe_file("sdk//outside") && !safe_file("sdk/x\\..\\outside")
+}

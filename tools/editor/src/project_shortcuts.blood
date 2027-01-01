@@ -1,0 +1,18 @@
+namespace heme.editor
+
+// Project commands run before field routing, including while an input has focus.
+pub fn route_project_shortcut(mut state: State, input: ui.Input) -> bool {
+    if state.project_settings { return false }
+    let .Key { key: .Char { ch }, mods } = input else { return false }
+    if (!mods.cmd && !mods.ctrl) || mods.opt { return false }
+    let letter = if ch >= 65 && ch <= 90 { ch+32 } else { ch }
+    if letter == 122 { travel(mut state,mods.shift); return true }
+    let command: ProjectCommand = match letter {
+        115 => if mods.shift { .SaveAs } else { .Save },
+        111 => .Open,
+        110 => .New,
+        _ => return false
+    }
+    state.project_command = .Some(command.clone())
+    true
+}

@@ -8,17 +8,48 @@ pub struct Window {
     pub present: Input<u64>
 }
 
-pub fn Window.new(width: u32, height: u32) -> Window needs { runtime.Session } {
+pub fn Window.from_cell(cell: u64) -> Window { Window { cell, present: Input { context: cell, invoke: present_window } } }
+
+pub fn Window.new(width: u32, height: u32, fullscreen: bool = false) -> Window needs { runtime.Session } {
+    let window = Window.embedded(width, height)
+    runtime.Session.set_index(window.cell, 3, if fullscreen { 1 } else { 0 })
+    runtime.Session.publish(PRIMARY_WINDOW, window.cell)
+    window
+}
+
+// Embedded windows have the same render/present ports without requesting an OS window.
+pub fn Window.embedded(width: u32, height: u32) -> Window needs { runtime.Session } {
     let state = runtime.Cell {}
     state.integers[0] = width.to_u64()
     state.integers[1] = height.to_u64()
     let cell = runtime.Session.create(state)
-    runtime.Session.publish(PRIMARY_WINDOW, cell)
     Window { cell, present: Input { context: cell, invoke: present_window } }
 }
 
+pub fn Window.size(window: Window, frame: runtime.Frame) -> types.Texture {
+    if window.cell == schema.ROOT { return types.Texture { width: 640,height: 400 } }
+    let data = frame.cells[window.cell]
+    types.Texture { width: data.integers[0].to_u32(), height: data.integers[1].to_u32() }
+}
+
+pub fn Window.resize(window: Window, mut frame: runtime.Frame, width: u32, height: u32) {
+    frame.cells[window.cell].integers[0] = width.to_u64()
+    frame.cells[window.cell].integers[1] = height.to_u64()
+    frame.cells[window.cell].revision += 1
+}
+
 priv fn present_window(source: u64, target: u64, mut frame: runtime.Frame) -> bool {
+    for surface in mut frame.outputs {
+        if surface.cell == target { surface.ready = true }
+    }
     let count = frame.cells[source].integers[0]
     frame.cells[target].integers[2] = count
     true
+}
+
+pub fn Window.fullscreen(window: Window, frame: runtime.Frame) -> bool { window.cell != schema.ROOT && frame.cells[window.cell].integers[3] != 0 }
+
+pub fn Window.set_fullscreen(window: Window, mut frame: runtime.Frame, enabled: bool) {
+    frame.cells[window.cell].integers[3] = if enabled { 1 } else { 0 }
+    frame.cells[window.cell].revision += 1
 }

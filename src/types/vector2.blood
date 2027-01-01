@@ -1,8 +1,11 @@
 namespace heme.types
 
 @repr(C)
-@derive(Copy, Eq)
+@derive(Copy, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.vector2", label: "Vector2", columns: 2, editor: "heme.control.vector")
 pub struct Vector2 {
+    @heme.schema.ValueType(label: "X")
     pub x: f64 = 0.0
+    @heme.schema.ValueType(label: "Y")
     pub y: f64 = 0.0
 }

@@ -1,0 +1,177 @@
+namespace heme.editor
+
+test "project files round trip groups bindings shared textures and running timers" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let original = State.sprite_example(test_texture())
+            let scale = FieldRef { node: 3, part: .Value(1) }
+            let _ = write_field(mut original, scale, number_value(-2.5))
+            let x = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
+            let rate = FieldRef { node: 5, part: .Value(0) }
+            assert bind_field(mut original, rate, x)
+            original.selection = [3, 5]
+            group_selection(mut original)
+            let group = original.selected
+            original.textures[0].name = "Shared texture"
+            let data = snapshot_project(original)
+            let text = std.json.encode(data)
+            let decoded = std.json.decode<ProjectData>(text)?
+            let restored = State.sprite_example(test_texture())
+            assert restore_project(mut restored, decoded)
+            assert restored.nodes.len() == original.nodes.len()
+            assert restored.nodes[find_node(restored.nodes, 3)].graph == group
+            assert read_field(restored, scale) == .Some(number_value(-2.5))
+            assert restored.bindings.links.len() == 1 && restored.edges.len() == 3
+            assert restored.textures[0].name == "Shared texture"
+            assert restored.preview.graph.frame.texels == original.preview.graph.frame.texels
+            let clock = restored.preview.timer.tick.cell
+            let ticks = restored.preview.graph.frame.cells[clock].integers[0]
+            let _ = advance_playback(mut restored,1.0 / 60.0)
+            assert restored.preview.graph.frame.cells[clock].integers[0] > ticks
+        }
+    }
+}
+
+priv const PROJECT_TEST_NODE: str = "project.test.node"
+priv fn project_test_description(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description {
+    heme.schema.Description { kind: PROJECT_TEST_NODE, label: "Custom", name: "Custom", cell,
+        properties: [heme.schema.Property { label: "Value", input: heme.schema.Input { field: heme.schema.Field { key: "value", label: "Value", type_id: NUMBER_VALUE, read: project_test_read, write: project_test_write } } }] }
+}
+priv fn project_test_read(cell: u64, _context: u64, frame: heme.runtime.Frame) -> heme.schema.Value { number_value(frame.cells[cell].numbers[0]) }
+priv fn project_test_write(cell: u64, _context: u64, mut frame: heme.runtime.Frame, value: heme.schema.Value) -> bool { frame.cells[cell].numbers[0] = value.number() ?? return false; true }
+priv fn project_test_catalog() -> Catalog {
+    let catalog = builtin_catalog()
+    let _ = catalog.register_node(heme.schema.NodeType { id: PROJECT_TEST_NODE, label: "Custom", cells: 1, describe: project_test_description })
+    catalog
+}
+
+test "unavailable modules preserve opaque node data and suspended bindings across saves then recover" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        let s = State.sprite_example(test_texture())
+        s.catalog = project_test_catalog()
+        s.project.modules = [ModuleRequirement { id: 1, path: "modules/custom.hemod", types: [PROJECT_TEST_NODE] }]
+        s.project.statuses = [.Loaded]
+        s.project.resources.push(heme.scene.Resource { kind: "unknown.resources", data: heme.schema.Value { type_id: "unknown.resource.payload", data: "{\"keep\":[3,4,5]}" } })
+        let cell = s.preview.graph.frame.cells.len()
+        let state = heme.runtime.Cell {}; state.numbers[0] = 42.5; state.integers[15] = 9981; state.bytes[200] = 123
+        s.preview.graph.frame.cells.push(state)
+        s.nodes.push(node_from_schema(6, project_test_description(cell, s.preview.graph.frame), .Some(project_test_description)))
+        assert bind_field(mut s, FieldRef { node: 6, part: .Value(0) }, FieldRef { node: 3, part: .Value(1) })
+        let saved = snapshot_project(s)
+        assert saved.nodes[5].properties.is_empty() && saved.nodes[5].ports.is_empty()
+        saved.nodes[5].properties.push(SavedProperty { key: "future", label: "Future", value: heme.schema.Value { type_id: "unknown.type", data: "{\"nested\":[1,2,{\"keep\":true}]}" } })
+        let missing = State.sprite_example(test_texture())
+        missing.project.statuses = [.Missing]
+        assert restore_project(mut missing, saved)
+        assert missing.nodes[find_node(missing.nodes, 6)].unavailable
+        assert !write_field(mut missing, FieldRef { node: 6, part: .Value(0) }, number_value(999.0))
+        assert missing.project.inactive_bindings.len() == 1
+        let target = FieldRef { node: 3, part: .Value(1) }
+        assert binding_source(missing, target).is_some()
+        let released = missing.clone()
+        unbind_field(mut released, target)
+        assert released.project.inactive_bindings.is_empty() && binding_source(released, target).is_none()
+        let shell = ui.Window.headless(.Dark)
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        select_node(mut missing, 6)
+        missing.project_settings = true
+        missing.globals.modules = [ModuleRequirement { id: 1, path: "/shared/global.hemod" }]
+        missing.globals.statuses = [.Missing]
+        let _ = scene.step_with(missing, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        shell.core.plan_frame(); assert shell.core.gpu.error.is_none()
+        let again = std.json.decode<ProjectData>(std.json.encode(snapshot_project(missing)))?
+        assert again.cells[cell].numbers[0] == 42.5 && again.cells[cell].integers[15] == 9981 && again.cells[cell].bytes[200] == 123
+        assert again.nodes[5].properties[0].value.data == saved.nodes[5].properties[0].value.data
+        assert again.resources[0].data == saved.resources[0].data
+        let recovered = State.sprite_example(test_texture())
+        recovered.catalog = project_test_catalog(); recovered.project.statuses = [.Loaded]
+        assert restore_project(mut recovered, again)
+        assert !recovered.nodes[find_node(recovered.nodes, 6)].unavailable
+        assert read_field(recovered, FieldRef { node: 6, part: .Value(0) }) == .Some(number_value(42.5))
+        assert recovered.bindings.links.len() == 1
+        assert snapshot_project(recovered).nodes[5].properties[0].value.data == saved.nodes[5].properties[0].value.data
+    }
+}
+
+test "project save is atomic rebases missing module paths and rejects unsupported files without replacing the scene" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/projects/one")?
+        std.sys.Fs.make_dir_all("/projects/two")?
+        let s = State.sprite_example(test_texture())
+        s.project.path = .Some("/projects/one/project.heme")
+        s.project.modules = [ModuleRequirement { id: 1, path: "modules/missing.hemod", types: ["missing.node"] }]
+        assert save_folder(mut s, "/projects/two")
+        assert s.project.modules[0].path == "../one/modules/missing.hemod"
+        let data = match read_document("/projects/two/project.heme") { .Ok(value) => value.data.clone(), .Err(_) => { assert false; return } }
+        assert data.modules.len() == 1 && data.nodes.len() == s.nodes.len()
+        let previous_path = s.project.path.clone()
+        std.sys.write_text("/projects/one/project.heme","existing")?
+        assert !save_folder(mut s, "/projects/one")
+        assert std.sys.Fs.read_text("/projects/one/project.heme")? == "existing"
+        assert s.project.path == previous_path
+        let bad = data.clone(); bad.version = PROJECT_VERSION+1
+        let count = s.nodes.len()
+        assert !restore_project(mut s, bad) && s.nodes.len() == count
+    }
+}
+
+test "project shortcuts accept shifted letter keys before focused fields can consume them" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        assert route_project_shortcut(mut s, .Key { key: .Char { ch: 83 }, mods: ui.Mods { cmd: true, shift: true } })
+        assert s.project_command is .Some(command) && command is .SaveAs
+        assert route_project_shortcut(mut s, .Key { key: .Char { ch: 115 }, mods: ui.Mods { cmd: true } })
+        assert s.project_command is .Some(command) && command is .Save
+        assert !route_project_shortcut(mut s, .Key { key: .Char { ch: 115 } })
+    }
+}
+
+test "global modules persist independently of project files and recover after removal" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let s = State.sprite_example(test_texture())
+        let file = "/preferences/HEME/modules.json"
+        s.globals.file = file.clone()
+        change_globals(mut s, 0, .Some("/shared/dial.hemod"))
+        assert !s.project.dirty && s.globals.statuses[0] is .Missing
+        assert snapshot_project(s).modules.is_empty()
+        let fresh = State.sprite_example(test_texture())
+        let .Ok(globals) = read_globals(file) else { assert false; return }
+        fresh.globals = globals.clone()
+        let data = snapshot_project(s)
+        data.modules = [ModuleRequirement { id: 1, path: "local.hemod" }]
+        open_project_data(mut fresh, data, "/projects/a.heme")
+        assert fresh.globals.modules[0].path == "/shared/dial.hemod"
+        assert fresh.project.modules.len() == 1 && fresh.project.statuses[0] is .Missing
+        open_project_data(mut fresh, snapshot_project(s), "/projects/b.heme")
+        assert fresh.project.modules.is_empty() && fresh.globals.modules.len() == 1
+        fresh.project.dirty = true
+        change_globals(mut fresh, 0, .Some("/moved/dial.hemod"))
+        assert fresh.project.dirty && fresh.globals.modules[0].path == "/moved/dial.hemod"
+        change_globals(mut fresh, 0, .None)
+        assert read_globals(file) is .Ok(empty) && empty.modules.is_empty()
+        std.sys.write_text(file, "invalid")?
+        assert read_globals(file) is .Err(_)
+    }
+}
+
+test "global defaults merge with legacy paths and remember removals across app moves" {
+    provide { std.sys.MemFs } {
+        let file = "/prefs.json"
+        std.sys.write_text(file,"[\"/shared/custom.hemod\"]")?
+        for dir in ["/first","/second"] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/a.hemod","")?
+            std.sys.write_text("$dir/ignore.txt","")?
+        }
+        let .Ok(initial) = read_globals(file,"/first") else { assert false; return }
+        assert initial.modules.len() == 2 && initial.modules[1].path == "/first/a.hemod"
+        assert save_globals("/first",file,[initial.modules[0].clone()])
+        std.sys.write_text("/second/b.hemod","")?
+        let .Ok(next) = read_globals(file,"/second") else { assert false; return }
+        assert next.modules.len() == 2 && next.modules[0].path == "/shared/custom.hemod"
+        assert next.modules[1].path == "/second/b.hemod"
+        next.modules.push(ModuleRequirement { id: 3, path: "/second/a.hemod" })
+        assert save_globals("/second",file,next.modules)
+        assert read_globals(file,"/second") is .Ok(restored) && restored.modules.len() == 3
+    }
+}

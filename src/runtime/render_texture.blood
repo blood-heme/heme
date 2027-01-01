@@ -1,0 +1,126 @@
+namespace heme
+
+pub const TARGET_TEXTURE_VALUE: str = "heme.render_texture"
+pub const TARGET_TEXTURE_TAG: u64 = 0x48454d4552544558
+pub const PRODUCER_TAG: u64 = 0x48454d4550415353
+
+pub struct TargetPass {
+    pub owner: u64
+    pub image: u64
+    pub offset: u64
+    pub commands: Vec<u32>
+}
+
+pub fn capture_texture(owner: u64,state: runtime.Cell,mut frame: runtime.Frame) {
+    let ref = state.integers[ASSET_SLOT]
+    if ref == 0 || ref > frame.cells.len() { return }
+    let image = ref-1
+    let data = frame.cells[image]
+    if data.integers[15] != TARGET_TEXTURE_TAG { return }
+    let w = data.integers[0]
+    let h = data.integers[1]
+    let offset = data.integers[3]
+    if !target_size(w,h) || offset > frame.texels.len() || w*h > frame.texels.len()-offset { return }
+    let recording = frame.recording
+    let gpu = if frame.outputs.is_empty() { recording } else { frame.outputs.any { output => output.recording } }
+    let cpu = if frame.outputs.is_empty() { !recording } else { frame.outputs.any { output => !output.recording } }
+    if gpu || frame.shared_gpu {
+        frame.recording = true
+        let saved = std.mem.take(mut frame.commands)
+        draw_target(state,schema.ROOT,w,h,mut frame)
+        let commands = std.mem.take(mut frame.commands)
+        frame.commands = move saved
+        let pass = TargetPass { owner,image,offset,commands: move commands }
+        let index = for i in 0..frame.targets.len() { if frame.targets[i].owner == owner { break i } } else { frame.targets.len() }
+        if index == frame.targets.len() { frame.targets.push(move pass) }
+        else { frame.targets[index] = move pass }
+    }
+    if (cpu || frame.shared_cpu) && offset <= frame.texels.len() && w*h <= frame.texels.len()-offset {
+        frame.recording = false
+        let saved = std.mem.take(mut frame.pixels)
+        frame.pixels = Vec.filled(w*h,0u32)
+        draw_target(state,schema.ROOT,w,h,mut frame)
+        for i in 0..w*h { frame.texels[offset+i] = frame.pixels[i] }
+        frame.pixels = move saved
+        frame.cells[image].revision += 1
+    }
+    frame.recording = recording
+}
+
+// The normal command prefix is unchanged. A footer locates the ordered
+// offscreen passes, each with its own local sampler and shader offsets.
+pub fn append_targets(mut frame: runtime.Frame) {
+    let start = frame.commands.len()
+    for word in frame.shared_passes { frame.commands.push(word) }
+    if !frame.combined { collect_targets(frame.targets,frame.cells,mut frame.commands) }
+    if frame.commands.len() > start {
+        frame.commands.push(start.to_u32())
+        frame.commands.push(0x48455254)
+    }
+}
+
+pub fn collect_targets(passes: [TargetPass],cells: [runtime.Cell],mut words: Vec<u32>) {
+    for pass in passes {
+        if pass.owner >= cells.len() || pass.image >= cells.len() { continue }
+        if cells[pass.owner].integers[ASSET_SLOT] != pass.image+1 || cells[pass.image].integers[3] != pass.offset { continue }
+        let data = cells[pass.image]
+        if data.integers[15] != TARGET_TEXTURE_TAG || pass.commands.len() < 4 ||
+            pass.commands[0].to_u64() != data.integers[0] || pass.commands[1].to_u64() != data.integers[1] { continue }
+        words.push(pass.offset.to_u32())
+        words.push(pass.commands.len().to_u32())
+        for word in pass.commands { words.push(word) }
+    }
+}
+
+pub fn Texture2D.render_target(mut frame: runtime.Frame,w: u64,h: u64) -> Option<Texture2D> {
+    if !target_size(w,h) { return .None }
+    let cell = frame.cells.len()
+    let texture = Texture2D { cell }
+    let data = runtime.Cell {}
+    data.integers[15] = TARGET_TEXTURE_TAG
+    frame.cells.push(data)
+    let _ = texture.resize_target(mut frame,w,h)
+    .Some(texture)
+}
+
+pub fn target_size(w: u64,h: u64) -> bool {
+    w > 0 && h > 0 && w <= 16384 && h <= 16384 && w*h <= 16777216
+}
+
+pub fn Texture2D.resize_target(texture: Texture2D,mut frame: runtime.Frame,w: u64,h: u64) -> bool {
+    let cell = texture.cell
+    if !target_size(w,h) || cell >= frame.cells.len() || frame.cells[cell].integers[15] != TARGET_TEXTURE_TAG { return false }
+    let old = frame.cells[cell]
+    if old.integers[0] == w && old.integers[1] == h { return true }
+    if (old.integers[0] != 0 || old.integers[1] != 0) && !target_size(old.integers[0],old.integers[1]) { return false }
+    let count = old.integers[0]*old.integers[1]
+    let offset = old.integers[3]
+    let length = frame.texels.len()
+    if offset > length || count > length-offset { return false }
+    if count == 0 || (w*h > count && offset+count != length) { frame.cells[cell].integers[3] = length }
+    let start = frame.cells[cell].integers[3]
+    let end = start+w*h
+    if end > length {
+        frame.texels.reserve(end-length)
+        for _i in length..end { frame.texels.push(0) }
+    }
+    for i in start..end { frame.texels[i] = 0 }
+    Texture2D { cell }.set_size(mut frame,types.Texture { width: w.to_u32(),height: h.to_u32() })
+    frame.targets.clear()
+    frame.shared_passes.clear()
+    true
+}
+
+pub fn Renderer2D.target(renderer: Renderer2D,frame: runtime.Frame) -> Option<Texture2D> {
+    let id = frame.cells[renderer.cell].integers[ASSET_SLOT]
+    if id == 0 { return .None }
+    .Some(Texture2D { cell: id-1 })
+}
+
+pub fn Renderer2D.offscreen() -> Renderer2D needs { runtime.Session } {
+    Renderer2D.new(Window.from_cell(schema.ROOT))
+}
+
+pub fn Renderer2D.draw(renderer: Renderer2D,mut frame: runtime.Frame) {
+    let _ = preview_window(0,renderer.cell,mut frame)
+}

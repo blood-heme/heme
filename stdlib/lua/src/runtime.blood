@@ -1,0 +1,363 @@
+namespace heme_lua
+
+priv const KIND: str = "heme_lua"
+priv const EXAMPLE: str = """
+    properties = { speed = Number(2) }
+    inputs = { tick = Tick, position = Vector3 }
+    outputs = { result = Vector3 }
+    state = { distance = Number(0) }
+
+    function tick(delta)
+        distance = distance + speed * delta
+        emit("result", Vector3(position.x + distance, position.y, position.z))
+    end
+    """
+
+priv fn language() -> heme.script.Language {
+    heme.script.Language { label: "Lua", example: EXAMPLE, inspect, run, backup, restore, release }
+}
+
+pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+    let add = api.add_node
+    let registry = heme.schema.Registry { label: "Lua", category: "Scripting" }
+    let _ = add(mut registry,heme.schema.NodeType { id: KIND, label: "Lua Script", category: "Scripting",
+        finish: .Some(finish), script: .Some(language()), cells: 1, describe, construct: .Some(construct) })
+    registry
+}
+
+priv fn construct(context: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    let frame = context.frame.clone()
+    let cell = frame.cells.len()
+    let root = heme.runtime.Cell {}
+    for i in 0..frame.scripts.len() {
+        if frame.scripts[i].kind == KIND { root.integers[0] = i+1; break }
+    }
+    frame.cells.push(root)
+    let prepare = frame.sdk.script().prepare
+    prepare(cell,mut frame)
+    .Ok(heme.schema.Blueprint { node: describe(cell,frame), cells: [frame.cells[i] for i in cell..frame.cells.len()], drivers: activate(cell,mut frame).drivers })
+}
+
+priv fn activate(cell: u64, mut _frame: heme.runtime.Frame) -> heme.schema.Activation {
+    heme.schema.Activation { drivers: [heme.runtime.Job { context: cell,invoke: start }] }
+}
+priv fn finish(cell: u64, mut frame: heme.runtime.Frame) {
+    if frame.cells[cell].integers[3] == 0 { return }
+    let dispatch = frame.sdk.script().dispatch
+    dispatch(language(),cell,"onUnload",0.0,mut frame)
+    frame.cells[cell].integers[3] = 0
+}
+priv fn start(_source: u64, cell: u64, mut frame: heme.runtime.Frame) -> bool {
+    if frame.cells[cell].integers[3] == 0 { let load = frame.sdk.script().load; load(language(),cell,mut frame) }
+    false
+}
+priv fn tick(source: u64, target: u64, mut frame: heme.runtime.Frame) -> bool {
+    let item = frame.cells[target]
+    let cell = item.integers[0]
+    let asset = frame.sdk.script().asset
+    let code = asset(cell,frame).clone() ?? return false
+    let slot = code.slots.get_cloned(item.integers[1]) ?? return false
+    let read_tick = frame.sdk.read_tick
+    let delta = read_tick(source,frame).delta
+    let load = frame.sdk.script().load
+    load(language(),cell,mut frame)
+    let dispatch = frame.sdk.script().dispatch
+    dispatch(language(),cell,slot.name,delta,mut frame)
+    false
+}
+priv fn write(cell: u64, index: u64, mut frame: heme.runtime.Frame, value: heme.schema.Value) -> bool {
+    let change = frame.sdk.script().change
+    change(language(),cell,index,mut frame,value)
+}
+priv fn slot_version(cell: u64,index: u64,frame: heme.runtime.Frame) -> u64 {
+    let base = frame.cells[cell].integers[1]
+    if base >= frame.cells.len() || index >= frame.cells.len()-base { return 0 }
+    frame.cells[base+index].revision
+}
+
+priv fn read_slot(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
+    let read = frame.sdk.script().read
+    read(cell,index,frame).clone()
+}
+
+priv fn read_status(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
+    let status = frame.sdk.script().status
+    status(cell,index,frame).clone()
+}
+
+@derive(heme.schema.Inspect)
+priv struct Diagnostics {
+    @heme.schema.Inspect(key: "_error",label: "Error",readonly: true)
+    pub error: str
+}
+
+priv fn describe(cell: u64, frame: heme.runtime.Frame) -> heme.schema.Description {
+    let node = heme.schema.Description { name: "Lua Script", label: "Lua Script",kind: KIND,cell,activate: .Some(activate) }
+    for i in 0..frame.scripts.len() {
+        let item = frame.scripts[i]
+        if item.kind != KIND { continue }
+        let active = cell < frame.cells.len() && frame.cells[cell].integers[0] == i+1
+        node.actions.push(heme.schema.Action { label: if active { "Edit ${item.name}…" } else { "Use ${item.name}" },command: "script.$i" })
+    }
+    if node.actions.is_empty() { node.actions.push(heme.schema.Action { label: "New Lua Script", command: "script.new" }) }
+    node.actions.push(heme.schema.Action { label: "Delete",command: "node.delete" })
+    let asset = frame.sdk.script().asset
+    let code = asset(cell,frame).clone() ?? return node
+    for i in 0..code.slots.len() {
+        let slot = code.slots[i]
+        if slot.role == "state" { continue }
+        let kind = slot.initial.type_id.clone()
+        if kind == "heme.tick" {
+            node.ports.push(heme.schema.Port { name: slot.name.clone(),input: true,kind,cell: frame.cells[cell].integers[1]+i,invoke: .Some(tick) })
+        } else {
+            node.properties.push(heme.schema.Property { label: slot.name.clone(),input: heme.schema.Input { field: heme.schema.Hint { key: slot.name.clone(), label: slot.name.clone(),
+                type_id: kind, slot: i, readonly: slot.role == "outputs" }.bind(read_slot,write,.Some(slot_version)) } })
+        }
+    }
+    for p in heme.schema.bound_properties<Diagnostics>(read_status,frame.sdk.reject) { node.properties.push(p.clone()) }
+    node
+}
+
+priv const PRELUDE: str = """
+    properties, inputs, outputs, state = {}, {}, {}, {}
+    function Number(n) return {kind="heme.number",value=n or 0} end
+    function Bool(b) return {kind="heme.bool",value=b or false} end
+    function Text(s) return {kind="heme.text",value=s or ""} end
+    function Vector2(x,y) return {kind="heme.vector2",x=x or 0,y=y or 0} end
+    function Vector3(x,y,z) return {kind="heme.vector3",x=x or 0,y=y or 0,z=z or 0} end
+    function Vector4(x,y,z,w) return {kind="heme.vector4",x=x or 0,y=y or 0,z=z or 0,w=w or 0} end
+    function Color(r,g,b,a) return {kind="heme.color",x=r or 0,y=g or 0,z=b or 0,w=a or 1} end
+    function Tick() return {kind="heme.tick"} end
+    local emitted, handlers = {}, {}
+    function emit(key,v)
+        assert(outputs[key], "Undeclared output "..key)
+        emitted[key]=v
+    end
+    function _result(key) return emitted[key] end
+    function _declare()
+        for _,group in ipairs({properties,inputs,outputs,state}) do
+            for name,d in pairs(group) do
+                assert(type(name)=="string" and name~="onLoad" and name~="onUnload" and name~="onChange","Invalid field name")
+                if group==inputs and type(_G[name])=="function" then handlers[name]=_G[name]
+                else assert(_G[name]==nil,"Reserved name: "..name) end
+                if type(d)=="function" then group[name]=d() end
+            end
+        end
+    end
+    function _event(name,dt)
+        emitted = {}
+        if name=="onLoad" or name=="onUnload" then
+            if _G[name] then _G[name]() end
+        elseif inputs[name] and inputs[name].kind=="heme.tick" then
+            if handlers[name] then handlers[name](dt) end
+        else
+            if handlers[name] then handlers[name](_G[name]) end
+            if onChange then onChange(name,_G[name]) end
+        end
+    end
+    """
+
+priv fn open_vm(source: str) -> lua.Vm fails { lua.Error } {
+    let vm = lua.Vm.with_limits(lua.Limits { max_steps: 100000,max_mem_bytes: 8388608 })?
+    let _ = vm.eval(std.bytes.of_str(PRELUDE))?
+    let _ = vm.eval(std.bytes.of_str(source))?
+    let _ = vm.call("_declare",[])?
+    vm
+}
+
+priv fn component(v: lua.Value, key: str) -> Option<f64> {
+    let n = v.get_view(key)?.as_num()?
+    if !std.f64.is_finite(n) { return .None }
+    .Some(n)
+}
+
+priv fn decode(kind: str, v: lua.Value) -> Option<heme.schema.Value> {
+    if kind == "heme.tick" { return .Some(heme.schema.Value.pack(kind,0u64)) }
+    if kind == "heme.number" {
+        let n = v.as_num()?
+        if !std.f64.is_finite(n) { return .None }
+        return .Some(heme.schema.number_value(n))
+    }
+    if kind == "heme.bool" { return .Some(heme.schema.bool_value(v.as_bool()?)) }
+    if kind == "heme.text" { return .Some(heme.schema.text_value(v.to_str()?)) }
+    let x = component(v,"x")?
+    let y = component(v,"y")?
+    if kind == "heme.vector2" { return .Some(heme.schema.vector2_value(heme.types.Vector2 { x,y })) }
+    let z = component(v,"z")?
+    if kind == "heme.vector3" { return .Some(heme.schema.vector3_value(heme.types.Vector3 { x,y,z })) }
+    if kind != "heme.vector4" && kind != "heme.color" { return .None }
+    .Some(heme.schema.Value.pack(kind,heme.types.Vector4 { x,y,z,w: component(v,"w")? }))
+}
+priv fn encode(v: heme.schema.Value) -> Option<lua.Value> {
+    if v.type_id == "heme.number" { return .Some(.Num(v.number()?)) }
+    if v.type_id == "heme.bool" { return .Some(.Bool(v.decode<bool>()?)) }
+    if v.type_id == "heme.text" { return .Some(lua.Value.from_str(v.text()?)) }
+    let p = v.decode<heme.types.Vector4>()?
+    let entries: Vec<lua.Entry> = []
+    for pair in [("x",p.x),("y",p.y),("z",p.z),("w",p.w)] {
+        entries.push(lua.Entry { key: lua.Value.from_str(pair.0),value: .Num(pair.1) })
+    }
+    .Some(.Table(entries))
+}
+priv fn inspect(source: str) -> Result<Vec<heme.script.Slot>,str> {
+    let vm = match try open_vm(source) { .Err(e) => return .Err(e.message.clone()), .Ok(machine) => move machine }
+    let slots: Vec<heme.script.Slot> = []
+    for role in ["properties","inputs","outputs","state"] {
+        let group = vm.get_global(role) ?? return .Err("Cannot read $role")
+        let .Table(entries) = group else { return .Err("Expected table for $role") }
+        for entry in entries {
+            let name = entry.key.to_str() ?? return .Err("Expected a name")
+            if name.is_empty() || name == "_error" || (slots.any { s => s.name == name }) { return .Err("Invalid or duplicate name: $name") }
+            let tag = entry.value.get_view("kind") ?? return .Err("Expected type for $name")
+            let kind = tag.to_str() ?? return .Err("Expected type for $name")
+            if kind == "heme.tick" && role != "inputs" { return .Err("Tick must be an input") }
+            let decoded = if entry.value.get_view("value") is .Some(v) { decode(kind,v) } else { decode(kind,entry.value) }
+            let initial = decoded ?? return .Err("Invalid default for $name")
+            if initial.data.len() > 256 { return .Err("Default too large for $name") }
+            slots.push(heme.script.Slot { name,role: role.clone(),initial })
+        }
+    }
+    .Ok(move slots)
+}
+
+priv fn run(code: heme.script.Asset, event: str, delta: f64, mut values: Vec<heme.schema.Value>, mut live: u64) -> Option<str> {
+    if live == 0 {
+        let vm = match try open_vm(code.source) { .Err(e) => return .Some(e.message.clone()), .Ok(machine) => move machine }
+        live = std.hot.box_new(move vm)
+    }
+    let vm = std.hot.try_box_take<lua.Vm>(live) ?? return .Some("Lua instance is no longer available")
+    let error = invoke(mut vm,code,event,delta,mut values).clone()
+    let _ = vm.take_output()
+    vm.collect()
+    std.hot.box_put(live,move vm)
+    error
+}
+
+priv fn release(live: u64) { let _ = std.hot.try_box_drop<lua.Vm>(live) }
+
+priv fn backup(live: u64) -> u64 {
+    let vm = std.hot.try_box_take<lua.Vm>(live) ?? return 0
+    let saved = std.hot.box_new(vm.clone())
+    std.hot.box_put(live,move vm)
+    saved
+}
+
+priv fn restore(live: u64, saved: u64) {
+    let _ = std.hot.box_take<lua.Vm>(live)
+    std.hot.box_put(live,std.hot.box_into_inner<lua.Vm>(saved))
+}
+
+priv fn invoke(mut vm: lua.Vm, code: heme.script.Asset, event: str, delta: f64, mut values: Vec<heme.schema.Value>) -> Option<str> {
+    for i in 0..code.slots.len() {
+        let slot = code.slots[i]
+        if slot.initial.type_id == "heme.tick" || slot.role == "outputs" { continue }
+        let value = encode(values[i]) ?? return .Some("Invalid ${slot.name}")
+        vm.set_global(slot.name,value) ?? return .Some("Cannot set ${slot.name}")
+    }
+    if (try vm.call("_event",[lua.Value.from_str(event),lua.Value.Num(delta)])) is .Err(e) { return .Some(e.message.clone()) }
+    for i in 0..code.slots.len() {
+        let slot = code.slots[i]
+        if slot.role != "outputs" && slot.role != "state" { continue }
+        let v = if slot.role == "outputs" { vm.call("_result",[lua.Value.from_str(slot.name)]) ?? return .Some("Cannot read output") }
+            else { vm.get_global(slot.name) ?? return .Some("Cannot read state") }
+        if v.is_nil() && slot.role == "outputs" { continue }
+        values[i] = decode(slot.initial.type_id,v) ?? return .Some("Wrong type for ${slot.name}")
+    }
+    .None
+}
+
+test "Lua Tick updates private state, typed vector output and independent instances" {
+    let result = inspect(EXAMPLE)
+    assert result is .Ok(_)
+    let .Ok(slots) = result else { return }
+    assert slots.len() == 5
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), cells: [heme.runtime.Cell {}],delta: 0.0,texels: [],pixels: [],
+        scripts: [heme.script.Asset { name: "Test",kind: KIND,source: EXAMPLE,slots: slots.clone() }] }
+    frame.cells[0].numbers[1] = 0.25
+    for _ in 0..2 {
+        let cell = frame.cells.len()
+        frame.cells.push(heme.runtime.Cell {})
+        frame.cells[cell].integers[0] = 1
+        heme.script.prepare(cell,mut frame)
+        let node = describe(cell,frame)
+        assert node.ports.len() == 1
+        let _ = tick(0,node.ports[0].cell,mut frame)
+        assert heme.script.status(cell,0,frame).text() == .Some("")
+        for i in 0..slots.len() {
+            if slots[i].name != "result" { continue }
+            assert heme.script.read(cell,i,frame).vector3() == .Some(heme.types.Vector3 { x: 0.5 })
+            let _ = tick(0,node.ports[0].cell,mut frame)
+            assert heme.script.read(cell,i,frame).vector3() == .Some(heme.types.Vector3 { x: 1.0 })
+        }
+        finish(cell,mut frame)
+    }
+}
+
+test "Lua lifecycle and typed inputs dispatch once per change" {
+    let source = """
+        properties = { scale = Number(2) }
+        inputs = { amount = Number }
+        outputs = { value = Number }
+        state = { n = Number(0) }
+        function onLoad() n = n + 1 end
+        function amount(v) n = n + v end
+        function onChange(key,v) emit("value", n * scale) end
+        function onUnload() emit("value", -1) end
+        """
+    let result = inspect(source)
+    assert result is .Ok(_)
+    let .Ok(slots) = result else { return }
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), cells: [heme.runtime.Cell {}],delta: 0.0,texels: [],pixels: [],
+        scripts: [heme.script.Asset { name: "Callbacks",kind: KIND,source: source.clone(),slots: slots.clone() }] }
+    frame.cells[0].integers[0] = 1
+    heme.script.prepare(0,mut frame)
+    let _ = start(0,0,mut frame)
+    let _ = start(0,0,mut frame)
+    assert write(0,1,mut frame,heme.schema.number_value(3.0))
+    assert write(0,1,mut frame,heme.schema.number_value(3.0))
+    assert heme.script.read(0,2,frame).number() == .Some(8.0)
+    finish(0,mut frame)
+    assert heme.script.read(0,2,frame).number() == .Some(-1.0)
+    assert inspect("inputs={x=Number} outputs={x=Number}") is .Err(_)
+    assert inspect("function bad(") is .Err(_)
+    assert inspect("while true do end") is .Err(_)
+}
+
+test "Lua closures persist, roll back on retry and reset after unload" {
+    let source = """
+        inputs = { tick = Tick }
+        outputs = { total = Number }
+        local n = 0
+        function tick(dt)
+            n = n + 1
+            emit("total",n)
+        end
+        """
+    let result = inspect(source)
+    assert result is .Ok(_)
+    let .Ok(slots) = result else { return }
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), cells: [heme.runtime.Cell {}],delta: 0.0,texels: [],pixels: [],
+        scripts: [heme.script.Asset { name: "Counter",kind: KIND,source: source.clone(),slots: slots.clone() }] }
+    frame.cells[0].integers[0] = 1
+    heme.script.prepare(0,mut frame)
+    let port = describe(0,frame).ports[0].cell
+    let _ = tick(0,port,mut frame)
+    let live = frame.cells[0].live
+    assert live != 0
+    let retry = frame.clone()
+    retry.transactional = true
+    let _ = tick(0,port,mut retry)
+    assert heme.script.read(0,1,retry).number() == .Some(2.0)
+    finish(0,mut retry)
+    heme.script.settle(retry.changes,false)
+    let _ = tick(0,port,mut frame)
+    assert frame.cells[0].live == live
+    assert heme.script.read(0,1,frame).number() == .Some(2.0)
+    finish(0,mut frame)
+    assert frame.cells[0].live == 0
+    assert std.hot.try_box_take<lua.Vm>(live).is_none()
+    heme.script.prepare(0,mut frame)
+    let _ = tick(0,port,mut frame)
+    assert heme.script.read(0,1,frame).number() == .Some(1.0)
+    finish(0,mut frame)
+}

@@ -1,0 +1,53 @@
+namespace heme.schema
+
+test "Window exposes and validates its own schema through the public API" {
+    let cell = heme.runtime.Cell {}
+    cell.integers[0] = 640
+    cell.integers[1] = 400
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), delta: 0.0, cells: [cell], texels: [], pixels: [] }
+    let node = heme.window_description(0, frame)
+    assert node.properties[0].input.field.type_id == VECTOR2_VALUE
+    assert node.properties[1].input.field.type_id == BOOL_VALUE
+    assert node.ports[0].name == "present" && node.ports[0].input
+    assert node.actions[0].command == "node.delete"
+    assert node.properties[0].input.members[0].set(0, mut frame, number_value(1.0))
+    assert heme.Window.from_cell(0).size(frame).width == 160
+    assert node.properties[1].input.field.set(0, mut frame, bool_value(true))
+    assert heme.Window.from_cell(0).fullscreen(frame)
+    assert !node.properties[1].input.field.set(0, mut frame, text_value("true"))
+    let readonly = node.properties[0].input.members[0].clone()
+    readonly.read_only = true
+    assert !readonly.accepts_value(0, frame, number_value(640.0))
+    assert !readonly.set(0, mut frame, number_value(640.0))
+}
+
+test "Color and Vector4 share components until RGBA8 output and accept legacy pixels" {
+    let registry = Registry.new()
+    register_types(mut registry)
+    let raw = heme.types.Vector4 { x: 1.5,y: -1.0,z: 0.5,w: 0.25 }
+    let .Some(color) = vector4_value(raw).for_type(COLOR_VALUE,registry.values) else { assert false; return }
+    assert color.decode<heme.types.Vector4>() == .Some(raw)
+    assert color.color() == .Some(heme.types.rgba(255,0,128,64))
+    assert color.for_type(VECTOR4_VALUE,registry.values) == .Some(vector4_value(raw))
+    let old = Value.pack(COLOR_VALUE,0x80402010u32)
+    assert old.for_type(VECTOR4_VALUE,registry.values) == .Some(vector4_value(heme.types.Vector4.from_rgba8(0x80402010)))
+    assert !number_value(4.0).for_type(COLOR_VALUE,registry.values).is_some()
+    for i in 0..256 {
+        let pixel = heme.types.rgba(i.to_u32(),0,255,i.to_u32())
+        assert color_value(pixel).color() == .Some(pixel)
+    }
+}
+
+test "only direct registered compatibility is available to an active catalog" {
+    let registry = Registry.new()
+    let input = vector4_value(heme.types.Vector4 { w: 1.0 })
+    assert input.for_type(COLOR_VALUE,registry.values).is_none()
+    register_types(mut registry)
+    assert registry.register_type(Type { id: "example.rotation",label: "Rotation",base: VECTOR4_VALUE,accept_base: true })
+    let .Some(rotation) = input.for_type("example.rotation",registry.values) else { assert false; return }
+    assert rotation.for_type(VECTOR4_VALUE,registry.values) == .Some(input)
+    assert rotation.for_type(COLOR_VALUE,registry.values).is_none()
+    assert registry.register_type(Type { id: "example.unit",label: "Unit",base: NUMBER_VALUE })
+    assert number_value(1.0).for_type("example.unit",registry.values).is_none()
+    assert Value.pack("example.unit",1.0f64).for_type(NUMBER_VALUE,registry.values) == .Some(number_value(1.0))
+}

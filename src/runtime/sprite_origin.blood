@@ -1,0 +1,45 @@
+namespace heme
+
+pub fn Sprite2D.origin(sprite: Sprite2D,frame: runtime.Frame) -> types.Vector2 {
+    types.Vector2 { x: frame.cells[sprite.cell].numbers[5], y: frame.cells[sprite.cell].numbers[6] }
+}
+
+pub fn Sprite2D.set_origin(sprite: Sprite2D,mut frame: runtime.Frame,origin: types.Vector2) -> bool {
+    if !std.f64.is_finite(origin.x) || !std.f64.is_finite(origin.y) || sprite.origin(frame) == origin { return false }
+    frame.cells[sprite.cell].numbers[5] = origin.x
+    frame.cells[sprite.cell].numbers[6] = origin.y
+    frame.cells[sprite.cell].revision += 1
+    true
+}
+
+@derive(schema.Inspect)
+priv struct OriginProperties {
+    @schema.Inspect(role: "transform.origin2d",label: "Origin",type_id: "heme.vector2",columns: 2)
+    pub origin: types.Vector2
+}
+
+pub fn sprite_origin_property() -> schema.Property {
+    let members = schema.ValueType.contract<types.Vector2>().components(read_origin,write_origin)
+    for member in mut members {
+        member.step = 0.05
+        member.context += 1
+    }
+    let props = schema.properties<OriginProperties>([schema.Accessor { key: "origin",members,
+        get: .Some(read_origin),set: .Some(write_origin) }])
+    props[0].clone()
+}
+
+priv fn read_origin(cell: u64,index: u64,frame: runtime.Frame) -> schema.Value {
+    let p = Sprite2D { cell }.origin(frame)
+    if index == 0 { return schema.vector2_value(p) }
+    schema.number_value(if index == 1 { p.x } else { p.y })
+}
+
+priv fn write_origin(cell: u64,index: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let sprite = Sprite2D { cell }
+    let p = sprite.origin(frame)
+    if index == 0 { p = value.vector2() ?? return false }
+    else if index == 1 { p.x = value.number() ?? return false }
+    else { p.y = value.number() ?? return false }
+    sprite.set_origin(mut frame,p)
+}

@@ -1,0 +1,17 @@
+namespace heme.editor
+
+pub struct Catalog {
+    pub tools: Vec<ViewportTool> = []
+    pub providers: Vec<Provider> = []
+    pub nodes: Vec<heme.schema.NodeType> = []
+    pub types: Vec<heme.schema.Type> = []
+    pub values: Vec<ValueType> = []
+    pub resources: Vec<ResourceType> = []
+}
+pub fn Catalog.register_nodes(mut catalog: Catalog, registry: heme.schema.Registry) {
+    for node in registry.types { let _ = catalog.register_node(node) }
+    for value in registry.values { if !(catalog.types.any { existing => existing.id == value.id }) { catalog.types.push(value.clone()) } }
+}
+pub fn Catalog.register_node(mut catalog: Catalog, node: heme.schema.NodeType) -> bool { if catalog.node(node.id).is_some() { return false }; if node.script.is_some() { register_scripts(mut catalog) }; catalog.nodes.push(node.clone()); true }
+pub fn Catalog.node(catalog: Catalog, id: str) -> Option<heme.schema.NodeType> { for node in catalog.nodes { if node.id == id { return .Some(node.clone()) } }; .None }
+pub fn Catalog.type_label(catalog: Catalog, id: str) -> str { for value in catalog.types { if value.id == id { return value.label.clone() } }; id.clone() }

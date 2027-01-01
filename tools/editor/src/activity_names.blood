@@ -1,0 +1,69 @@
+namespace heme.editor
+
+// A node's outputs need not be adjacent to its own state. In particular,
+// Renderer.rendered and Timer.tick can live in earlier cells.
+pub struct StageNames { pub generation: u64 = 0,pub ports: Vec<PortName> = [] }
+pub struct PortName { pub cell: u64,pub node: u64,pub input: bool,pub name: str }
+
+pub fn refresh_live_names(mut s: State,rebuild: bool) {
+    for i in 0..s.monitor.stream.stages.len() {
+        if i == s.monitor.names.len() { s.monitor.names.push(StageNames {}) }
+        if !s.monitor.stream.stages[i].active { continue }
+        let id = s.monitor.stream.stages[i].id
+        if s.monitor.names[i].generation == id.generation && !(i == 0 && rebuild) { continue }
+        let names = StageNames { generation: id.generation }
+        if i == 0 {
+            for node in s.nodes {
+                for port in node.ports {
+                    if port.input && port.invoke.is_none() { continue }
+                    names.ports.push(PortName { cell: port.cell,node: node.id,input: port.input,name: port.title() })
+                }
+            }
+        } else {
+            let item = s.children.list[i-1]
+            for node in item.program.nodes {
+                if node.cell >= item.graph.frame.cells.len() { continue }
+                let info = s.catalog.node(node.kind) ?? continue
+                let describe = info.describe
+                let desc = describe(node.cell,item.graph.frame)
+                for port in desc.ports {
+                    if port.input && port.invoke.is_none() { continue }
+                    names.ports.push(PortName { cell: port.cell,node: node.id,input: port.input,name: port.name.clone() })
+                }
+            }
+        }
+        s.monitor.names[i] = move names
+    }
+}
+
+pub fn port_name(s: State,index: u64,cell: u64,input: bool) -> Option<PortName> {
+    if index >= s.monitor.names.len() { return .None }
+    for port in s.monitor.names[index].ports {
+        if port.cell == cell && port.input == input { return .Some(port.clone()) }
+    }
+    .None
+}
+
+priv fn binding_field(s: State,id: heme.runtime.Identity,field: heme.scene.Field) -> str {
+    let node = live_name(s,LiveNode { index: id.index,ticket: id.ticket,scene: id.scene,node: field.node })
+    let suffix = if field.member is .Some(member) { ".$member" } else { "" }
+    "$node.${field.property}$suffix"
+}
+
+pub fn binding_title(s: State,event: heme.runtime.Event) -> Option<str> {
+    let id = event.instance
+    if id.index == 0 {
+        if event.link >= s.live_bindings.len() { return .None }
+        let link = s.live_bindings[event.link]
+        let a = find_node(s.nodes,link.source.node)
+        let b = find_node(s.nodes,link.target.node)
+        if a == ROOT || b == ROOT || s.nodes[a].cell != event.source || s.nodes[b].cell != event.target { return .None }
+        return .Some("${field_name(s,link.source)} → ${field_name(s,link.target)}")
+    }
+    if id.index > s.children.list.len() { return .None }
+    let item = s.children.list[id.index-1]
+    // Compilation may have skipped unresolved links. Never guess their indices.
+    if item.plan.kinds.len() != item.program.bindings.len() || event.link >= item.plan.kinds.len() { return .None }
+    let link = item.program.bindings[event.link]
+    .Some("${binding_field(s,id,link.source)} → ${binding_field(s,id,link.target)}")
+}

@@ -1,0 +1,160 @@
+namespace heme.editor
+
+pub fn activity_view(s: State,mut v: ui.View<Msg>,st: Styles) {
+    let mode = s.monitor.mode
+    let o = s.monitor.stream
+    v.col("activity",ui.Box { h: .Fill,style: st.panel,gap: 5.0 }) { mut v =>
+        v.row("capture",ui.Box { align: .Center,gap: 5.0 }) { mut v =>
+            for pair in [("Off",Capture.Off),("Counters",Capture.Counters),("Trace",Capture.Trace)] {
+                button(mut v,pair.0,pair.0,if mode == pair.1 { st.active } else { st.button },.Record(pair.1))
+            }
+            if mode != .Off {
+                v.spacer("pad",.Fill,.Fixed { pt: 1.0 })
+                button(mut v,"clear","Clear",st.button,.ClearActivity)
+            }
+        }
+        if mode == .Off {
+            v.text("idle","Observation is off",st.text)
+            v.text("counts","Counters tracks calls and binding writes.",st.muted)
+            v.text("trace","Trace records events and changes on the selected runtime node.",st.muted)
+        } else {
+            v.row("summary",ui.Box { align: .Center,gap: 6.0 }) { mut v =>
+                button(mut v,"scope",if s.monitor.lifecycle { "All activity" } else { "Lifecycle" },if s.monitor.lifecycle { st.active } else { st.button },.ActivityLifecycle)
+                if s.monitor.selected.is_some() && !s.monitor.lifecycle {
+                    button(mut v,"focus","Selected",if s.monitor.filtered { st.active } else { st.button },.ActivityFilter)
+                }
+                v.text_box("summary","${o.steps} steps   ·   ${o.loads} loaded   ·   ${o.unloads} unloaded",.Fill,.Fixed { pt: 18.0 },st.muted)
+            }
+            if mode == .Counters && !s.monitor.lifecycle { counter_rows(s,mut v,st) }
+            else { trace_rows(s,mut v,st) }
+        }
+    }
+}
+
+priv fn cell_owner(s: State,index: u64,cell: u64,source: bool = false) -> Option<LiveNode> {
+    if cell == ROOT || index > s.children.list.len() { return .None }
+    let key = LiveNode { index,node: ROOT,ticket: 0,scene: s.project.active }
+    let port = port_name(s,index,cell,!source)
+    if index == 0 {
+        for node in s.nodes {
+            if node.cell != cell { continue }
+            key.node = node.id
+        }
+    } else {
+        let item = s.children.list[index-1]
+        key.scene = item.id
+        key.ticket = item.ticket
+        for node in item.program.nodes {
+            if node.cell != cell { continue }
+            key.node = node.id
+        }
+    }
+    if port is .Some(p) && (source || key.node == ROOT) { key.node = p.node }
+    if key.node == ROOT { .None } else { .Some(key) }
+}
+
+priv fn endpoint_name(s: State,index: u64,cell: u64) -> str {
+    if index == 0 {
+        for socket in s.preview.graph.frame.sockets {
+            if !socket.property && socket.proxy == cell { return socket.label.clone() }
+        }
+    }
+    if cell_owner(s,index,cell) is .Some(key) { return "${live_name(s,key)} [$cell]" }
+    "Cell $cell"
+}
+
+priv fn counter_rows(s: State,mut v: ui.View<Msg>,st: Styles) {
+    let o = s.monitor.stream
+    v.row("cols",ui.Box { align: .Center }) { mut v =>
+        v.text_box("node","Node",.Fill,.Fixed { pt: 18.0 },st.muted)
+        for label in ["Calls/s","Inputs","Changed","Writes","Same","μs/call"] {
+            v.text_box(label,label,.Fixed { pt: 54.0 },.Fixed { pt: 18.0 },st.muted)
+        }
+    }
+    v.scroll("metrics",ui.Box { h: .Fill }) { mut v =>
+        for i in 0..o.stages.len() {
+            if !o.stages[i].active { continue }
+            for j in 0..o.stages[i].cells.len() {
+                let c = o.stages[i].cells[j]
+                if c.calls == 0 && c.writes == 0 { continue }
+                let key = cell_owner(s,i,j)
+                if s.monitor.filtered && key != s.monitor.selected { continue }
+                let rate = (c.calls.to_f64()/std.num.max(0.000001,o.seconds)+0.5).to_u64()
+                v.row("count-$i-$j",ui.Box { align: .Center,h: .Fixed { pt: 24.0 } }) { mut v =>
+                    v.text_box("name","@$i  ${endpoint_name(s,i,j)}",.Fill,.Fixed { pt: 18.0 },st.text)
+                    for col in [("rate",rate),("in",c.deliveries),("changed",c.changes),("writes",c.writes),("same",c.unchanged),("μs",c.elapsed_ns/std.num.max(c.calls,1u64)/1000)] {
+                        v.text_box(col.0,"${col.1}",.Fixed { pt: 54.0 },.Fixed { pt: 18.0 },st.text)
+                    }
+                }
+                if key is .Some(k) { v.on_click(.LiveSelect(k)) }
+            }
+        }
+    }
+}
+
+priv fn event_text(s: State,event: heme.runtime.Event,live: bool) -> str {
+    let i = event.instance.index
+    let to = if event.target == ROOT { "" } else if live { endpoint_name(s,i,event.target) } else { "Cell ${event.target}" }
+    let result = if event.changed { "changed" } else { "unchanged" }
+    match event.kind {
+        .Created => "Created · ${event.label} [${event.target}]",
+        .Destroyed => "Destroyed · ${event.label} [${event.target}]",
+        .Load => "Loaded · ${scene_name(s,event.instance.scene)}",
+        .Unload => "Unloaded · ${scene_name(s,event.instance.scene)}",
+        .Connected => "Connected · ${event.label}",
+        .Disconnected => "Disconnected · ${event.label}",
+        .Property => "$to · ${event.label}  ${compact_inspection(event.before,24)} → ${compact_inspection(event.after,24)}",
+        .Output => "$to · ${event.label}  rev ${event.revision}",
+        .Driver => "Driver · $to · $result",
+        .Binding | .Delivery => {
+            if live && event.kind == .Binding && event.link != ROOT && binding_title(s,event) is .Some(title) {
+                let value = if event.after.is_empty() { "" } else { " = ${compact_inspection(event.after,24)}" }
+                return "Write · $title$value · $result"
+            }
+            let linked = live && event.kind == .Delivery
+            let destination = if linked && port_name(s,i,event.target,true) is .Some(p) && cell_owner(s,i,event.target) is .Some(k) {
+                "${live_name(s,k)}.${p.name}"
+            } else { to.clone() }
+            let src = if event.sender is .Some(sender) { "@${sender.index} #${sender.ticket} [${event.source}]" }
+                else if linked && port_name(s,i,event.source,false) is .Some(out) && cell_owner(s,i,event.source,true) is .Some(origin) {
+                    "${live_name(s,origin)}.${out.name}"
+                } else if live { endpoint_name(s,i,event.source) } else { "Cell ${event.source}" }
+            let kind = if event.kind == .Binding { "Write" } else { "I/O" }
+            "$kind · $src → $destination · $result"
+        }
+    }
+}
+
+priv fn trace_rows(s: State,mut v: ui.View<Msg>,st: Styles) {
+    let o = s.monitor.stream
+    let start = s.monitor.page*64
+    v.row("pages",ui.Box { align: .Center,gap: 6.0 }) { mut v =>
+        if start > 0 { button(mut v,"newer","Newer",st.button,.ActivityPage(s.monitor.page-1)) }
+        v.text_box("events","Page ${s.monitor.page+1} · ${o.events.len()} retained · ${o.total-o.events.len()} overwritten",.Fill,.Fixed { pt: 18.0 },st.muted)
+        if start+64 < o.events.len() { button(mut v,"older","Older",st.button,.ActivityPage(s.monitor.page+1)) }
+    }
+    v.scroll("events",ui.Box { h: .Fill }) { mut v =>
+        let matched: u64 = 0
+        for offset in 0..o.events.len() {
+            let event = o.recent(offset) ?? break
+            let id = event.instance
+            let lifecycle = event.kind == .Load || event.kind == .Unload || event.kind == .Connected || event.kind == .Disconnected || event.kind == .Created || event.kind == .Destroyed
+            if s.monitor.lifecycle && !lifecycle { continue }
+            let live = id.index < o.stages.len() && o.stages[id.index].active && o.stages[id.index].id.generation == id.generation
+            let key: Option<LiveNode> = if live { cell_owner(s,id.index,event.target) } else { .None }
+            if !s.monitor.lifecycle && s.monitor.filtered && key != s.monitor.selected &&
+                (!live || cell_owner(s,id.index,event.source,event.kind == .Delivery) != s.monitor.selected) { continue }
+            matched += 1
+            if matched <= start { continue }
+            let ticket = if id.ticket > 0 { " #${id.ticket}" } else { "" }
+            v.row("event-$offset",ui.Box { align: .Center,h: .Fixed { pt: 23.0 } }) { mut v =>
+                v.text_box("step","${event.step}",.Fixed { pt: 52.0 },.Fixed { pt: 18.0 },st.muted)
+                v.text_box("id","@${id.index}$ticket",.Fixed { pt: 66.0 },.Fixed { pt: 18.0 },st.muted)
+                v.text_box("detail",event_text(s,event,live),.Fill,.Fixed { pt: 18.0 },if lifecycle { st.active } else { st.text })
+            }
+            if key is .Some(k) { v.on_click(.LiveSelect(k)) }
+            if matched >= start+64 { break }
+        }
+        if matched <= start { v.text("empty","No matching events",st.muted) }
+    }
+}

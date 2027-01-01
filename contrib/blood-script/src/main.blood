@@ -1,0 +1,33 @@
+namespace heme.inline_blood
+
+pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+    let registry = heme.schema.Registry { label: "Blood Script", category: "Scripting" }
+    let add = api.add_node
+    let _ = add(mut registry,heme.bloodscript.descriptor())
+    registry
+}
+
+priv fn controls(mut _catalog: heme.editor.Catalog) -> bool { true }
+
+priv fn settings(path: str,ready: bool,busy: bool,mut v: ui.View<heme.editor.Msg>,st: heme.editor.Styles) {
+    v.text("heading","Blood Script",st.text)
+    v.text("help",if ready { "Shared SDK installed for this editor version." } else { "Fetch the matching SDK from this module for all projects." },st.muted)
+    if !busy {
+        v.button_box("fetch",if ready { "Refresh SDK" } else { "Fetch SDK" },.Fixed { pt: 142.0 },.Fixed { pt: 28.0 },st.button,.Build("sdk:$path"))
+    }
+}
+
+@export("heme_module_entry")
+pub fn entry(address: u64,size: u64,abi: u64) -> u32 {
+    provide { std.Unsafe } {
+        if abi == heme.editor.MODULE_UI_ABI {
+            return heme.editor.publish_module_ui(address,size,abi,heme.editor.ModuleUI { register: controls,global_settings: .Some(settings) })
+        }
+        heme.modules.publish(address,size,abi,heme.modules.Exports { register })
+    }
+}
+
+@export("heme_module_web")
+pub fn web(request: [u8],mut response: [u8]) -> u64 {
+    heme.modules.web.call(register(heme.sdk.host()),request,mut response)
+}

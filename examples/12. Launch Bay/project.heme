@@ -1,0 +1,27 @@
+{
+  "library": {
+    "format": 1,
+    "startup": 1,
+    "entries": [
+      {
+        "id": 1,
+        "name": "Launch Bay",
+        "alternate": true
+      },
+      {
+        "id": 2,
+        "name": "Menu",
+        "alternate": true
+      },
+      {
+        "id": 3,
+        "name": "Game",
+        "alternate": true
+      }
+    ]
+  },
+  "name": "Launch Bay",
+  "modules": [],
+  "disabled_modules": [],
+  "alternate": true
+}

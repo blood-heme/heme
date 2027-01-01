@@ -1,0 +1,83 @@
+namespace scene_player
+
+priv fn scene_registry() -> heme.schema.Registry {
+    let registry = heme.schema.Registry.new()
+    heme.register_builtins(mut registry)
+    // __PLUGINS__
+    registry
+}
+
+priv const PLAYER: u64 = 0x48454d45504c4159
+
+priv fn main() needs { heme.runtime.Session,std.Unsafe,heme.runtime.Storage } {
+    let project = std.json.decode<heme.scene.Project>(__SCENE__) ?? return
+    let registry = scene_registry()
+    let scenes = std.json.decode<heme.scene.SetList>(__CHILDREN__) ?? return
+    let graph = heme.scene.instantiate(registry,project,[],scenes.sources)
+    let .Ok(children) = heme.scene.instances(registry,scenes,project.nodes,graph.frame) else { return }
+    let program = std.json.decode<heme.scene.Program>(__PROGRAM__) ?? return
+    program.sockets = graph.frame.sockets.clone()
+    let session = std.hot.box_new(heme.scene.build_player(registry,program,graph.frame,children,scenes.shared))
+    heme.runtime.Session.cache(session)
+    heme.runtime.Session.publish(PLAYER,session)
+    heme.scene.start(registry,project,graph)
+    heme.scene.reserve_instances(children,registry)
+    heme.run()
+}
+
+pub fn image_size(bytes: [u8]) -> u64 {
+    let texels = std.json.decode_bytes<Vec<u32>>(bytes) ?? return 0
+    std.num.max(1u64,texels.len())
+}
+pub fn load_sprite(_address: u64, bytes: [u8], mut pixels: [u32]) -> u32 {
+    let texels = std.json.decode_bytes<Vec<u32>>(bytes) ?? return 0
+    if pixels.len() < texels.len() { return 0 }
+    for i in 0..texels.len() { pixels[i] = texels[i] }
+    if texels.is_empty() { pixels[0] = 0xffffffff }
+    1
+}
+pub fn asset_path(_address: u64, mut bytes: [u8]) -> u32 {
+    let path = "assets/scene.json"
+    if bytes.len() < path.len() { return 0 }
+    for i in 0..path.len() { bytes[i] = path.byte(i) }
+    path.len().to_u32()
+}
+
+pub fn release_scene(address: u64) needs { std.Unsafe,heme.runtime.Storage } {
+    let handle = heme.runtime.lookup(address,PLAYER)
+    if handle == std.u64.MAX { return }
+    let player = std.hot.box_into_inner<heme.scene.Player>(handle)
+    let graph = heme.runtime.Graph.capture(address)
+    player.dispose(mut graph.frame)
+}
+
+priv fn collect_outputs(nodes: [heme.scene.Node],registry: heme.schema.Registry,mut frame: heme.runtime.Frame) {
+    for node in nodes {
+        if node.cell == heme.schema.ROOT { continue }
+        let desc = heme.scene.description(nodes,node.id,registry,frame) ?? continue
+        if desc.window is .Some(access) && access(node.cell,frame).cell == node.cell {
+            frame.outputs.push(heme.runtime.Surface { cell: node.cell })
+        }
+    }
+}
+
+priv fn play_live(_address: u64,texels: [u32]) -> u32 needs { Display,heme.scene.Execution } {
+    let project = std.json.decode<heme.scene.Project>(__SCENE__) ?? return 0
+    let registry = scene_registry()
+    let scenes = std.json.decode<heme.scene.SetList>(__CHILDREN__) ?? return 0
+    let graph = heme.scene.instantiate(registry,project,[],scenes.sources)
+    let .Ok(children) = heme.scene.instances(registry,scenes,project.nodes,graph.frame) else { return 0 }
+    let program = std.json.decode<heme.scene.Program>(__PROGRAM__) ?? return 0
+    program.sockets = graph.frame.sockets.clone()
+    let code = heme.scene.Code {}
+    let plan = heme.scene.compile_links(registry,program,graph.frame,mut code)
+    let listeners = heme.scene.listeners(program.nodes,registry.types)
+    collect_outputs(program.nodes,registry,mut graph.frame)
+    for item in mut children {
+        collect_outputs(item.program.nodes.clone(),registry,mut item.graph.frame)
+        item.initial.frame.outputs = item.graph.frame.outputs.clone()
+    }
+    registry.types.clear()
+    registry.values.clear()
+    pump(mut graph,mut children,scenes.shared,program,plan,code,listeners,texels)
+}

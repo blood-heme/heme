@@ -1,0 +1,58 @@
+namespace heme.editor
+
+priv fn record_connection(source: u64, destination: u64, mut frame: heme.runtime.Frame) {
+    frame.cells[destination].numbers[14] += 1.0
+    frame.cells[destination].numbers[15] = source.to_f64()
+}
+
+priv fn record_disconnection(_source: u64, destination: u64, mut frame: heme.runtime.Frame) {
+    frame.cells[destination].numbers[14] -= 1.0
+}
+
+test "editor capabilities and association policies work independently of node and port classifications" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        // Changing the classification does not change the capabilities supplied by its adapter.
+        s.nodes[find_node(s.nodes, 3)].kind = TIMER_NODE
+        let image = FieldRef { node: 3, part: .Image }
+        assert node_fields(s.nodes[find_node(s.nodes, 3)]).contains(canonical_field(s, image))
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut s, .Value { index: 0, text: "40" }, mut cmds)
+        send(mut s, .InvokeNodeAction(0), mut cmds)
+        assert s.preview.sprite.position(s.preview.graph.frame) == s.preview.sprite.centered_position(s.preview.graph.frame)
+        add_node(mut s, WINDOW_NODE)
+        assert s.preview.window.cell != s.nodes[find_node(s.nodes, 1)].cell
+        select_node(mut s, 3)
+        assert s.preview.window.cell == s.nodes[find_node(s.nodes, 1)].cell
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        assert scene.control(field_id(s, image)).is_some()
+
+        let first = s.preview.image.cell
+        let second = s.preview.sprite.cell
+        let destination = s.preview.timer.tick.cell
+        let alternate = s.preview.timer.cell
+        s.nodes.push(Node { id: 100, name: "Source A", kind: TIMER_NODE, cell: first,
+            ports: [Port { name: "value", input: false, kind: TICK_TYPE, type_label: "Tick", color: 0xc8aa78, cell: first, exclusive: true }] })
+        s.nodes.push(Node { id: 101, name: "Source B", kind: TIMER_NODE, cell: second,
+            ports: [Port { name: "value", input: false, kind: TICK_TYPE, type_label: "Tick", color: 0xc8aa78, cell: second, exclusive: true }] })
+        let policy = Association { connect: record_connection, disconnect: record_disconnection }
+        s.nodes.push(Node { id: 102, name: "Destination A", kind: TIMER_NODE, cell: destination,
+            ports: [Port { name: "values", input: true, kind: TICK_TYPE, type_label: "Tick", color: 0xc8aa78, cell: destination, many: true, association: .Some(policy) }] })
+        s.nodes.push(Node { id: 103, name: "Destination B", kind: TIMER_NODE, cell: alternate,
+            ports: [Port { name: "values", input: true, kind: TICK_TYPE, type_label: "Tick", color: 0xc8aa78, cell: alternate, many: true, association: .Some(policy) }] })
+        connect(mut s, Endpoint { node: 100, port: 0 }, Endpoint { node: 102, port: 0 })
+        connect(mut s, Endpoint { node: 101, port: 0 }, Endpoint { node: 102, port: 0 })
+        assert s.preview.graph.frame.cells[destination].numbers[14] == 2.0
+        assert s.preview.graph.frame.cells[destination].numbers[15] == second.to_f64()
+        connect(mut s, Endpoint { node: 100, port: 0 }, Endpoint { node: 103, port: 0 })
+        assert s.preview.graph.frame.cells[destination].numbers[14] == 1.0
+        assert s.preview.graph.frame.cells[alternate].numbers[14] == 1.0
+        disconnect(mut s, Endpoint { node: 102, port: 0 })
+        assert s.preview.graph.frame.cells[destination].numbers[14] == 0.0
+        assert s.preview.graph.frame.cells[alternate].numbers[14] == 1.0
+    }
+    }
+}

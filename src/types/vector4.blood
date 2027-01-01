@@ -1,0 +1,28 @@
+namespace heme.types
+
+@repr(C)
+@derive(Copy, Eq, std.Json, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.vector4", label: "Vector4", columns: 2, editor: "heme.control.vector")
+pub struct Vector4 {
+    @heme.schema.ValueType(label: "X")
+    pub x: f64 = 0.0
+    @heme.schema.ValueType(label: "Y")
+    pub y: f64 = 0.0
+    @heme.schema.ValueType(label: "Z")
+    pub z: f64 = 0.0
+    @heme.schema.ValueType(label: "W")
+    pub w: f64 = 0.0
+}
+
+pub fn Vector4.from_rgba8(pixel: u32) -> Vector4 {
+    Vector4 { x: (pixel & 255).to_f64()/255.0, y: ((pixel >> 8) & 255).to_f64()/255.0,
+        z: ((pixel >> 16) & 255).to_f64()/255.0, w: (pixel >> 24).to_f64()/255.0 }
+}
+
+priv fn channel(n: f64) -> u32 {
+    (std.num.max(0.0,std.num.min(1.0,n))*255.0+0.5).to_u32()
+}
+
+pub fn Vector4.rgba8(v: Vector4) -> u32 {
+    rgba(channel(v.x),channel(v.y),channel(v.z),channel(v.w))
+}

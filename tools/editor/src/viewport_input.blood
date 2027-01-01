@@ -1,0 +1,69 @@
+namespace heme.editor
+
+pub fn finish_tool_edit(mut s: State,cancel: bool) {
+    s.tooling.captured = false
+    let before = std.mem.take(mut s.tooling.before) ?? return
+    let originals = std.mem.take(mut s.tooling.originals)
+    if cancel {
+        for edit in originals { let _ = write_field(mut s,edit.field,edit.value) }
+        s.preview.render()
+        s.project.dirty = before.dirty
+    } else if !originals.is_empty() {
+        s.undo.push(move before)
+        s.redo.clear()
+        s.history_group = ""
+    }
+}
+
+pub fn apply_tool_reply(mut s: State,reply: ToolReply) {
+    if reply.data is .Some(data) { s.tooling.data = data.clone() }
+    if reply.capture { s.tooling.captured = true }
+    let changed = false
+    for edit in reply.edits {
+        let index = find_node(s.nodes,edit.field.node)
+        if index == ROOT || s.nodes[index].unavailable || !field_visible(s.nodes[index],edit.field,"editor") { continue }
+        let field = extension_field(s,edit.field) ?? continue
+        if field.read_only || binding_source(s,edit.field).is_some() { continue }
+        let old = read_field(s,edit.field) ?? continue
+        if old == edit.value { continue }
+        if s.tooling.before.is_none() { s.tooling.before = .Some(revision(s,false)) }
+        if !write_field(mut s,edit.field,edit.value) { continue }
+        if !(s.tooling.originals.any { item => item.field == edit.field }) {
+            s.tooling.originals.push(ToolEdit { field: edit.field,value: old.clone() })
+        }
+        changed = true
+    }
+    if changed { s.project.dirty = true; s.preview.render() }
+    if !s.tooling.captured { finish_tool_edit(mut s,false) }
+}
+
+pub fn tool_input(mut s: State,scene: ui.Scene<Msg>,input: ui.Input) -> bool {
+    if s.tooling.id.is_empty() { return false }
+    if s.project_settings || s.binding_menu.is_some() || s.value_popup.is_some() || s.context.is_some() { return false }
+    let tool = active_tool(s) ?? return false
+    if input is .Cancel || input is .Key { key: .Escape,.. } {
+        let captured = s.tooling.captured
+        finish_tool_edit(mut s,true)
+        if !captured && !(input is .Cancel) { s.preferred_tool = ""; sync_tool(mut s) }
+        return captured || !(input is .Cancel)
+    }
+    let rect = tool_rect(s,scene)
+    if rect.w <= 0.0 || rect.h <= 0.0 { return false }
+    let view = Viewport { size: ui.Size { w: rect.w,h: rect.h },pixels: s.preview.window.size(s.preview.graph.frame) }
+    match input {
+        .Move { x,y } | .Down { x,y,.. } | .Up { x,y,.. } | .Wheel { x,y,.. } | .Pan { x,y,.. } => {
+            let inside = contains(rect,ui.canvas.Pt.new(x,y))
+            if input is .Down { .. } { s.tooling.focused = inside }
+            if !inside && !s.tooling.captured { return false }
+            view.x = x-rect.x; view.y = y-rect.y
+        },
+        .Key { mods,.. } => { if !s.tooling.focused || mods.cmd { return false } },
+        _ => { if !s.tooling.focused { return false } }
+    }
+    let handle = tool.input
+    let reply = handle(s,view,input).clone()
+    let consumed = s.tooling.captured || reply.capture || reply.handled || !reply.edits.is_empty() || tool.layer is .Provider
+    apply_tool_reply(mut s,reply)
+    if input is .Up { .. } { finish_tool_edit(mut s,false) }
+    consumed
+}

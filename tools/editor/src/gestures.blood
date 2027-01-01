@@ -1,0 +1,115 @@
+namespace heme.editor
+
+@repr(C)
+@derive(Copy)
+pub struct Pinch { pub x: f32, pub y: f32, pub factor: f32 }
+
+// Blood UI currently forwards scrolling but has no magnification event.
+pub extern service GestureHost {
+    fn held(code: u64) -> u64 = "heme_editor_gestures_held"
+    fn control_pointer(mut xy: [f32]) -> u64 = "heme_editor_gestures_control_pointer"
+    fn effect(pcm: [f32]) = "heme_editor_gestures_effect"
+    fn tone(id: u64, frequency: f64, gain: f64) = "heme_editor_gestures_tone"
+    fn start() -> u64 = "heme_editor_gestures_start"
+    fn poll(mut values: [Pinch]) -> u64 = "heme_editor_gestures_poll"
+    fn stop() = "heme_editor_gestures_stop"
+}
+
+pub fn pinch_graph(mut s: State, rect: ui.Rect, pinch: Pinch) {
+    if !s.graph_view || s.value_popup.is_some() || s.context.is_some() || !contains(rect, ui.canvas.Pt.new(pinch.x, pinch.y)) { return }
+    if !std.f32.is_finite(pinch.factor) || pinch.factor <= 0.0 { return }
+    s.gesture = .None
+    s.camera.zoom_at(s.camera.zoom*pinch.factor, ui.canvas.Pt.new(pinch.x-rect.x, pinch.y-rect.y))
+}
+
+pub fn graph_rect(scene: ui.Scene<Msg>) -> ui.Rect {
+    let id = ui.key("shell").child("editor").child("workspace").child("viewport").child("graph-panel").child("graph")
+    dock_rect(scene,id)
+}
+
+pub fn pinch_dock(mut s: State, scene: ui.Scene<Msg>, pinch: Pinch) {
+    if s.project_settings || s.binding_menu.is_some() || s.value_popup.is_some() || s.context.is_some() { return }
+    if !s.resource_tab { pinch_graph(mut s,graph_rect(scene),pinch); return }
+    if s.resource_list || !std.f32.is_finite(pinch.factor) || pinch.factor <= 0.0 { return }
+    let dock = ui.key("shell").child("editor").child("workspace").child("viewport").child("resources")
+    if contains(dock_rect(scene,dock),ui.canvas.Pt.new(pinch.x,pinch.y)) {
+        s.resource_zoom = resource_scale(s.resource_zoom*pinch.factor)
+    }
+}
+
+pub fn dock_rect(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    for i in 0..scene.slab.shown.id.len() {
+        if scene.slab.shown.id[i] == id { return scene.slab.shown.presented[i] }
+    }
+    ui.Rect.zero()
+}
+
+priv fn preview_hit(s: State,scene: ui.Scene<Msg>,px: f32,py: f32) -> Option<(Option<u64>,f64,f64)> {
+    let base = ui.key("shell").child("editor").child("workspace").child("viewport")
+    let main = show_primary(s)
+    let first: u64 = if main { 1 } else { 0 }
+    let total = s.surfaces.len()+first
+    let columns: u64 = 1
+    while columns*columns < total { columns += 1 }
+    for i in 0..total {
+        let row = if s.surfaces.is_empty() { base } else { base.child("windows").child("row-${i/columns}") }
+        let id = if i < first { row.child("preview").child("stage").child("surface") }
+            else { row.child("window-$i").child("surface").child("pixels") }
+        let rect = dock_rect(scene,id)
+        if rect.w <= 0.0 || rect.h <= 0.0 || !contains(rect,ui.canvas.Pt.new(px,py)) { continue }
+        let size = if i < first { s.preview.window.size(s.preview.graph.frame) } else { s.surfaces[i-first].size }
+        let owner: Option<u64> = if i < first { .None } else { s.surfaces[i-first].owner }
+        return .Some((owner,((px-rect.x)/rect.w).to_f64()*size.width.to_f64(),((py-rect.y)/rect.h).to_f64()*size.height.to_f64()))
+    }
+    .None
+}
+
+pub fn preview_input(mut s: State, scene: ui.Scene<Msg>, input: ui.Input) {
+    if s.edit_viewport { return }
+    if input is .Down { .. } || input is .Cancel { s.preview_keys = false }
+    let owner = s.preview_owner
+    let x: f64 = -1.0
+    let y: f64 = -1.0
+    let button: f64 = -1.0
+    let key: f64 = -1.0
+    match input {
+        .Move { x: px, y: py } | .Down { x: px, y: py, .. } | .Up { x: px, y: py, .. } => {
+            if input is .Up { .. } { button = 0.0 }
+            if preview_hit(s,scene,px,py) is .Some(hit) {
+                if !(input is .Up { .. }) { owner = hit.0 }
+                if owner == hit.0 { x = hit.1; y = hit.2 }
+                if input is .Down { .. } {
+                    button = 1.0
+                    s.preview_keys = true
+                    s.preview_owner = owner
+                }
+            } else if button < 0.0 { return }
+        },
+        .Key { key: k, mods } if s.preview_keys && !mods.cmd && !mods.ctrl && !mods.opt => {
+            key = match k {
+                .Char { ch } => ch.to_f64(), .Space => 32.0, .Enter => 13.0, .Escape => 27.0,
+                .Backspace => 127.0, .Tab => 9.0, .Up => 63232.0, .Down => 63233.0,
+                .Left => 63234.0, .Right => 63235.0, _ => return
+            }
+        },
+        .Cancel => button = 0.0,
+        _ => return
+    }
+    dispatch_preview_input(mut s,owner,x,y,button,key)
+}
+
+pub fn dispatch_preview_input(mut s: State,owner: Option<u64>,x: f64,y: f64,button: f64,key: f64) {
+    if owner is .Some(i) {
+        if i < s.children.list.len() && s.children.list[i].loaded {
+            for cell in mut s.children.list[i].graph.frame.cells { heme.input_event(mut cell,x,y,button,key) }
+        }
+        return
+    }
+    for item in mut s.children.list {
+        if !item.loaded || item.parent.is_some() || item.frames.is_empty() { continue }
+        let targets = heme.scene.frame_targets(item.frames,s.preview.graph.frame)
+        if targets.is_empty() { continue }
+        for cell in mut item.graph.frame.cells { heme.input_event(mut cell,x,y,button,key) }
+    }
+    heme.surface_input(mut s.preview.graph.frame,s.preview.window.cell,x,y,button,key)
+}

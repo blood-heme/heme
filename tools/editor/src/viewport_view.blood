@@ -1,0 +1,48 @@
+namespace heme.editor
+
+pub const TOOL_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 3 }
+
+pub fn show_primary(s: State) -> bool {
+    s.surfaces.is_empty() || s.preview.window.cell != ROOT || !s.preview.studio.is_empty() ||
+        (active_tool(s) is .Some(t) && t.layer is .Provider)
+}
+
+pub fn tool_surface(s: State,mut v: ui.View<Msg>,size: ui.Size,st: Styles) {
+    let active = active_tool(s)
+    if !(active is .Some(tool) && tool.layer is .Provider) {
+        v.image("checker",size,ui.ImageId.external(CHECKER_SLOT))
+        v.image("pixels",size,ui.ImageId.external(PREVIEW_SLOT))
+    }
+    if active is .Some(t) {
+        if t.texture.is_some() { v.image("custom",size,ui.ImageId.external(TOOL_SLOT)) }
+        let draw = t.draw
+        draw(s,Viewport { size,pixels: s.preview.window.size(s.preview.graph.frame) },mut v,st)
+    }
+}
+
+pub fn tool_rect(s: State,scene: ui.Scene<Msg>) -> ui.Rect {
+    let base = ui.key("shell").child("editor").child("workspace").child("viewport")
+    let row = if s.surfaces.is_empty() { base } else { base.child("windows").child("row-0") }
+    dock_rect(scene,row.child("preview").child("stage").child("surface"))
+}
+
+pub fn present_tool(mut s: State,scene: ui.Scene<Msg>,mut window: ui.Window,mut owner: str) needs { ui.WindowHost, ui.MacUnsafeHost } {
+    if !owner.is_empty() && owner != s.tooling.id {
+        window.clear_external(TOOL_SLOT)
+        owner = ""
+    }
+    if s.tooling.id.is_empty() { return }
+    let .Some(tool) = active_tool(s) else { close_tool(mut s); return }
+    let texture = tool.texture ?? return
+    let rect = tool_rect(s,scene)
+    if rect.w <= 0.0 || rect.h <= 0.0 { return }
+    let frame = texture(s,Viewport { size: ui.Size { w: rect.w,h: rect.h },pixels: s.preview.window.size(s.preview.graph.frame) })
+    let ok = match frame {
+        .Reuse => return,
+        .Clear => { window.clear_external(TOOL_SLOT); owner = ""; return },
+        .External { source,handle,premultiplied } => handle != 0 && window.bind_external(TOOL_SLOT,source,handle,premultiplied),
+        .Pixels { bytes,width,height,order } => width <= 16384 && height <= 16384 && bytes.len() == width*height*4 &&
+            window.upload_external(TOOL_SLOT,bytes,width,height,order)
+    }
+    if ok { owner = tool.id.clone() } else { s.report(.Error,"Cannot bind viewport texture.") }
+}

@@ -1,0 +1,37 @@
+namespace heme.types
+
+pub fn PositionTarget.new(value: Position) -> PositionTarget needs { heme.runtime.Session } {
+    let cell = heme.runtime.Cell {}
+    cell.numbers[0] = value.x
+    cell.numbers[1] = value.y
+    cell.numbers[2] = value.z
+    if value.target is .Some(target) { cell.integers[0] = target.cell+1 }
+    PositionTarget { cell: heme.runtime.Session.create(cell) }
+}
+
+pub fn PositionTarget.get(target: PositionTarget, frame: heme.runtime.Frame) -> Position {
+    let cell = frame.cells[target.cell]
+    Position { x: cell.numbers[0], y: cell.numbers[1], z: cell.numbers[2],
+        target: if cell.integers[0] == 0 { .None } else { .Some(PositionTarget { cell: cell.integers[0]-1 }) } }
+}
+
+pub fn PositionTarget.accepts(target: PositionTarget, frame: heme.runtime.Frame, value: Position) -> bool {
+    let next = value.target
+    for _depth in 0..=frame.cells.len() {
+        let .Some(reference) = next else { break }
+        if reference.cell == target.cell || reference.cell >= frame.cells.len() { return false }
+        next = reference.get(frame).target
+    }
+    if next.is_some() { return false }
+    true
+}
+
+pub fn PositionTarget.set(target: PositionTarget, mut frame: heme.runtime.Frame, value: Position) -> bool {
+    if !target.accepts(frame, value) { return false }
+    frame.cells[target.cell].numbers[0] = value.x
+    frame.cells[target.cell].numbers[1] = value.y
+    frame.cells[target.cell].numbers[2] = value.z
+    frame.cells[target.cell].integers[0] = if value.target is .Some(reference) { reference.cell+1 } else { 0 }
+    frame.cells[target.cell].revision += 1
+    true
+}

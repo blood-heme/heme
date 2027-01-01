@@ -1,0 +1,74 @@
+namespace heme.editor
+
+pub struct LiveScenes {
+    pub requests: Vec<(u64,u64)> = []
+    pub list: Vec<heme.scene.Instance> = []
+}
+
+priv fn refresh_instances(mut s: State) {
+    if s.project.active == 0 { return }
+    let requests: Vec<(u64,u64)> = []
+    for node in s.nodes {
+        if node.unavailable || node.cell >= s.preview.graph.frame.cells.len() { continue }
+        if heme.scene.target(node.kind,s.preview.graph.frame.cells[node.cell]) is .Some(id) {
+            requests.push((node.cell,id))
+        }
+    }
+    if s.children.requests != requests {
+        close_capture(mut s)
+        heme.scene.unload_instances(mut s.children.list,.None,mut s.preview.graph.frame)
+        s.children = LiveScenes { requests: requests.clone() }
+        if requests.is_empty() { return }
+        let scenes = heme.scene.SetList { root: s.project.active }
+        let current = snapshot_project(s,false)
+        let roots = [heme.scene.Node { id: n.id,kind: n.kind.clone(),cell: n.cell } for n in current.nodes]
+        for entry in s.project.library.entries {
+            if entry.id == s.project.active { continue }
+            let data = scene_snapshot(s,entry.id,current)
+            let project = std.json.decode<heme.scene.Project>(std.json.encode(data)) ?? return
+            heme.scene.strip_observers(mut project)
+            scenes.sources.push(heme.scene.Source { id: entry.id,project })
+        }
+        let registry = heme.schema.Registry { types: s.catalog.nodes.clone(),values: s.catalog.types.clone() }
+        match heme.scene.instances(registry,scenes,roots,s.preview.graph.frame) {
+            .Err(error) => { s.report(.Error,error); return },
+            .Ok(items) => s.children.list = items.clone()
+        }
+        for item in mut s.children.list {
+            for node in item.program.nodes.clone() {
+                if node.cell == ROOT { continue }
+                let desc = heme.scene.description(item.program.nodes,node.id,registry,item.graph.frame) ?? continue
+                if desc.window.is_some() || desc.preview.is_some() { item.surfaces.push(desc.clone()) }
+            }
+        }
+    }
+}
+
+pub fn advance_playback(mut s: State,delta: f64) -> bool {
+    if !s.preview.playing { return false }
+    advance_scenes(mut s,std.num.min(delta,0.25))
+    true
+}
+
+pub fn advance_scenes(mut s: State, delta: f64) {
+    provide { heme.NoFonts } { advance_with_fonts(mut s,delta) }
+}
+
+pub fn advance_with_fonts(mut s: State,delta: f64) needs { heme.FontHost } {
+    refresh_instances(mut s)
+    let shared: Vec<u64> = if s.children.list.is_empty() { [] } else { project_slots(s) }
+    let changed = provide { heme.scene.Inline,heme.scene.Embedded } {
+        if s.monitor.mode == .Off { heme.scene.tick_fonts(mut s.preview.graph,mut s.children.list,shared,delta,heme.scene.Plan {},heme.scene.Code {}) }
+        else { observe_preview(mut s,shared,delta) }
+    }
+    if s.preview.window.cell == ROOT && !s.preview.studio.is_empty() { s.preview.render() }
+    else if changed { s.preview.update_bytes() }
+}
+
+pub fn unload_editor_scene(mut s: State) {
+    close_tool(mut s)
+    close_capture(mut s)
+    heme.scene.unload_instances(mut s.children.list,.None,mut s.preview.graph.frame)
+    let nodes = [heme.scene.Node { id: n.id,kind: n.kind.clone(),cell: n.cell } for n in s.nodes if !n.unavailable]
+    heme.scene.notify(heme.scene.listeners(nodes,s.catalog.nodes),mut s.preview.graph.frame)
+}

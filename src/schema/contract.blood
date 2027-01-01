@@ -1,0 +1,71 @@
+namespace heme.schema
+
+// Instantiate state and jobs. Suggested links belong to the caller's graph.
+pub fn NodeType.instantiate(descriptor: NodeType,mut graph: heme.runtime.Graph,
+    nodes: Vec<Description> = [],selected: u64 = ROOT,defaults: Map<str,u64> = Map.new())
+    -> Result<Blueprint,str> needs { std.Unsafe,heme.runtime.Storage,Constructors } {
+    if descriptor.plain {
+        let cell = graph.frame.cells.len()
+        for _ in 0..descriptor.cells { graph.frame.cells.push(heme.runtime.Cell {}) }
+        let describe = descriptor.describe
+        let node = describe(cell,graph.frame).clone()
+        return .Ok(Blueprint { node })
+    }
+    let arena = heme.runtime.Storage.allocate(heme.runtime.storage_size())
+    if arena == 0 { return .Err("Unable to allocate node session") }
+    defer heme.runtime.Storage.release(arena)
+    graph.store(arena)
+    defer heme.runtime.dispose(arena)
+    let context = Context { arena,selected,nodes: nodes.clone(),defaults: defaults.clone(),frame: graph.frame.clone() }
+    let result = if descriptor.construct is .Some(construct) { construct(context).clone() }
+        else { provide { heme.runtime.Live(arena) } { Constructors.create(descriptor.id, context).clone() } }
+    let blueprint = result?
+    provide { heme.runtime.Live(arena) } {
+        for cell in blueprint.cells { let _ = heme.runtime.Session.create(cell) }
+        for job in blueprint.drivers { heme.runtime.Session.drive(job) }
+        for job in blueprint.reactions { heme.runtime.Session.react(job) }
+    }
+    let captured = heme.runtime.Graph.capture(arena)
+    graph.frame.cells = std.mem.take(mut captured.frame.cells)
+    graph.drivers = captured.drivers.clone()
+    graph.reactions = captured.reactions.clone()
+    graph.resources = std.mem.take(mut captured.resources)
+    if blueprint.initialize is .Some(initialize) { initialize(blueprint.node.cell,mut graph.frame) }
+    .Ok(move blueprint)
+}
+
+pub fn Description.get(node: Description,key: str,frame: heme.runtime.Frame) -> Option<Value> {
+    for property in node.properties {
+        let field = property.input.field
+        if field.key != key { continue }
+        let read = field.read
+        return .Some(read(node.cell,field.context,frame).clone())
+    }
+    .None
+}
+
+pub fn Description.set(node: Description,key: str,mut frame: heme.runtime.Frame,value: Value,types: [Type] = []) -> bool {
+    for property in node.properties {
+        let field = property.input.field
+        if field.key == key { return field.set(node.cell,mut frame,value,types) }
+    }
+    false
+}
+
+pub fn Description.port(node: Description,name: str,input: bool) -> Option<Port> {
+    for port in node.ports { if port.input == input && port.name == name { return .Some(port.clone()) } }
+    .None
+}
+
+pub fn Port.connect(output: Port,input: Port,mut graph: heme.runtime.Graph) -> bool {
+    if output.input || !input.input || output.kind != input.kind { return false }
+    let policy = if input.association.is_some() { input.association } else { output.association }
+    if policy is .Some(association) {
+        let attach = association.connect
+        attach(output.cell,input.cell,mut graph.frame)
+    } else if input.invoke is .Some(invoke) {
+        if input.surface { graph.frame.presentations.push((output.cell,input.cell)) }
+        graph.reactions.push(heme.runtime.Job { source: output.cell,context: input.cell,invoke })
+    } else { return false }
+    true
+}

@@ -1,0 +1,77 @@
+namespace heme.editor
+
+pub struct EmbeddedSurface {
+    pub owner: Option<u64> = .None
+    pub name: str
+    pub slot: ui.ExternalSlot
+    pub size: heme.types.Texture
+}
+
+// Render snapshots so an extra surface never advances the scene clock.
+priv fn collect_surfaces(nodes: [heme.schema.Description], source: heme.runtime.Frame, skip: u64,
+    prefix: str, owner: Option<u64>, recording: bool, mut atlas: Vec<u32>, mut output: Vec<(str,heme.types.Texture,heme.runtime.Frame,Option<u64>)>) {
+    for node in nodes {
+        if node.cell == skip || node.cell == ROOT { continue }
+        let access = node.window ?? continue
+        let window = access(node.cell,source)
+        if window.cell != node.cell { continue }
+        let size = window.size(source)
+        let frame = source.clone()
+        frame.target_window = node.cell
+        frame.recording = recording
+        // Child frames return their atlas to the root after each step.
+        // Even command recording needs it to validate texture regions.
+        if owner.is_some() { frame.texels = std.mem.take(mut atlas) }
+        if recording {
+            heme.runtime.begin_pass(mut frame.commands,size.width,size.height,heme.types.rgba(18,20,30,255))
+        } else {
+            frame.pixels = Vec.filled(size.width.to_u64()*size.height.to_u64(),heme.types.rgba(18,20,30,255))
+        }
+        for pass in nodes {
+            let render = pass.preview ?? continue
+            let _ = render(0,pass.cell,mut frame)
+        }
+        if owner.is_some() { atlas = std.mem.take(mut frame.texels) }
+        output.push(("$prefix${node.name}",size,move frame,owner))
+    }
+}
+
+pub fn prepare_surfaces(mut s: State) {
+    let output: Vec<(str,heme.types.Texture,heme.runtime.Frame,Option<u64>)> = []
+    let atlas: Vec<u32> = []
+    let root = s.preview.graph.frame
+    if s.project.active != 0 {
+        if (s.nodes.any { n => n.cell != s.preview.window.cell && n.window.is_some() && n.renderer.is_none() }) {
+            let nodes = [node_description(n,root) for n in s.nodes if n.cell != ROOT && !n.unavailable]
+            collect_surfaces(nodes,root,s.preview.window.cell,"",.None,root.recording,mut atlas,mut output)
+        }
+        let recording = root.recording
+        atlas = std.mem.take(mut s.preview.graph.frame.texels)
+        for i in 0..s.children.list.len() {
+            let item = s.children.list[i]
+            if !item.loaded { continue }
+            let title = scene_name(s,item.id)
+            collect_surfaces(item.surfaces,item.graph.frame,ROOT,"$title #${i+1} · ",.Some(i),recording,mut atlas,mut output)
+        }
+        s.preview.graph.frame.texels = move atlas
+    }
+    // Recycle slots, replacing retired GPU textures with a single transparent pixel.
+    for i in output.len()..s.surfaces.len() {
+        s.value_uploads.push(ValueUpload { slot: s.surfaces[i].slot,width: 1,height: 1,bytes: [0,0,0,0] })
+    }
+    s.surfaces.clear()
+    for entry in output {
+        let slot = s.external_slot("window-${s.surfaces.len()}")
+        let size = entry.1
+        s.surfaces.push(EmbeddedSurface { name: entry.0.clone(),slot,size,owner: entry.3 })
+        if entry.2.recording {
+            s.shader_previews.push(ShaderPreview { slot,commands: entry.2.commands.clone() })
+        } else {
+            let bytes: Vec<u8> = []
+            for pixel in entry.2.pixels {
+                for shift in [0u32,8u32,16u32,24u32] { bytes.push(((pixel >> shift) & 255).to_u8()) }
+            }
+            s.value_uploads.push(ValueUpload { slot,width: size.width.to_u64(),height: size.height.to_u64(),bytes })
+        }
+    }
+}

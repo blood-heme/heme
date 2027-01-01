@@ -5,14 +5,16 @@ pub fn desktop(root: str, project: Staged, tools: Toolchain) needs { std.sys.Fs,
     reset_directory(output)?
     let _ = process("blood", ["build", project.package.clone(), "--emit", "staticlib", "--emit-header",
         "$output/heme.h", "-o", "$output/libheme.a"], project.workspace, .Some(tools.environment.clone()), true)?
-    let title = project.package.replace("_", " ")
+    let title = player_title(project)?
     let _ = process(tools.host_compiler, ["-isysroot", tools.sdk.clone(), "-fobjc-arc", "-O2", "-Wall", "-Wextra",
         "-I", output.clone(), "-DHEME_WINDOW_TITLE=@${std.json.encode(title)}",
-        "$root/modules/app/hosts/macos.m", "$output/libheme.a", "-framework", "Cocoa", "-framework", "QuartzCore",
+        "$root/modules/app/hosts/macos.m", "$root/modules/metal/native/metal.m", "-framework", "Metal", "$output/libheme.a", "-framework", "AVFoundation", "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "CoreText", "-framework", "CoreGraphics",
         "-o", "$output/${project.package}"], root, .None, true)?
     copy_tree("${project.application}/assets", "$output/assets")?
     let app = "$output/${project.package}.app/Contents"
     mkdir("$app/MacOS")?
+    build_naga(root,output)?
+    copy_file("$output/libheme_naga.dylib","$app/MacOS/libheme_naga.dylib")?
     copy_file("$output/${project.package}", "$app/MacOS/${project.package}")?
     copy_tree("${project.application}/assets", "$app/MacOS/assets")?
     let identifier = project.package.replace("_", "-")

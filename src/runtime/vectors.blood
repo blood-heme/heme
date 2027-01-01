@@ -1,0 +1,63 @@
+namespace heme
+
+pub fn register_vectors(mut registry: schema.Registry) {
+    let _ = registry.register(schema.NodeType { id: schema.VECTOR3_VALUE,label: "Vector 3",category: "Math",cells: 1,plain: true,describe: describe_vector3 })
+    let _ = registry.register(schema.NodeType { id: schema.VECTOR4_VALUE,label: "Vector 4",category: "Math",cells: 1,plain: true,describe: describe_vector4 })
+}
+
+priv fn describe_vector3(cell: u64, _frame: runtime.Frame) -> schema.Description {
+    vector_node(cell,schema.ValueType.contract<types.Vector3>(),"Vector 3")
+}
+
+priv fn describe_vector4(cell: u64, _frame: runtime.Frame) -> schema.Description {
+    vector_node(cell,schema.ValueType.contract<types.Vector4>(),"Vector 4")
+}
+
+@derive(schema.Inspect)
+priv struct VectorProperties {
+    @schema.Inspect(label: "Vector")
+    pub vector: schema.Value
+    @schema.Inspect(label: "Length",readonly: true)
+    pub length: f64
+}
+
+priv fn vector_node(cell: u64, contract: schema.Type, label: str) -> schema.Description {
+    let node = signal_node(cell,contract.id,label,[],[],vector_length)
+    let dimensions = contract.members.len()
+    let hints = schema.Inspect.hints<VectorProperties>()
+    hints[0].type_id = contract.id.clone()
+    for h in mut hints { h.slot = dimensions }
+    node.properties = schema.fields_from(hints,[
+        schema.Accessor { key: "vector",get: .Some(read_vector),set: .Some(write_vector) },
+        schema.Accessor { key: "length",get: .Some(vector_length) }])
+    let input = contract.compound(node.properties[0].input.field)
+    node.properties[0].input = move input
+    node
+}
+
+priv fn read_vector(cell: u64, index: u64, frame: runtime.Frame) -> schema.Value {
+    let n = frame.cells[cell].numbers
+    if index == 4 { return schema.vector4_value(types.Vector4 { x: n[0],y: n[1],z: n[2],w: n[3] }) }
+    schema.vector3_value(types.Vector3 { x: n[0],y: n[1],z: n[2] })
+}
+
+priv fn write_vector(cell: u64, index: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let n = frame.cells[cell].numbers
+    if index == 4 {
+        let v = value.vector4() ?? return false
+        n[0] = v.x; n[1] = v.y; n[2] = v.z; n[3] = v.w
+    } else {
+        let v = value.vector3() ?? return false
+        n[0] = v.x; n[1] = v.y; n[2] = v.z
+    }
+    frame.cells[cell].numbers = n
+    frame.cells[cell].revision += 1
+    true
+}
+
+priv fn vector_length(cell: u64, dimensions: u64, frame: runtime.Frame) -> schema.Value {
+    let n = frame.cells[cell].numbers
+    let sum = 0.0
+    for i in 0..dimensions { sum += n[i]*n[i] }
+    schema.number_value(if std.f64.is_finite(sum) { std.f64.sqrt(sum) } else { 0.0 })
+}

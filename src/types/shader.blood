@@ -1,0 +1,46 @@
+namespace heme.types
+
+@derive(Copy, Eq)
+pub enum Shader { Unlit, Grayscale, Invert, Posterize }
+
+@derive(Copy)
+pub struct Surface {
+    pub shader: Shader = .Unlit
+    pub tint: u32 = 0xffffffff
+    pub strength: u32 = 255
+    pub levels: u32 = 4
+}
+
+priv fn shade_channel(surface: Surface, value: u32, luminance: u32, tint: u32) -> u32 {
+    let target = match surface.shader {
+        .Unlit => value,
+        .Grayscale => luminance,
+        .Invert => 255-value,
+        .Posterize => {
+            let steps = std.num.clamp(surface.levels, 2u32, 256u32)-1
+            ((value*steps+127)/255*255+steps/2)/steps
+        }
+    }
+    let amount = std.num.min(surface.strength, 255u32)
+    let mixed = (value*(255-amount)+target*amount+127)/255
+    (mixed*tint+127)/255
+}
+
+pub fn Surface.shade(surface: Surface, pixel: u32) -> u32 {
+    if surface.shader == .Unlit && surface.tint == 0xffffffff { return pixel }
+    let r = pixel & 255
+    let g = (pixel >> 8) & 255
+    let b = (pixel >> 16) & 255
+    let luma = (54*r+183*g+19*b+128)/256
+    rgba(shade_channel(surface, r, luma, surface.tint & 255),
+        shade_channel(surface, g, luma, (surface.tint >> 8) & 255),
+        shade_channel(surface, b, luma, (surface.tint >> 16) & 255),
+        ((pixel >> 24)*(surface.tint >> 24)+127)/255)
+}
+
+pub fn Shader.code(shader: Shader) -> u32 {
+    match shader { .Unlit => 0, .Grayscale => 1, .Invert => 2, .Posterize => 3 }
+}
+pub fn shader_program(code: u64) -> Shader {
+    match code { 1 => .Grayscale, 2 => .Invert, 3 => .Posterize, _ => .Unlit }
+}

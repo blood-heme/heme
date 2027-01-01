@@ -1,0 +1,125 @@
+namespace heme.editor
+
+priv struct Entry { pub reference: ResourceRef, pub item: ResourceItem }
+
+pub fn resource_scale(zoom: f32) -> f32 { std.num.clamp(zoom,50.0f32,200.0f32) }
+
+pub fn resource_columns(width: f32, zoom: f32) -> u64 {
+    let preferred = if width < 340.0 { 0.94f32 } else { 1.12f32 }
+    std.num.max(1u64,((width-16.0)/(preferred*zoom+8.0)).to_u64())
+}
+
+priv fn resource_toolbar(s: State, width: f32, mut v: ui.View<Msg>, st: Styles) {
+    let compact = v.lookup_style(st.button)
+    compact.pad = ui.Insets.xy(3.0,3.0)
+    let control = if width < 235.0 { v.style(compact) } else { st.button }
+    v.row("resource-tools",ui.Box { h: .Fixed { pt: 38.0 },pad: ui.Insets.xy(8.0,5.0),gap: 4.0,align: .Center,style: st.bar }) { mut v =>
+        if !wide_actions(s,width) {
+            button(mut v,"new",if width < 210.0 { "New" } else { "+ New" },if s.resource_new && width >= 235.0 { st.active } else { control },.ResourceNew(!s.resource_new))
+            v.describe_click_label("Create resource")
+        }
+        if width >= 270.0+s.catalog.resources.len().to_f32()*95.0 {
+            button(mut v,"all","All",if s.resource_filter.is_none() { st.active } else { st.button },.ResourceFilter(.None))
+            for i in 0..s.catalog.resources.len() {
+                let descriptor = s.catalog.resources[i]
+                button(mut v,"filter-$i",descriptor.label,if s.resource_filter == .Some(i) { st.active } else { st.button },.ResourceFilter(.Some(i)))
+            }
+        } else if s.resource_filter.is_some() && width >= 275.0 {
+            button(mut v,"reset","All",st.button,.ResourceFilter(.None))
+        }
+        v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+        if !s.resource_list {
+            button(mut v,"smaller","−",control,.ResourceZoom(s.resource_zoom-10.0))
+            if width >= 390.0 {
+                ui.kit.slider(mut v,"size","Tile size",s.resource_zoom,ui.kit.SliderSpec { min: 50.0,max: 200.0,step: 5.0,width: 88.0 },.Dark) { n => .ResourceZoom(n) }
+            }
+            v.button_box("scale","${s.resource_zoom.to_u32()}%",.Fixed { pt: if width < 235.0 { 46.0 } else { 52.0 } },.Fixed { pt: 24.0 },control,.ResourceZoom(100.0))
+            button(mut v,"larger","+",control,.ResourceZoom(s.resource_zoom+10.0))
+        }
+        button(mut v,"mode",if s.resource_list { "Tiles" } else { "List" },control,.ResourceList(!s.resource_list))
+    }
+}
+
+pub fn resources_view(s: State, mut v: ui.View<Msg>, st: Styles) {
+    let width = panel_sizes(s,v.width(),v.height()).center
+    resource_toolbar(s,width,mut v,st)
+    let entries: Vec<Entry> = []
+    for i in 0..s.catalog.resources.len() {
+        if width >= 275.0 && s.resource_filter is .Some(filter) && filter != i { continue }
+        let items = s.catalog.resources[i].items
+        for item in items(s) {
+            entries.push(Entry { reference: ResourceRef { catalog: i,key: item.key },item: item.clone() })
+        }
+    }
+    let cols = if s.resource_list { 1u64 } else { resource_columns(width,s.resource_zoom) }
+    let tile_width = (width-16.0)/cols.to_f32()-8.0
+    let size = std.num.min(tile_width-10.0,s.resource_zoom*0.86)
+    let panel = v.style(ui.Style { bg: .Some(ui.Theme.dark().surface),clip_children: true })
+    if !wide_actions(s,width) && s.resource_new {
+        v.scroll("new-resources",ui.Box { h: .Fill,pad: ui.Insets.all(8.0),gap: 6.0,style: panel }) { mut v =>
+            for i in 0..s.catalog.resources.len() {
+                let descriptor = s.catalog.resources[i]
+                if descriptor.id == heme.script.LIBRARY {
+                    for j in 0..s.catalog.nodes.len() {
+                        let lang = s.catalog.nodes[j].script ?? continue
+                        let msg = Msg.ResourceEvent { reference: ResourceRef { catalog: i,key: j },name: "create",data: text_value("") }
+                        v.button_box("script-$j","+ ${lang.label} Script",.Fill,.Fixed { pt: 26.0 },st.button,move msg)
+                    }
+                } else if descriptor.create.is_some() {
+                    v.button_box("new-$i","+ ${descriptor.label}",.Fill,.Fixed { pt: 26.0 },st.button,.CreateResource(i))
+                }
+            }
+        }
+        return
+    }
+    v.scroll("resources",ui.Box { h: .Fill,pad: ui.Insets.all(8.0),gap: 8.0,style: panel }) { mut v =>
+        if entries.is_empty() { v.text("empty","No resources of this type yet",st.muted) }
+        for row in 0..((entries.len()+cols-1)/cols) {
+            v.row("row-$row",ui.Box { gap: 8.0 }) { mut v =>
+                for i in row*cols..std.num.min(entries.len(),(row+1)*cols) {
+                    resource_entry(s,entries[i],tile_width,size,mut v,st)
+                }
+            }
+        }
+    }
+}
+
+priv fn resource_entry(s: State, entry: Entry, width: f32, size: f32, mut v: ui.View<Msg>, st: Styles) {
+    let reference = entry.reference
+    let descriptor = s.catalog.resources[reference.catalog]
+    let key = "resource-${reference.catalog}-${reference.key}"
+    let active = s.resource_selection == .Some(reference)
+    let card = v.style(ui.Style {
+        bg: .Some(ink(if active { 0x392227 } else { 0x212126 })),
+        hover_bg: .Some(ink(if active { 0x47292d } else { 0x2b2b32 })),
+        border: .Some(ink(if active { 0xf15a60 } else { 0x303036 })),
+        border_w: 1.0,radius: 6.0,clip_children: true
+    })
+    if s.resource_list {
+        v.row(key,ui.Box { w: .Fixed { pt: width },h: .Fixed { pt: 36.0 },pad: ui.Insets.xy(6.0,3.0),align: .Center,gap: 8.0,style: card }) { mut v =>
+            if descriptor.thumbnail is .Some(chip) { chip(s,reference.key,mut v) }
+            v.text_box("name",entry.item.name,.Fill,.Fixed { pt: 18.0 },st.text)
+            if width > 300.0 { v.text("type",descriptor.label,st.muted) }
+            if width > 225.0 { v.text("detail",entry.item.detail,st.muted) }
+        }
+    } else {
+        let stage = v.style(ui.Style { bg: .Some(ink(0x141418)),radius: 4.0 })
+        v.col(key,ui.Box { w: .Fixed { pt: width },pad: ui.Insets.all(5.0),gap: 3.0,style: card }) { mut v =>
+            v.row("art",ui.Box { w: .Fill,h: .Fixed { pt: size+6.0 },align: .Center,justify: .Center,style: stage }) { mut v =>
+                if descriptor.tile is .Some(draw_tile) { draw_tile(s,reference.key,size,mut v) }
+                else if descriptor.thumbnail is .Some(chip) { chip(s,reference.key,mut v) }
+                else { v.text("symbol",descriptor.label,st.muted) }
+            }
+            v.text_box("name",entry.item.name,.Fill,.Fixed { pt: 17.0 },st.text)
+            v.text_box("type",descriptor.label,.Fill,.Fixed { pt: 15.0 },st.muted)
+        }
+    }
+    v.on_click(.SelectResource(reference))
+    v.describe_click_label(entry.item.name)
+    v.on_input { move event =>
+        match event.kind {
+            .Down { button: .Left, .. } | .Move | .Up { button: .Left } | .Cancel => .Send(.TransferInput { source: .Resource(reference),event: move event }),
+            _ => .Pass
+        }
+    }
+}

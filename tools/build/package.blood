@@ -3,5 +3,6 @@ Package {
     version: "0.1.0"
     entry: "heme.build.main"
     src: "src"
+    deps: [Dep { name: "heme.bloodscript", source: .Path { path: "../../contrib/blood-script/runtime" }, allow_ffi: true }, Dep { name: "heme.modules", source: .Path { path: "../../modules/native-modules" }, allow_ffi: true }, Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true }, Dep { name: "zip", source: .Blood }]
     caps: [.Fs, .Env, .Process, .Stdio]
 }

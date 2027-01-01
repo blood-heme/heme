@@ -1,0 +1,62 @@
+namespace heme.build
+
+pub fn editor(root: str, flags: Vec<str>, tools: Toolchain)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { Error } {
+    if flags.len() == 1 && flags[0] == "--web" { return browser_editor(root,tools)? }
+    let output = "$root/build/editor"
+    let workspace = root.clone()
+    let entry = "heme.desktop.main"
+    let identifier = "dev.heme.editor"
+    let project = ""
+    if flags.len() > 0 && (flags[0].ends_with(".heme") || exists(std.path.join(application_directory(std.sys.Env.var("HEME_WORKING_DIRECTORY") ?? root.clone(),flags[0]),"project.heme"))) { project = application_directory(std.sys.Env.var("HEME_WORKING_DIRECTORY") ?? root.clone(), flags[0]) }
+    else if flags.len() > 0 && flags[0] != "--build" {
+        let cwd = std.sys.Env.var("HEME_WORKING_DIRECTORY") ?? root.clone()
+        let directory = application_directory(cwd, flags[0])
+        let application = describe(directory)?
+        identifier = "dev.heme.editor.${application.name}"
+        entry = package_entry(read_text(std.path.join(directory, "package.blood"))?, application.name)
+        let packages: Vec<Package> = []
+        collect(directory, mut packages)?
+        let staged = stage_editor(root, application, packages)?
+        output = staged.output.clone()
+        workspace = staged.workspace.clone()
+        let _ = process("blood", ["pkg", "lock"], workspace, .Some(tools.environment.clone()), true)?
+    }
+    let contents = "$output/HEMEEditor.app/Contents"
+    mkdir("$contents/MacOS")?
+    build_naga(root,"$contents/MacOS")?
+    let binary = "$contents/MacOS/HEMEEditor"
+    let _ = process("blood", ["build", entry.clone(), "--dev", "--export-rt", "-o", binary.clone()], workspace,
+        .Some(tools.environment.clone()), true)?
+    write_text("$contents/Info.plist", """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleExecutable</key><string>HEMEEditor</string>
+        <key>CFBundleIdentifier</key><string>$identifier</string>
+        <key>CFBundleName</key><string>HEME Editor</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleVersion</key><string>1</string>
+        <key>NSHighResolutionCapable</key><true/>
+        </dict></plist>
+        """)?
+    let resources = "$contents/Resources"
+    mkdir(resources)?
+    write_text("$resources/BuilderRoot",root)?
+    let blood = "$resources/Blood"
+    let home = std.sys.Env.var("HOME") ?? fail .Message("Missing HOME")
+    let install = std.sys.Env.var("HEME_BLOOD_ROOT") ?? "$home/.blood/toolchains/v0.0.30"
+    reset_directory(blood)?
+    for file in ["blood","LICENSE","UNICODE-LICENSE.txt","THIRD-PARTY-NOTICES.md"] { copy_file("$install/$file","$blood/$file")? }
+    let _ = process("/bin/chmod",["+x","$blood/blood"],root,.None,true)?
+    copy_tree("$install/std-store","$blood/std-store")?
+    let _ = process("blood",["build","heme.build.main","--dev","-o","$contents/MacOS/HEMEBuilder"],root,.Some(tools.environment.clone()),true)?
+    bundle_modules(root,"$resources/Modules",tools)?
+    copy_file("$root/tools/editor/assets/sprite.png", "$resources/sprite.png")?
+    let _ = process("/usr/bin/codesign", ["--force", "--sign", "-", "$output/HEMEEditor.app"], root, .None, true)?
+    std.sys.Stdio.eprintln("Built $output/HEMEEditor.app")
+    if (flags.any { flag => flag == "--build" }) { return }
+    let args: Vec<str> = ["-n", "-a", "$output/HEMEEditor.app"]
+    if !project.is_empty() { args.push("--args"); args.push(project.clone()) }
+    let _ = process("/usr/bin/open", args, root, .None, true)?
+}

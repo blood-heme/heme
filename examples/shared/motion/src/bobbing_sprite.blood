@@ -5,7 +5,7 @@ pub struct BobbingSprite {
     pub sprite: heme.Sprite2D
 }
 
-pub fn BobbingSprite.new(renderer: heme.Renderer2D, image: heme.Image,
+pub fn BobbingSprite.new(renderer: heme.Renderer2D, image: heme.Texture2D,
     clock: heme.Output<heme.nodes.timer.Tick>) -> BobbingSprite needs { heme.runtime.Session } {
     let sprite = heme.Sprite2D.new(renderer, image)
     let behavior = heme.runtime.Cell {}
@@ -19,7 +19,7 @@ priv fn bob(source: u64, context: u64, mut frame: heme.runtime.Frame) -> bool {
     let sprite = heme.Sprite2D { cell: frame.cells[context].integers[0] }
     let tick = heme.Timer.read_tick(source, frame)
     let origin = sprite.centered_position(frame)
-    sprite.set_position(mut frame, heme.types.Vector2 {
+    sprite.set_position(mut frame, heme.types.Position {
         x: origin.x + std.f64.sin(tick.elapsed * 1.3) * 180.0
         y: origin.y + std.f64.sin(tick.elapsed * 2.0) * 68.0
     })

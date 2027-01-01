@@ -1,0 +1,58 @@
+namespace heme.editor
+
+pub fn State.sprite_example(texture: heme.png.TextureData) -> State needs { std.Unsafe, heme.runtime.Storage } {
+    let preview = Preview.open(texture)
+    let state = State { catalog: builtin_catalog(), base_catalog: builtin_catalog(),  nodes: [], preview: move preview }
+    state.nodes = initial_nodes(state)
+    state.textures.push(TextureResource { texture: state.preview.image, name: "Sprite Texture" })
+    let _ = state.preview.image.set_source(mut state.preview.graph.frame, "sprite.png")
+    state.refresh_inputs()
+    state
+}
+
+
+pub fn Preview.open(texture: heme.png.TextureData) -> Preview needs { std.Unsafe, heme.runtime.Storage } {
+    let address = heme.runtime.Storage.allocate(heme.runtime.storage_size())
+    assert address != 0
+    defer heme.runtime.Storage.release(address)
+    heme.runtime.initialize(address)
+    defer heme.runtime.dispose(address)
+    let captured = provide { heme.runtime.Live(address) } {
+        let window = heme.Window.embedded(640, 400)
+        let renderer = heme.Renderer2D.new(window)
+        let image = heme.Texture2D.png("assets/sprite.png")
+        let sprite = heme.Sprite2D.new(renderer, image)
+        let timer = heme.Timer.new(1.0 / 60.0)
+        timer.tick.connect(renderer.render)
+        renderer.rendered.connect(window.present)
+        heme.run()
+        (heme.runtime.Graph.capture(address), (window, renderer, sprite, timer, image))
+    }
+    let graph = captured.0.clone()
+    let handles = captured.1
+    handles.4.set_pixels(mut graph.frame, texture.texture, texture.pixels)
+    let preview = Preview { graph: move graph, window: handles.0, renderer: handles.1,
+        sprite: handles.2, timer: handles.3, image: handles.4,
+        passes: [heme.runtime.Job { context: handles.1.cell, invoke: heme.preview_window }], texture: texture.texture }
+    preview.graph.frame.target_window = preview.window.cell
+    preview.sprite.set_scale(mut preview.graph.frame, std.num.max(1u32, 96 / std.num.max(texture.texture.width, texture.texture.height)).to_f64())
+    preview.render()
+    preview
+}
+
+pub fn initial_nodes(s: State) -> Vec<Node> {
+    let nodes: Vec<Node> = []
+    let root = node_from_schema(0, heme.schema.scene_description(s.preview.graph.frame), .None)
+    root.graph = ROOT
+    nodes.push(root)
+    for entry in [(WINDOW_NODE, s.preview.window.cell, 1u64, 464.0f32, 36.0f32),
+        (RENDERER_NODE, s.preview.renderer.cell, 2u64, 244.0f32, 36.0f32),
+        (SPRITE_NODE, s.preview.sprite.cell, 3u64, 24.0f32, 174.0f32),
+        (TIMER_NODE, s.preview.timer.cell, 5u64, 24.0f32, 36.0f32)] {
+        let node = schema_node(s, entry.0, entry.1, entry.2)
+        node.x = entry.3
+        node.y = entry.4
+        nodes.push(node)
+    }
+    nodes
+}

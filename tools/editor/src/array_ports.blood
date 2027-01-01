@@ -1,0 +1,73 @@
+namespace heme.editor
+
+// Slots are views of ordered edges. Schema and document endpoints stay stable.
+pub fn slot_edges(s: State, endpoint: Endpoint) -> Vec<Edge> {
+    let port = port_at(s,endpoint)
+    if !port.input || !port.many { return [] }
+    let target = resolve_endpoint(s,endpoint)
+    [edge for edge in s.edges if edge.target == target && (port.binding.is_none() || !in_group(s,edge.source.node,endpoint.node))]
+}
+
+pub fn slot_index(s: State, endpoint: Endpoint, point: ui.canvas.Pt) -> u64 {
+    let node = s.nodes[find_node(s.nodes,endpoint.node)]
+    let rect = port_rect(s,node,endpoint.port)
+    std.num.min(slot_edges(s,endpoint).len(),std.num.max(0.0f32,(point.y-rect.y)/PORT_HEIGHT).to_u64())
+}
+
+pub fn slot_point(s: State, endpoint: Endpoint, slot: u64) -> ui.canvas.Pt {
+    let pt = port_point(s,endpoint)
+    ui.canvas.Pt.new(pt.x,pt.y+slot.to_f32()*PORT_HEIGHT)
+}
+
+pub fn edge_end(s: State, endpoint: Endpoint, edge: Edge) -> ui.canvas.Pt {
+    let slots = slot_edges(s,endpoint)
+    for i in 0..slots.len() { if slots[i].source == edge.source { return slot_point(s,endpoint,i) } }
+    port_point(s,endpoint)
+}
+
+pub fn move_slot(mut s: State, endpoint: Endpoint, from: u64, to: u64) {
+    let slots = slot_edges(s,endpoint)
+    if from >= slots.len() || slots.len() < 2 { return }
+    let dest = std.num.min(to,slots.len()-1)
+    if dest == from { return }
+    let target = resolve_endpoint(s,endpoint)
+    let input = port_at(s,target)
+    if s.nodes[find_node(s.nodes,target.node)].unavailable { return }
+    for edge in s.edges {
+        if edge.target == target && s.nodes[find_node(s.nodes,edge.source.node)].unavailable { return }
+    }
+    let positions: Vec<u64> = []
+    for i in 0..s.edges.len() {
+        let edge = s.edges[i]
+        if edge.target == target && (slots.any { item => item.source == edge.source }) { positions.push(i) }
+    }
+    for i in 0..slots.len() {
+        let source = if i == dest { from } else if from < dest && i >= from && i < dest { i+1 }
+            else if from > dest && i > dest && i <= from { i-1 } else { i }
+        s.edges[positions[i]] = slots[source]
+    }
+    // Replay only this array, preserving unrelated jobs and graph links.
+    let ordered = [edge for edge in s.edges if edge.target == target]
+    for edge in ordered {
+        let output = port_at(s,edge.source)
+        let policy = if input.association.is_some() { input.association } else { output.association }
+        if policy is .Some(association) {
+            let detach = association.disconnect
+            detach(output.cell,input.cell,mut s.preview.graph.frame)
+        }
+    }
+    for edge in ordered {
+        let output = port_at(s,edge.source)
+        let policy = if input.association.is_some() { input.association } else { output.association }
+        if policy is .Some(association) {
+            let attach = association.connect
+            attach(output.cell,input.cell,mut s.preview.graph.frame)
+        } else if input.invoke.is_some() {
+            let jobs = s.preview.graph.reactions.clone()
+            s.preview.graph.reactions = [j for j in jobs if j.context != input.cell || j.source != output.cell]
+            for job in jobs { if job.context == input.cell && job.source == output.cell { s.preview.graph.reactions.push(job) } }
+        }
+    }
+    s.project.dirty = true
+    s.preview.render()
+}

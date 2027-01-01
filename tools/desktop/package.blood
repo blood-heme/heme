@@ -1,0 +1,14 @@
+Package {
+    name: "heme.desktop"
+    version: "0.1.0"
+    entry: "heme.desktop.main"
+    src: "src"
+    ffi: Ffi {}
+    caps: [.Fs, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "heme.editor", source: .Path { path: "../editor" }, allow_ffi: true },
+        Dep { name: "heme.metal", source: .Path { path: "../../modules/metal" }, allow_ffi: true },
+        Dep { name: "heme.modules", source: .Path { path: "../../modules/native-modules" }, allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

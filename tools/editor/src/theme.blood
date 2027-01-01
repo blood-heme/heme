@@ -1,0 +1,56 @@
+namespace heme.editor
+
+@derive(Copy)
+pub struct Styles {
+    pub base: ui.StyleId
+    pub panel: ui.StyleId
+    pub bar: ui.StyleId
+    pub text: ui.StyleId
+    pub muted: ui.StyleId
+    pub button: ui.StyleId
+    pub active: ui.StyleId
+    pub field: ui.StyleId
+    pub error: ui.StyleId
+}
+
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn styles(mut v: ui.View<Msg>) -> Styles {
+    let t = ui.Theme.dark()
+    let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+    let text = ui.Style { color: .Some(t.text), font }
+    let button = ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(t.text),
+        bg: .Some(t.border), hover_bg: .Some(ink(0x35353b)), pressed_bg: .Some(t.bg),
+        radius: 5.0, pad: ui.Insets.xy(7.0, 3.0) }
+    let active = button
+    active.bg = .Some(t.accent.with_alpha(0.18))
+    active.hover_bg = .Some(t.accent.with_alpha(0.28))
+    active.color = .Some(ink(0xfda4a4))
+    let field = ui.Style { font, color: .Some(t.text), bg: .Some(t.bg),
+        border_w: 1.0, border: .Some(ink(0x343439)), radius: 5.0, pad: ui.Insets.xy(6.0, 4.0) }
+    Styles {
+        base: v.style(ui.Style { bg: .Some(t.bg), font })
+        panel: v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border),
+            radius: 8.0, pad: ui.Insets.all(8.0), clip_children: true, font })
+        bar: v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(4.0), font, color: .Some(t.text) })
+        text: v.style(text)
+        muted: v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(t.muted) })
+        button: v.style(button)
+        active: v.style(active)
+        field: v.style(field)
+        error: v.style(ui.Style { font, color: .Some(ink(0xfb9890)) })
+    }
+}
+
+pub fn heading(mut v: ui.View<Msg>, key: str, label: str) {
+    let style = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(ui.Theme.dark().text) })
+    v.text(key, label, style)
+}
+
+pub fn action_button(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, move msg: Msg) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, size: .Sm }, .Dark, move msg)
+}
+
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, style: ui.StyleId, move msg: Msg) {
+    v.button_box(key, label, .Hug, .Fixed { pt: 24.0 }, style, move msg)
+}

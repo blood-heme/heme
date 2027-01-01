@@ -1,0 +1,57 @@
+namespace heme.dial
+
+pub fn register(mut registry: heme.schema.Registry) { install(heme.sdk.host(),mut registry) }
+
+pub fn install(api: heme.sdk.Api,mut registry: heme.schema.Registry) {
+    let add = api.add_node
+    let add_type = api.add_type
+    let angle = heme.schema.ValueType.contract<Angle>()
+    angle.conversions = [
+        heme.schema.Conversion { other: heme.schema.NUMBER_VALUE, convert: as_degrees },
+        heme.schema.Conversion { other: heme.schema.NUMBER_VALUE, incoming: true, explicit: true, convert: from_degrees }]
+    let _ = add_type(mut registry,angle)
+    let _ = add(mut registry,heme.schema.NodeType { id: DIAL_NODE, label: "Dial", category: "Examples", cells: 1, describe, construct: .Some(construct) })
+}
+pub fn construct(context: heme.schema.Context) -> Result<heme.schema.Blueprint, str> {
+    .Ok(heme.schema.Blueprint { node: describe(context.frame.cells.len(), context.frame), cells: [heme.runtime.Cell {}] })
+}
+@derive(heme.schema.Inspect)
+priv struct DialProperties {
+    @heme.schema.Inspect(label: "Rotation")
+    pub rotation: Angle
+}
+
+pub fn describe(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description {
+    let angle = heme.schema.ValueType.contract<Angle>()
+    heme.schema.Description { kind: DIAL_NODE, label: "Dial", name: "Dial", cell,
+        properties: heme.schema.properties<DialProperties>([heme.schema.Accessor { key: "rotation",
+            get: .Some(read_angle),set: .Some(write_angle),accepts: .Some(accept_angle),
+            members: angle.components(read_degrees,write_degrees) }],[angle.clone()]),
+        ports: [heme.schema.Port { name: "set", input: true, kind: ANGLE_TYPE, type_label: "Angle", color: angle.display.port_color ?? 0x8bb8b3, cell, invoke: .Some(set_angle_event) },
+            heme.schema.Port { name: "changed", input: false, kind: ANGLE_TYPE, type_label: "Angle", color: angle.display.port_color ?? 0x8bb8b3, cell }],
+        actions: [heme.schema.Action { label: "Reset", field: "rotation", invoke: .Some(reset) }, heme.schema.Action { label: "Delete", command: "node.delete" }] }
+}
+pub layer Nodes: heme.schema.Constructors needs { heme.schema.Constructors, std.Unsafe, heme.runtime.Storage } {
+    fn create(kind: str, context: heme.schema.Context) -> Result<heme.schema.Blueprint, str> {
+        if kind != DIAL_NODE { return heme.schema.Constructors.create(kind, context) }
+        provide { heme.runtime.Live(context.arena) } {
+            let blueprint = construct(context)
+            if blueprint is .Ok(value) { for cell in value.cells { let _ = heme.runtime.Session.create(cell) } }
+            blueprint.clone()
+        }
+    }
+}
+priv fn accept_angle(_cell: u64, _context: u64, _frame: heme.runtime.Frame, value: heme.schema.Value) -> bool { valid_angle(value) }
+priv fn reset(cell: u64, mut frame: heme.runtime.Frame) { let _ = write_angle(cell, 0, mut frame, angle_value(0.0)) }
+
+priv fn as_degrees(value: heme.schema.Value) -> Option<heme.schema.Value> {
+    let angle = value.decode<Angle>()?
+    if !std.f64.is_finite(angle.degrees) { return .None }
+    .Some(heme.schema.number_value(angle.degrees))
+}
+
+priv fn from_degrees(value: heme.schema.Value) -> Option<heme.schema.Value> {
+    let degrees = value.number()?
+    if !std.f64.is_finite(degrees) { return .None }
+    .Some(angle_value(degrees))
+}

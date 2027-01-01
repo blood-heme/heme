@@ -1,0 +1,47 @@
+namespace heme.types
+
+@repr(C)
+@derive(Copy, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.vector3", label: "Vector3", columns: 3, editor: "heme.control.vector")
+pub struct Vector3 {
+    @heme.schema.ValueType(label: "X")
+    pub x: f64 = 0.0
+    @heme.schema.ValueType(label: "Y")
+    pub y: f64 = 0.0
+    @heme.schema.ValueType(label: "Z")
+    pub z: f64 = 0.0
+}
+
+// A shared coordinate anchor; nodes expose it explicitly instead of inheriting a transform.
+@repr(C)
+@derive(Copy, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.position_target", label: "PositionTarget?", opaque: true, editor: "heme.control.target")
+pub struct PositionTarget { pub cell: u64 }
+
+@derive(Copy, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.position", label: "Position", columns: 2, editor: "heme.control.vector")
+pub struct Position {
+    @heme.schema.ValueType(label: "X")
+    pub x: f64 = 0.0
+    @heme.schema.ValueType(label: "Y")
+    pub y: f64 = 0.0
+    @heme.schema.ValueType(label: "Z")
+    pub z: f64 = 0.0
+    @heme.schema.ValueType(label: "Target",type_id: "heme.position_target",custom: true)
+    pub target: Option<PositionTarget> = .None
+}
+
+pub fn Position.world(position: Position, frame: heme.runtime.Frame) -> Vector3 {
+    let value = Vector3 { x: position.x, y: position.y, z: position.z }
+    let next = position.target
+    for _depth in 0..frame.cells.len() {
+        let .Some(target) = next else { break }
+        if target.cell >= frame.cells.len() { break }
+        let origin = target.get(frame)
+        value.x += origin.x
+        value.y += origin.y
+        value.z += origin.z
+        next = origin.target
+    }
+    value
+}

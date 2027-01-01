@@ -1,0 +1,67 @@
+namespace heme.editor
+
+// Runs against either bundled scripting example after ./heme scripts.
+pub fn smoke_blood_scripts(path: str,globals: GlobalModules) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Stdio,heme.modules.Native,std.Unsafe } {
+    let s = State.new()
+    if !compiler_kind(s.catalog).is_empty() { return 18 }
+    s.globals = globals.clone()
+    open_document(mut s,path)
+    if compiler_kind(s.catalog).is_empty() { return 19 }
+    if !(s.catalog.providers.any { p => p.controls is .Some(ui_module) && ui_module.global_settings.is_some() }) { return 20 }
+    defer unload_editor_scene(mut s)
+    let inline = s.preview.graph.frame.scripts.len() == 2
+    if !inline && s.preview.graph.frame.scripts.len() != 1 { return 3 }
+    if s.catalog.node("project.wave").is_some() { return 7 }
+    let key = heme.modules.script_key(s.preview.graph.frame.scripts,compiler_kind(s.catalog))
+    enable_scripts(mut s,key)
+    if inline {
+        if s.catalog.node("project.offset").is_none() || s.catalog.node("project.wave").is_none() { return 8 }
+        if s.catalog.value_type("project.direction").is_none() { return 9 }
+        if heme.schema.resolve_conversion("project.direction",heme.schema.VECTOR3_VALUE,s.catalog.types,false).is_none() { return 10 }
+        if !s.project.inactive_edges.is_empty() || !s.project.inactive_bindings.is_empty() { return 11 }
+    }
+    for i in 1..4 {
+        advance_scenes(mut s,0.05)
+        for pair in [(5u64,2.0f64),(10u64,3.0f64)] {
+            let actual = if inline {
+                let cell = if pair.0 == 5 { 5u64 } else { 6u64 }
+                let value = read_field(s,FieldRef { node: cell+4,part: .Value(1) }) ?? return 12
+                value.number() ?? return 13
+            } else { heme.script.read(pair.0,3,s.preview.graph.frame).number() ?? return 4 }
+            let expected = 127.5+127.5*std.f64.sin(i.to_f64()*pair.1*0.05)
+            std.sys.Stdio.eprintln("Sample $i: $actual, expected $expected")
+            if actual < expected-0.001 || actual > expected+0.001 { return 5 }
+        }
+    }
+    if inline {
+        let node = s.catalog.node("project.wave") ?? return 14
+        let describe = node.describe
+        let wave = describe(5,s.preview.graph.frame).clone()
+        let reset = wave.ports[1].invoke ?? return 15
+        let _ = reset(0,5,mut s.preview.graph.frame)
+        if s.preview.graph.frame.cells[5].numbers[1] != 0.0 { return 16 }
+    }
+    let saved = snapshot_project(s)
+    let owner = ""
+    for p in s.catalog.providers { if p.registry.contains(compiler_kind(s.catalog)) { owner = p.key.clone(); break } }
+    if owner.is_empty() { return 21 }
+    toggle_module(mut s,owner)
+    if !compiler_kind(s.catalog).is_empty() || s.inline_module.is_some() || s.catalog.node("project.wave").is_some() { return 22 }
+    if heme.script.library(snapshot_project(s).resources).len() != heme.script.library(saved.resources).len() { return 23 }
+    toggle_module(mut s,owner)
+    if compiler_kind(s.catalog).is_empty() { return 24 }
+    enable_scripts(mut s,key)
+    let data = snapshot_project(s)
+    for resource in mut data.resources {
+        if resource.kind != heme.script.LIBRARY { continue }
+        let scripts = s.preview.graph.frame.scripts.clone()
+        scripts[0].source.push("\n// edited")
+        resource.data = heme.schema.Value.pack(heme.script.LIBRARY,scripts)
+    }
+    refresh_saved_interface(mut s,data)
+    advance_scenes(mut s,0.05)
+    if inline {
+        if s.catalog.node("project.wave").is_some() || s.catalog.value_type("project.direction").is_some() { return 17 }
+    } else if heme.script.read(5,3,s.preview.graph.frame).number() != .Some(0.0) { return 6 }
+    0
+}

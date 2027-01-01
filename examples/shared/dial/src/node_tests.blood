@@ -1,0 +1,35 @@
+namespace heme.dial
+
+test "Dial schema owns its custom type fields ports and action without the editor" {
+    let registry = heme.schema.Registry.new()
+    register(mut registry)
+    assert registry.types.len() == 1 && registry.values.len() == 1
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), delta: 0.0, cells: [heme.runtime.Cell {}], texels: [], pixels: [] }
+    let node = describe(0, frame)
+    assert node.properties[0].input.field.type_id == ANGLE_TYPE
+    assert node.properties[0].input.members[0].type_id == heme.schema.NUMBER_VALUE
+    assert node.ports[0].kind == ANGLE_TYPE
+    assert node.properties[0].input.field.set(0, mut frame, angle_value(375.0))
+    assert read_angle(0, 0, frame).decode<Angle>() == .Some(Angle { degrees: 15.0 })
+    let reset = node.actions[0].invoke
+    assert reset.is_some()
+    if reset is .Some(invoke) { invoke(0, mut frame) }
+    assert read_angle(0, 0, frame).decode<Angle>() == .Some(Angle { degrees: 0.0 })
+}
+
+test "scene bindings use registered callbacks and persist explicit conversion intent" {
+    let registry = heme.schema.Registry.new()
+    register(mut registry)
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), delta: 0.0,cells: [heme.runtime.Cell {},heme.runtime.Cell {}],texels: [],pixels: [] }
+    frame.cells[0].numbers[0] = 405.0
+    let source = heme.scene.Field { node: 1,property: "rotation",member: .Some("degrees") }
+    let target = heme.scene.Field { node: 2,property: "rotation" }
+    let program = heme.scene.Program { window: heme.schema.ROOT,samplers: [],
+        nodes: [heme.scene.Node { id: 1,kind: DIAL_NODE,cell: 0 },heme.scene.Node { id: 2,kind: DIAL_NODE,cell: 1 }],
+        bindings: [heme.scene.Binding { source,target }] }
+    heme.scene.apply_links(registry,program,mut frame)
+    assert frame.cells[1].numbers[0] == 0.0
+    program.bindings[0].explicit = true
+    heme.scene.apply_links(registry,program,mut frame)
+    assert frame.cells[1].numbers[0] == 45.0
+}

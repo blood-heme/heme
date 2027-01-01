@@ -1,0 +1,17 @@
+namespace heme.editor
+
+pub fn link_icon(mut ctx: ui.canvas.Ctx, bound: bool) {
+    let stroke = ui.canvas.StrokeStyle { ink: ink(if bound { 0xb4e0cf } else { 0xa5b8c4 }), width: 1.8 }
+    for center in [ui.canvas.Pt.new(8.5, 16.5), ui.canvas.Pt.new(15.5, 9.5)] {
+        let previous = ui.canvas.Pt.new(center.x+3.54, center.y-3.54)
+        for i in 1..=24 {
+            let angle = i.to_f32()*6.2831853/24.0
+            let a = std.f32.cos(angle)*5.0
+            let b = std.f32.sin(angle)*3.1
+            let point = ui.canvas.Pt.new(center.x+(a+b)*0.7071, center.y+(-a+b)*0.7071)
+            ctx.line(previous, point, stroke)
+            previous = point
+        }
+    }
+    ctx.line(ui.canvas.Pt.new(9.0, 16.0), ui.canvas.Pt.new(15.0, 10.0), stroke)
+}

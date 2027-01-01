@@ -1,0 +1,70 @@
+namespace heme.build
+
+pub fn build_module(root: str, directory: str, tools: Toolchain)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let application = describe(directory)?
+    let packages: Vec<Package> = []
+    collect(directory, mut packages)?
+    let project = stage_native(root, application, packages, "module")?
+    let manifest = read_text(std.path.join(directory,"package.blood"))?
+    let version = package_version(manifest,application.name)?
+    let engine = package_version(read_text("$root/package.blood")?,"heme")?
+    let ui = packages.any { item => item.name == "heme.editor" }
+    let entry = package_entry(manifest,application.name)
+    let bundle = "${project.workspace}/bundle"
+    reset_directory(bundle)?
+    mkdir("$bundle/macos-arm64")?
+    mkdir("$bundle/wasm32")?
+    let native = "macos-arm64/${application.name}.dylib"
+    let web = "wasm32/${application.name}.wasm"
+    let _ = process("blood", ["pkg", "lock"], project.workspace, .Some(tools.environment.clone()), true)?
+    native_library(project.workspace,entry,"$bundle/$native",tools)?
+    let environment = tools.environment.clone()
+    environment.push("BLOOD_WASM_LD=${tools.linker}")
+    let _ = process("blood", ["build", "${application.name}.web", "--dev", "--opt", "z", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "$bundle/$web"], project.workspace, .Some(environment.clone()), true)?
+    let info = heme.modules.Bundle { version: heme.modules.FORMAT,id: application.name.clone(),
+        module_version: version.clone(),engine_version: engine.clone(),runtime_api: heme.modules.RUNTIME_API,
+        native_abi: "${heme.modules.ABI}",editor_abi: if ui { "${heme.modules.UI_ABI}" } else { "" },
+        targets: [heme.modules.Target { name: "macos-arm64",file: native.clone(),api: heme.modules.NATIVE_API },
+            heme.modules.Target { name: "wasm32",file: web.clone(),api: heme.modules.web.API }] }
+    write_text("$bundle/module.json",std.json.encode_pretty(info))?
+    copy_file("$root/modules/native-modules/web/module.mjs", "$bundle/module.mjs")?
+    let archive = zip.Archive.new()
+    for file in ["module.json", native, web, "module.mjs"] {
+        let data = std.sys.Fs.read("$bundle/$file") ?? fail .Message("Cannot read $file")
+        archive.put(file, data, .Deflated) ?? fail .Message("Cannot archive $file")
+    }
+    package_sdk(directory,project.workspace,mut archive)?
+    // Optional portable Blood runtime for compiling this module into a standalone scene.
+    let runtime = std.path.join(std.path.join(directory,application.src),"runtime.blood")
+    if exists(runtime) {
+        let source = std.sys.Fs.read(runtime) ?? fail .Message("Cannot read $runtime")
+        archive.put("runtime.blood",source,.Deflated) ?? fail .Message("Cannot package module runtime")
+    }
+    let info = "$directory/runtime.json"
+    if exists(info) {
+        let metadata = std.sys.Fs.read(info) ?? fail .Message("Cannot read $info")
+        archive.put("runtime.json",metadata,.Deflated) ?? fail .Message("Cannot package runtime metadata")
+    }
+    let output = "${project.output}/${application.name}.hemod"
+    std.sys.Fs.write_atomic(output, archive.to_bytes()) ?? fail .Message("Cannot write $output")
+    std.sys.Stdio.eprintln("Built $output v$version (macos-arm64, wasm32)")
+}
+
+pub fn bundle_modules(root: str, destination: str, tools: Toolchain)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    reset_directory(destination)?
+    for entry in list("$root/stdlib")? {
+        if !(entry.kind is .Dir) || entry.name.starts_with(".") { continue }
+        let directory = "$root/stdlib/${entry.name}"
+        if !exists("$directory/package.blood") { continue }
+        let application = describe(directory)?
+        build_module(root,directory,tools)?
+        copy_file("$directory/build/module/${application.name}.hemod","$destination/${application.name}.hemod")?
+    }
+}
+
+pub fn native_library(workspace: str,entry: str,output: str,tools: Toolchain) needs { std.sys.Process } fails { Error } {
+    let _ = process("blood",["build",entry.clone(),"--dev","--opt","z","--emit","dylib",
+        "--state-type","heme.modules.Exports","-o",output.clone()],workspace,.Some(tools.environment.clone()),true)?
+}

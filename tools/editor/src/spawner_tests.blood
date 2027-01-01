@@ -1,0 +1,104 @@
+namespace heme.editor
+
+test "scene spawner snapshots properties, targets updates, recycles windows and rejects stale handles" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs,heme.modules.Native } {
+        provide { BuiltinConstructors } {
+            let s = State.new()
+            let _ = new_scene(mut s)
+            switch_scene(mut s,2)
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.TIMER_NODE)
+            let timer = s.nodes[find_node(s.nodes,s.selected)].cell
+            toggle_property(mut s,FieldRef { node: s.selected,part: .Value(0) })
+            toggle_property(mut s,FieldRef { node: s.selected,part: .Value(1) })
+            switch_scene(mut s,1)
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+            let renderer = s.selected
+            add_node(mut s,heme.scene.SPAWNER)
+            let node = s.selected
+            let owner = s.nodes[find_node(s.nodes,node)].cell
+            assert write_field(mut s,FieldRef { node,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+            connect(mut s,Endpoint { node,port: 2 },Endpoint { node: renderer,port: 0 })
+            assert s.edges.len() == 2
+            assert save_folder(mut s,"/spawn")
+            open_document(mut s,"/spawn")
+            let spawn = FieldRef { node,part: .Value(1) }
+            let target = FieldRef { node,part: .Value(2) }
+            let destroy = FieldRef { node,part: .Value(4) }
+            let rate = FieldRef { node,part: .Value(9) }
+            s.preview.graph.frame.recording = true
+            advance_scenes(mut s,0.1)
+            assert !s.children.list[0].loaded
+            assert write_field(mut s,rate,number_value(10.0))
+            assert write_field(mut s,spawn,number_value(1.0))
+            advance_scenes(mut s,0.2)
+            advance_scenes(mut s,0.2)
+            assert s.children.list.len() == 1 && s.children.list[0].ticket == 1
+            assert s.preview.graph.frame.cells[s.preview.window.cell].integers[2] > 0
+            assert write_field(mut s,spawn,number_value(0.0))
+            advance_scenes(mut s,0.1)
+            assert write_field(mut s,rate,number_value(20.0))
+            assert write_field(mut s,spawn,number_value(1.0))
+            advance_scenes(mut s,0.1)
+            assert s.children.list.len() == 2 && s.children.list[1].ticket == 2
+            assert s.children.list[0].graph.frame.cells[timer].numbers[0] == 0.1
+            assert s.children.list[1].graph.frame.cells[timer].numbers[0] == 0.05
+            prepare_surfaces(mut s)
+            assert s.surfaces.len() == 2
+            assert write_field(mut s,target,number_value(1.0))
+            assert write_field(mut s,FieldRef { node,part: .Value(3) },number_value(1.0))
+            advance_scenes(mut s,0.1)
+            assert s.children.list[0].graph.frame.cells[timer].numbers[0] == 0.05
+            assert write_field(mut s,destroy,number_value(1.0))
+            advance_scenes(mut s,0.1)
+            prepare_surfaces(mut s)
+            assert s.surfaces.len() == 1 && !s.children.list[0].loaded && s.children.list[1].loaded
+            let .Some(trigger) = s.nodes[find_node(s.nodes,node)].ports[0].invoke else { assert false; return }
+            let _ = trigger(0,owner,mut s.preview.graph.frame)
+            advance_scenes(mut s,0.1)
+            assert s.children.list.len() == 2 && s.children.list[0].ticket == 3
+            assert s.preview.graph.frame.cells[owner].numbers[8] == 0.0
+            assert write_field(mut s,FieldRef { node,part: .Value(5) },number_value(1.0))
+            advance_scenes(mut s,0.1)
+            assert s.preview.graph.frame.cells[owner].numbers[7] == 0.0
+            assert !s.children.list[0].loaded && !s.children.list[1].loaded
+        }
+    }
+}
+
+test "selected child input delivers once and destruction retires nested windows" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs,heme.modules.Native } {
+        provide { BuiltinConstructors } {
+            let s = State.new()
+            let _ = new_scene(mut s)
+            let _ = new_scene(mut s)
+            switch_scene(mut s,3)
+            add_node(mut s,heme.WINDOW_NODE)
+            switch_scene(mut s,2)
+            add_node(mut s,heme.scene.SPAWNER)
+            assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,3u64))
+            switch_scene(mut s,1)
+            add_node(mut s,heme.scene.SPAWNER)
+            let node = s.selected
+            assert write_field(mut s,FieldRef { node,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+            let ports = s.nodes[find_node(s.nodes,node)].ports.clone()
+            let .Some(spawn) = ports[0].invoke else { assert false; return }
+            let .Some(deliver) = ports[1].invoke else { assert false; return }
+            let _ = spawn(0,ports[0].cell,mut s.preview.graph.frame)
+            advance_scenes(mut s,0.1)
+            let _ = deliver(0,ports[1].cell,mut s.preview.graph.frame)
+            advance_scenes(mut s,0.1)
+            assert s.children.list[1].loaded
+            let _ = spawn(0,ports[0].cell,mut s.preview.graph.frame)
+            advance_scenes(mut s,0.1)
+            assert s.children.list.len() == 4 && !s.children.list[3].loaded
+            let _ = deliver(0,ports[1].cell,mut s.preview.graph.frame)
+            advance_scenes(mut s,0.1)
+            assert s.children.list[1].loaded && s.children.list[3].loaded
+            assert write_field(mut s,FieldRef { node,part: .Value(4) },number_value(1.0))
+            advance_scenes(mut s,0.1)
+            assert s.children.list[1].loaded && !s.children.list[2].loaded && !s.children.list[3].loaded
+        }
+    }
+}

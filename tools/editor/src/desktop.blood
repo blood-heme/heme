@@ -1,0 +1,199 @@
+namespace heme.editor
+
+pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, heme.metal.Host, std.sys.Env, std.sys.Stdio, std.Unsafe, heme.runtime.Storage, std.sys.Fs, GestureHost, FileHost, MenuHost, heme.modules.Native, heme.schema.Constructors, ValueEffects } {
+    let window = ui.Window.open(1240.0, 780.0, "HEME Editor", .Dark, .Standard {})
+    if !window.is_open() { return 2 }
+    defer window.close()
+    defer unload_editor_scene(mut state)
+    defer close_tool(mut state)
+    let _ = window.set_min_size(640.0, 420.0)
+    let _ = GestureHost.start()
+    defer GestureHost.stop()
+    defer GestureHost.effect([])
+    defer GestureHost.tone(ROOT,0.0,0.0)
+    let pinches = [Pinch { x: 0.0, y: 0.0, factor: 1.0 }; 64]
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    let surface_owner = ""
+    let checker_width: u32 = 0
+    let checker_height: u32 = 0
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    let previous = ui.WindowHost.now_ns()
+    state.sdk_ready = heme.modules.sdk_ready()
+    let script_build = ScriptBuild {}
+    let alive = true
+    let title = ""
+    let metal = if std.sys.Env.var("HEME_RENDERER") == .Some("cpu") { 0u64 } else { heme.metal.Host.open() }
+    defer heme.metal.Host.close(metal)
+    let inspector = if metal != 0 { heme.metal.Host.open() } else { 0u64 }
+    defer heme.metal.Host.close(inspector)
+    let accelerated = metal != 0
+    let smoke = std.sys.Env.var("HEME_SMOKE_PREVIEW") == .Some("1")
+    let samples: u64 = 0
+    let installed_menu = std.bytes.Bytes.new()
+    loop {
+        desktop_build(mut state,mut script_build)
+        if std.mem.take(mut state.project_command) is .Some(command) { perform_project_command(mut state, command) }
+        if accelerated && !state.preview.graph.frame.recording {
+            state.preview.graph.frame.recording = true
+            state.preview.render()
+        }
+        if state.load_module { state.load_module = false; open_module(mut state) }
+        if state.context is .Some(context) {
+            let menu = context_menu(state, context)
+            let selected = MenuHost.popup(menu.encode_bytes(), context.x, context.y)
+            if menu.is_enabled(selected) && menu.take(selected) is .Some(message) { let cmds = ui.Cmds.new<Msg>(); update(mut state, move message, mut cmds) }
+            state.context = .None
+        }
+        if state.save_delay { state.save_delay = false; save_focus_delay(mut state) }
+        state.hover_clock = ui.WindowHost.now_ns()
+        let xy = [0.0f32; 2]
+        let pointer = GestureHost.control_pointer(mut xy)
+        let control = pointer == 3
+        if control { reveal_at(mut state,graph_rect(scene),ui.canvas.Pt.new(xy[0],xy[1]),true) }
+        else { state.reveal_properties = .None }
+        update_probe(mut state,graph_rect(scene),ui.canvas.Pt.new(xy[0],xy[1]),pointer != 0)
+        apply_drop(mut state, scene)
+        apply_pending(mut state)
+        if std.mem.take(mut state.edit_shader) is .Some(id) { edit_wgsl(mut state,id) }
+        if std.mem.take(mut state.edit_script) is .Some(id) { edit_script(mut state,id) }
+        let next_title = "${state.project.name}${if state.project.dirty { " *" } else { "" }} — HEME"
+        if title != next_title { let _ = window.set_title(next_title); title = next_title }
+        let menu = editor_menu(state)
+        let wire = menu.encode_bytes()
+        if wire.view_of() != installed_menu.view_of() { let _ = MenuHost.install(wire); installed_menu = wire.clone() }
+        apply_field_bindings(mut state)
+        let pinch_count = GestureHost.poll(mut pinches)
+        for i in 0..pinch_count { pinch_dock(mut state, scene, pinches[i]) }
+        let focused = state.preview_keys && !state.edit_viewport
+        update_keys(mut state.preview.graph.frame,focused && !state.preview_owner.is_some())
+        for i in 0..state.children.list.len() {
+            if !state.children.list[i].loaded { continue }
+            let selected = if state.preview_owner is .Some(owner) { owner == i } else {
+                !state.children.list[i].parent.is_some() && !heme.scene.frame_targets(state.children.list[i].frames,state.preview.graph.frame).is_empty()
+            }
+            update_keys(mut state.children.list[i].graph.frame,focused && selected)
+        }
+        let now = ui.WindowHost.now_ns()
+        let delta = if now > previous { (now - previous).to_f64() / 1000000000.0 } else { 0.0 }
+        previous = now
+        provide { heme.metal.Fonts } {
+            if state.fonts.is_empty() {
+                let _ = advance_playback(mut state,delta)
+            } else if state.preview.playing {
+                advance_with_fonts(mut state,std.num.min(delta,0.25))
+            } else if !state.fonts.is_empty() {
+                heme.prepare_fonts(mut state.preview.graph.frame)
+                state.preview.render()
+            }
+            if state.resource_selection is .Some(ref) && ref.catalog == (resource_catalog(state,heme.FONT_VALUE) ?? ROOT)
+                && ref.key < state.preview.graph.frame.cells.len() {
+                let face = state.preview.graph.frame.cells[ref.key]
+                heme.prepare_label(face,FONT_SAMPLE,4.0,mut state.preview.graph.frame)
+            }
+        }
+        apply_field_bindings(mut state)
+        for node in state.nodes {
+            if node.cell >= state.preview.graph.frame.cells.len() { continue }
+            let cell = state.preview.graph.frame.cells[node.cell]
+            if state.preview.playing && cell.integers[15] == heme.TONE_TAG { GestureHost.tone(node.cell,cell.numbers[0],cell.numbers[1]) }
+        }
+        if state.preview.playing {
+            let base = state.preview.graph.frame.cells.len()
+            for item in state.children.list {
+                if item.loaded {
+                    for i in 0..item.graph.frame.cells.len() {
+                        let cell = item.graph.frame.cells[i]
+                        if cell.integers[15] == heme.TONE_TAG { GestureHost.tone(base+i,cell.numbers[0],cell.numbers[1]) }
+                    }
+                }
+                base += item.graph.frame.cells.len()
+            }
+        }
+        preview_audio(mut state.preview.graph.frame,state.preview.playing)
+        for item in mut state.children.list { preview_audio(mut item.graph.frame,state.preview.playing && item.loaded) }
+        if !state.preview.playing { GestureHost.effect([]) }
+        GestureHost.tone(ROOT,0.0,0.0)
+        prepare_surfaces(mut state)
+        prepare_value_views(mut state)
+        sync_tool(mut state)
+        present_tool(mut state,scene,mut window,mut surface_owner)
+        for preview in std.mem.take(mut state.shader_previews) {
+            let texture = heme.metal.Host.render(inspector,preview.commands,state.preview.graph.frame.texels)
+            if texture == 0 || !window.bind_external(preview.slot,.MetalTexture,texture,true) { state.report(.Error,"Shader preview failed.") }
+        }
+        for upload in std.mem.take(mut state.value_uploads) {
+            let _ = window.upload_external(upload.slot, upload.bytes, upload.width, upload.height, .Rgba8)
+        }
+        if state.preview.dirty && state.project.active != 0 {
+            let size = state.preview.window.size(state.preview.graph.frame)
+            if checker_width != size.width || checker_height != size.height {
+                let bytes = checker_pixels(size.width, size.height)
+                let _ = window.upload_external(CHECKER_SLOT, bytes, size.width.to_u64(), size.height.to_u64(), .Rgba8)
+                checker_width = size.width
+                checker_height = size.height
+            }
+            if accelerated {
+                let texture = heme.metal.Host.render(metal, state.preview.graph.frame.commands, state.preview.graph.frame.texels)
+                if texture == 0 || !window.bind_external(PREVIEW_SLOT, .MetalTexture, texture, true) {
+                    accelerated = false
+                    state.preview.graph.frame.recording = false
+                    state.preview.render()
+                    state.report(.Notice, "Metal preview unavailable. Using CPU.")
+                }
+            }
+            if !accelerated { let _ = window.upload_external(PREVIEW_SLOT, state.preview.bytes, size.width.to_u64(), size.height.to_u64(), .Rgba8) }
+            state.preview.dirty = false
+        }
+        scene.invalidate()
+        let kind = scene.step_host_with(state, mut window) { s, mut v => draw(0, s, mut v) }
+        let _ = window.present(mut scene, kind, false)
+        if smoke {
+            if !accelerated || state.preview.graph.frame.commands.len() < 4 || window.core.gpu.error.is_some() { return 3 }
+            samples += 1
+            if samples == 20 {
+                std.sys.Stdio.eprintln("Metal preview smoke passed: $samples frames with external texture binding")
+                return 0
+            }
+        }
+        let count = window.poll_window(16, mut events, mut scene, ui.OutlineText {})
+        for i in 0..count {
+            if events[i].kind == ui.engine.EV_QUIT { if confirm_project_change(mut state) { alive = false; break } else { continue } }
+            if !route_editor_event(window, events[i], mut scene, mut state) { if confirm_project_change(mut state) { alive = false; break } }
+        }
+        let cmds = ui.Cmds.new<Msg>()
+        for _ in 0..32 {
+            let command = MenuHost.poll()
+            if command == 0 { break }
+            if !state.project_settings && menu.is_enabled(command) && menu.take(command) is .Some(message) { update(mut state, move message, mut cmds) }
+        }
+        if !alive { break }
+    }
+    0
+}
+
+priv fn checker_pixels(width: u32, height: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4)
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
+            let value: u8 = if ((x / 12 + y / 12) % 2) == 0 { 43 } else { 33 }
+            pixels.push(value)
+            pixels.push(value + 3)
+            pixels.push(value + 7)
+            pixels.push(255)
+        }
+    }
+    pixels
+}
+
+priv fn update_keys(mut frame: heme.runtime.Frame,focused: bool) needs { GestureHost } {
+    for data in mut frame.cells {
+        if heme.held_filter(data) is .Some(code) {
+            heme.set_key_held(mut data,focused && GestureHost.held(code) != 0)
+        }
+    }
+}
+
+priv fn preview_audio(mut frame: heme.runtime.Frame,playing: bool) needs { GestureHost } {
+    if playing { for samples in frame.sounds { GestureHost.effect(samples) } }
+    frame.sounds.clear()
+}

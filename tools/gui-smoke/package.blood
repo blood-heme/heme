@@ -1,0 +1,11 @@
+Package {
+    name: "gui_smoke"
+    version: "0.1.0"
+    entry: "gui_smoke.main"
+    src: "src"
+    ffi: Ffi { symbols: ["malloc","free"] }
+    deps: [
+        Dep { name: "heme.gui", source: .Path { path: "../../stdlib/gui" }, allow_ffi: true },
+        Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true }
+    ]
+}

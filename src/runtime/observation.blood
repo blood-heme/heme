@@ -1,0 +1,195 @@
+namespace heme.runtime
+
+// Direct is an empty marker. Blood specializes size_of<T> at compile time.
+// Keep stateful taps larger than Direct. An empty trait method alone can
+// still leave a call in the native inner loop across codegen units.
+// Static dispatch. The ordinary specialization has no recorder, flags or event buffer.
+pub trait Tap {
+    fn time(tap: Self) -> u64
+    fn call(mut tap: Self,job: Job,driver: bool,changed: bool,size: u64,started: u64)
+    fn nodes(mut tap: Self,index: u64,nodes: [heme.scene.Node])
+    fn stage(mut tap: Self,index: u64,scene: u64,parent: u64,owner: u64,ticket: u64,active: bool)
+    fn forward(mut tap: Self,a: u64,b: u64,source: u64,target: u64,binding: bool,changed: bool,revision: u64)
+    fn wire(mut tap: Self,index: u64,cell: u64,a: u64,b: u64,on: bool)
+    fn binding(mut tap: Self,source: u64,target: u64,changed: bool,link: u64,value: str)
+}
+
+@derive(Copy)
+pub struct Direct {}
+impl Tap for Direct {
+    fn time(_tap: Direct) -> u64 { 0 }
+    fn call(mut _tap: Direct,_job: Job,_driver: bool,_changed: bool,_size: u64,_started: u64) {}
+    fn nodes(mut _tap: Direct,_index: u64,_nodes: [heme.scene.Node]) {}
+    fn stage(mut _tap: Direct,_index: u64,_scene: u64,_parent: u64,_owner: u64,_ticket: u64,_active: bool) {}
+    fn forward(mut _tap: Direct,_a: u64,_b: u64,_source: u64,_target: u64,_binding: bool,_changed: bool,_revision: u64) {}
+    fn wire(mut _tap: Direct,_index: u64,_cell: u64,_a: u64,_b: u64,_on: bool) {}
+    fn binding(mut _tap: Direct,_source: u64,_target: u64,_changed: bool,_link: u64,_value: str) {}
+}
+
+@derive(Copy,Eq)
+pub enum Activity { Load, Unload, Driver, Delivery, Binding, Property, Output, Connected, Disconnected, Created, Destroyed }
+
+@derive(Copy)
+pub struct Identity {
+    pub index: u64
+    pub scene: u64
+    pub parent: u64
+    pub owner: u64
+    pub ticket: u64
+    pub generation: u64
+}
+
+pub struct Event {
+    pub elapsed_ns: u64 = 0
+    pub serial: u64 = 0
+    pub step: u64 = 0
+    pub instance: Identity
+    pub kind: Activity
+    pub sender: Option<Identity> = .None
+    pub source: u64 = std.u64.MAX
+    pub target: u64 = std.u64.MAX
+    pub link: u64 = std.u64.MAX
+    pub revision: u64 = 0
+    pub changed: bool = false
+    pub label: str = ""
+    pub before: str = ""
+    pub after: str = ""
+}
+
+@derive(Copy)
+pub struct Counts {
+    pub elapsed_ns: u64 = 0
+    pub calls: u64 = 0
+    pub deliveries: u64 = 0
+    pub changes: u64 = 0
+    pub writes: u64 = 0
+    pub unchanged: u64 = 0
+}
+
+pub struct StageStats {
+    pub id: Identity
+    pub active: bool = false
+    pub nodes: Vec<heme.scene.Node> = []
+    pub cells: Vec<Counts> = []
+}
+
+pub struct Observer {
+    pub steps: u64 = 0
+    pub seconds: f64 = 0.0
+    pub loads: u64 = 0
+    pub unloads: u64 = 0
+    pub stages: Vec<StageStats> = []
+    pub trace: bool = true
+    pub capacity: u64 = 2048
+    pub total: u64 = 0
+    pub events: Vec<Event> = []
+    pub current: u64 = 0
+    pub clock: Option<fn() -> u64> = .None
+    pub listener: Option<fn(Event)> = .None
+}
+
+pub fn Observer.recent(o: Observer,offset: u64) -> Option<Event> {
+    if offset >= o.events.len() { return .None }
+    .Some(o.events[(o.total-1-offset)%o.events.len()].clone())
+}
+
+pub fn Observer.record(mut o: Observer,move event: Event) {
+    o.total += 1
+    event.step = o.steps
+    event.serial = o.total
+    if o.listener is .Some(send) { send(event) }
+    if o.capacity == 0 { return }
+    if o.events.len() < o.capacity { o.events.push(move event) }
+    else { o.events[(o.total-1)%o.capacity] = move event }
+}
+
+pub fn Observer.retire(mut o: Observer,index: u64) {
+    if index >= o.stages.len() || !o.stages[index].active { return }
+    let id = o.stages[index].id
+    if o.trace {
+        let nodes = std.mem.take(mut o.stages[index].nodes)
+        for node in nodes { o.record(Event { instance: id,kind: .Destroyed,target: node.cell,label: node.kind.clone() }) }
+    }
+    o.stages[index].active = false
+    o.unloads += 1
+    o.record(Event { instance: id,kind: .Unload })
+}
+
+priv fn reserve_cell(mut stats: StageStats,cell: u64) {
+    if cell >= stats.cells.len() {
+        stats.cells.reserve(cell+1-stats.cells.len())
+        while stats.cells.len() <= cell { stats.cells.push(Counts {}) }
+    }
+}
+
+impl Tap for Observer {
+    fn nodes(mut o: Observer,index: u64,nodes: [heme.scene.Node]) {
+        if o.trace && o.stages[index].nodes.is_empty() { o.inventory(index,nodes) }
+    }
+    fn stage(mut o: Observer,index: u64,scene: u64,parent: u64,owner: u64,ticket: u64,active: bool) {
+        o.current = index
+        let id = Identity { index,scene,parent,owner,ticket,generation: 0 }
+        if index == o.stages.len() { o.stages.push(StageStats { id }) }
+        let old = o.stages[index].id
+        if !active || old.scene != scene || old.ticket != ticket || old.owner != owner || old.parent != parent { o.retire(index) }
+        if active && !o.stages[index].active {
+            o.loads += 1
+            id.generation = o.loads
+            o.stages[index] = StageStats { id,active: true }
+            o.record(Event { instance: id,kind: .Load })
+        }
+    }
+    fn time(o: Observer) -> u64 {
+        let now = o.clock ?? return 0
+        now()
+    }
+    fn call(mut o: Observer,job: Job,driver: bool,changed: bool,size: u64,started: u64) {
+        let i = o.current
+        let end = Tap.time(o)
+        let elapsed_ns = if end >= started { end-started } else { 0u64 }
+        let cell = job.context
+        if cell < size {
+            reserve_cell(mut o.stages[i],cell)
+            o.stages[i].cells[cell].elapsed_ns += elapsed_ns
+            o.stages[i].cells[cell].calls += 1
+            if !driver { o.stages[i].cells[cell].deliveries += 1 }
+            if changed { o.stages[i].cells[cell].changes += 1 }
+        }
+        if o.trace {
+            let event = Event { instance: o.stages[i].id,kind: if driver { .Driver } else { .Delivery },
+                source: if driver { std.u64.MAX } else { job.source },target: cell,revision: job.seen,elapsed_ns,changed }
+            o.record(move event)
+        }
+    }
+    fn forward(mut o: Observer,a: u64,b: u64,source: u64,target: u64,binding: bool,changed: bool,revision: u64) {
+        if target == std.u64.MAX { return }
+        reserve_cell(mut o.stages[b],target)
+        if binding {
+            o.stages[b].cells[target].writes += 1
+            if !changed { o.stages[b].cells[target].unchanged += 1 }
+        } else {
+            o.stages[b].cells[target].calls += 1
+            o.stages[b].cells[target].deliveries += 1
+            if changed { o.stages[b].cells[target].changes += 1 }
+        }
+        if o.trace {
+            let event = Event { instance: o.stages[b].id,sender: .Some(o.stages[a].id),
+                kind: if binding { .Binding } else { .Delivery },source,target,changed,revision }
+            o.record(move event)
+        }
+    }
+    fn wire(mut o: Observer,index: u64,cell: u64,a: u64,b: u64,on: bool) {
+        let id = o.stages[index].id
+        o.record(Event { instance: id,kind: if on { .Connected } else { .Disconnected },target: cell,label: "$a → $b" })
+    }
+    fn binding(mut o: Observer,source: u64,target: u64,changed: bool,link: u64,value: str) {
+        let i = o.current
+        reserve_cell(mut o.stages[i],target)
+        o.stages[i].cells[target].writes += 1
+        if !changed { o.stages[i].cells[target].unchanged += 1 }
+        if o.trace {
+            let event = Event { instance: o.stages[i].id,kind: .Binding,source,target,changed,link,after: value.clone() }
+            o.record(move event)
+        }
+    }
+}

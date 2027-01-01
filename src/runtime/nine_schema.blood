@@ -1,0 +1,54 @@
+namespace heme
+
+pub fn register_nine(mut registry: schema.Registry) {
+    let _ = registry.register(schema.NodeType { id: NINE_NODE,label: "NineSlice2D",category: "2D",cells: 2,
+        construct: .Some(make_slice),describe: slice_description,adapter: .Some(schema.Adapter {
+            policy: .Some(schema.Association { connect: attach_sprite,disconnect: detach_sprite }),copy: scene.mirror_sprite }) })
+}
+
+pub fn make_slice(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let cell = c.frame.cells.len()
+    let data = slice_cell(cell,c.preferred("texture"))
+    let links: Vec<schema.Link> = []
+    let renderer = c.preferred("renderer")
+    if renderer != schema.ROOT { links.push(schema.Link { source: cell,output: "renderable",target: renderer,input: "renderables" }) }
+    .Ok(schema.Blueprint { node: slice_description(cell,c.frame),cells: [data,runtime.Cell {}],links })
+}
+
+priv fn slice_extent(cell: u64,frame: runtime.Frame) -> types.Vector2 {
+    let item = NineSlice2D { cell }
+    let style = item.style(frame)
+    let scale = item.sprite().scale(frame)
+    types.Vector2 { x: style.width*scale,y: style.height*scale }
+}
+
+pub fn slice_description(cell: u64,frame: runtime.Frame) -> schema.Description {
+    let node = sprite_description(cell,frame)
+    for prop in mut node.properties {
+        if prop.input.field.key == "texture" {
+            prop.input.field.nullable = true
+            prop.input.field.read = skin_read
+            prop.input.field.write = skin_write
+        }
+    }
+    node.extent = .Some(slice_extent)
+    node.name = "NineSlice2D"
+    node.label = "NineSlice2D"
+    node.kind = NINE_NODE
+    node.actions = [schema.Action { label: "Delete",command: "node.delete" }]
+    node.ports[0].name = "renderable"
+    let modes = [schema.Accessor { key: key.clone(),get: .Some(slice_read),set: .Some(slice_write) } for key in ["Edges","Center"]]
+    for prop in schema.properties<SliceStyle>(modes) { node.properties.push(prop.clone()) }
+    node
+}
+
+pub fn slice_read(cell: u64,i: u64,frame: runtime.Frame) -> schema.Value {
+    schema.number_value(frame.cells[cell].integers[i].to_f64())
+}
+
+pub fn slice_write(cell: u64,i: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let mode = value.number() ?? return false
+    frame.cells[cell].integers[i] = mode.to_u64()
+    frame.cells[cell].revision += 1
+    true
+}

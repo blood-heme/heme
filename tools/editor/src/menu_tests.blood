@@ -1,0 +1,169 @@
+namespace heme.editor
+
+priv fn menu_command(menu: ui.Menu<Msg>, label: str) -> u32 { for node in menu.nodes() { if node is .Item { id, label: title, .. } && title == label { return id } }; 0 }
+
+test "background context menu groups registered categories and adds at graph coordinates" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            s.camera = Camera { zoom: 0.5, x: 20.0, y: 30.0 }
+            let point = ui.canvas.Pt.new(1500.0, 900.0)
+            graph_pointer(mut s, .Down { button: .Right, clicks: 1 }, point)
+            let .Some(context) = s.context else { assert false; return }
+            assert context.target is .Background
+            let menu = context_menu(s, context)
+            assert menu.nodes().any { node => node is .SubmenuStart { label } && label == "Display" }
+            assert menu_command(menu, "Disconnect") == 0
+            let count = s.nodes.len()
+            let message = menu.take(menu_command(menu, "Window")) ?? return
+            let cmds = ui.Cmds.new<Msg>()
+            send(mut s, move message, mut cmds)
+            assert s.nodes.len() == count+1
+            let node = s.nodes[find_node(s.nodes, s.selected)]
+            let world = s.camera.world(point)
+            assert node.x == world.x && node.y == world.y
+        }
+    }
+}
+
+test "native menus expose project actions checked panels and registered node types" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let menu = editor_menu(s)
+        let nodes = ui.decode_menu(menu.encode_bytes())?
+        assert nodes.any { node => node is .SubmenuStart { label } && label == "File" }
+        assert nodes.any { node => node is .SubmenuStart { label } && label == "Edit" }
+        assert nodes.any { node => node is .SubmenuStart { label } && label == "View" }
+        assert nodes.any { node => node is .Item { label, checked, .. } && label == "Scene" && checked }
+        assert nodes.any { node => node is .Item { label, checked, .. } && label == "Inspector" && checked }
+        assert nodes.any { node => node is .Item { label, checked, .. } && label == "Graph" && !checked }
+        assert menu_command(menu, "Sprite2D") != 0
+        let cmds = ui.Cmds.new<Msg>()
+        assert nodes.any { node => node is .SubmenuStart { label } && label == "Build" }
+        for pair in [("Build Desktop","desktop"),("Build Web","web"),("Build All","all"),("Build & Run","run")] {
+            let actions = editor_menu(s)
+            let command = menu_command(actions,pair.0)
+            let .Some(action) = actions.take(command) else { assert false; return }
+            update(mut s,move action,mut cmds)
+            assert s.build_command == .Some(pair.1.clone())
+        }
+        s.build_command = .None
+        let graph_command = menu_command(menu, "Graph")
+        let message = menu.take(graph_command) ?? return
+        update(mut s, move message, mut cmds)
+        assert s.graph_view && s.show_scene
+        s.project_settings = true
+        let modal_menu = editor_menu(s)
+        assert !modal_menu.is_enabled(menu_command(modal_menu, "Build All"))
+        assert !modal_menu.is_enabled(menu_command(modal_menu, "New Project"))
+        assert !modal_menu.is_enabled(menu_command(modal_menu, "Delete Nodes"))
+    }
+}
+
+test "settings is a centered modal over the workspace and protects background input" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        s.graph_view = true
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .ProjectSettings(true), mut cmds)
+        let selected = s.selected
+        let count = s.nodes.len()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        let workspace = ui.key("shell").child("editor").child("workspace")
+        let background = workspace.child("scene").child("nodes").child("node-1")
+        assert scene.control(background).is_none()
+        let background_rect = shown_rect(scene, background)
+        assert background_rect.w > 0.0
+        let dialog = ui.key("shell").child("settings-modal").child("center").child("middle").child("dialog")
+        let rect = shown_rect(scene, dialog)
+        assert rect.w == 720.0 && rect.h == 520.0
+        assert rect.x > 0.0 && rect.y > 0.0 && rect.x+rect.w < 1240.0 && rect.y+rect.h < 780.0
+        let name = dialog.child("project-settings").child("content").child("name")
+        assert scene.control(name).is_some()
+        let heading = dialog.child("heading")
+        for tab in ["global", "project"] {
+            let button_rect = shown_rect(scene, heading.child(tab))
+            route_test_input(mut scene, mut s, .Down { x: button_rect.x+8.0, y: button_rect.y+8.0 })
+            route_test_input(mut scene, mut s, .Up { x: button_rect.x+8.0, y: button_rect.y+8.0 })
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+            assert (s.settings_tab == .Global) == (tab == "global")
+            assert scene.control(name).is_some() == (tab == "project")
+            assert !s.project.dirty
+        }
+        route_test_input(mut scene, mut s, .Key { key: .Delete })
+        assert s.nodes.len() == count
+        route_test_input(mut scene, mut s, .Down { x: background_rect.x+20.0, y: background_rect.y+12.0 })
+        route_test_input(mut scene, mut s, .Up { x: background_rect.x+20.0, y: background_rect.y+12.0 })
+        assert s.project_settings && s.selected == selected
+        assert !route_project_shortcut(mut s, .Key { key: .Char { ch: 110 }, mods: ui.Mods { cmd: true } })
+        route_test_input(mut scene, mut s, .Focus { id: name })
+        route_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.project_settings && s.selected == selected
+        shell.core.plan_frame(); assert shell.core.gpu.error.is_none()
+    }
+}
+
+test "dock controls toggle their panels and the graph remains below the preview" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let workspace = ui.key("shell").child("editor").child("workspace")
+        let toggle = workspace.child("viewport").child("graph-tabs").child("toggle")
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        route_test_input(mut scene, mut s, .Activate { id: toggle })
+        assert s.graph_view
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        let preview = shown_rect(scene, workspace.child("viewport").child("preview"))
+        let graph = shown_rect(scene, workspace.child("viewport").child("graph-panel"))
+        assert graph.y >= preview.y+preview.h
+        let before = panel_sizes(s, 1240.0, 780.0).graph
+        resize_panel(mut s, .Preview, ui.DragEvent { kind: .Start, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 0.0, rect: ui.Rect.zero() }, 1240.0, 780.0)
+        resize_panel(mut s, .Preview, ui.DragEvent { kind: .Move, x: 0.0, y: 30.0, start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 30.0, rect: ui.Rect.zero() }, 1240.0, 780.0)
+        assert panel_sizes(s, 1240.0, 780.0).graph < before
+        let sidebar = ui.key("shell").child("editor").child("toolbar").child("scene-toggle")
+        let hit = shown_rect(scene,sidebar)
+        assert hit.w >= 30.0 && hit.h >= 24.0
+        route_test_input(mut scene, mut s, .Down { x: hit.x+12.0, y: hit.y+12.0 })
+        route_test_input(mut scene, mut s, .Up { x: hit.x+12.0, y: hit.y+12.0 })
+        assert !s.show_scene && s.graph_view
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0,state,mut v) }
+        assert shown_rect(scene,sidebar).x == hit.x
+        assert shown_rect(scene,workspace.child("viewport").child("preview")).x == 4.0
+        route_test_input(mut scene, mut s, .Activate { id: toggle })
+        assert !s.graph_view && !s.show_scene
+    }
+}
+
+test "inspector toolbar and menu toggle independently and retain the resized width" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        s.panels.inspector = 305.0
+        let scene = ui.Scene.open<Msg>(2048,1240.0,780.0)
+        let shell = ui.Window.headless(.Dark)
+        let editor = ui.key("shell").child("editor")
+        let workspace = editor.child("workspace")
+        let toggle = editor.child("toolbar").child("inspector-toggle")
+        let preview = workspace.child("viewport").child("preview")
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+        let hit = shown_rect(scene,toggle)
+        let before = shown_rect(scene,preview)
+        route_test_input(mut scene,mut s,.Down { x: hit.x+12.0,y: hit.y+12.0 })
+        route_test_input(mut scene,mut s,.Up { x: hit.x+12.0,y: hit.y+12.0 })
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+        assert s.show_scene && !s.show_inspector
+        assert shown_rect(scene,preview).w == before.w+311.0
+        assert shown_rect(scene,toggle).x == hit.x
+        s.show_scene = false
+        resize_panel(mut s,.Preview,ui.DragEvent { kind: .Start,x: 0.0,y: 0.0,start_x: 0.0,start_y: 0.0,dx: 0.0,dy: 0.0,rect: ui.Rect.zero() },1240.0,780.0)
+        assert panel_sizes(s,1240.0,780.0).center == 1232.0
+        let menu = editor_menu(s)
+        let .Some(message) = menu.take(menu_command(menu,"Inspector")) else { assert false; return }
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s,move message,mut cmds)
+        assert s.show_inspector && !s.show_scene && !s.project.dirty
+        assert panel_sizes(s,1240.0,780.0).inspector == 305.0
+    }
+}

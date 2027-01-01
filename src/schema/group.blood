@@ -1,0 +1,16 @@
+namespace heme.schema
+
+pub const GROUP_NODE: str = "heme.group"
+pub fn register_group(mut registry: Registry) { let _ = registry.register(NodeType { id: GROUP_NODE, label: "Group", category: "Structure", describe: group_description }) }
+pub fn group_description(_cell: u64, _frame: heme.runtime.Frame) -> Description {
+    Description { kind: GROUP_NODE, label: "Group", name: "Group", composite: true,
+        actions: [Action { label: "Open Graph", command: "graph.open" }, Action { label: "Ungroup", command: "graph.ungroup" }, Action { label: "Delete", command: "node.delete" }] }
+}
+pub layer GroupNodes: Constructors needs { Constructors } {
+    fn create(kind: str, context: Context) -> Result<Blueprint, str> {
+        if kind != GROUP_NODE { return Constructors.create(kind, context) }
+        .Ok(Blueprint { node: group_description(ROOT, context.frame) })
+    }
+}
+
+pub fn scene_description(frame: heme.runtime.Frame) -> Description { let node = group_description(ROOT, frame); node.name = "Scene"; node.actions = []; node }

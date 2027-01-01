@@ -1,0 +1,16 @@
+namespace heme.metal
+
+pub extern service Host {
+    fn raster(source: [u32],text: [u8],px: u32,mut output: [u32]) -> u64 = "heme_metal_shape"
+    fn font(path: [u8],mut atlas: [u32]) -> u64 = "heme_metal_font"
+    fn open() -> u64 = "heme_metal_open"
+    fn render(handle: u64, commands: [u32], texels: [u32]) -> u64 = "heme_metal_render"
+    fn close(handle: u64) = "heme_metal_close"
+}
+
+pub fn load_font(path: str) -> Option<Vec<u32>> needs { Host } {
+    let atlas = Vec.filled(4194306,0u32)
+    if Host.font(std.bytes.of_str(path),mut atlas) == 0 { return .None }
+    let n = 2+(atlas[1].to_u64()+3)/4
+    .Some([atlas[i] for i in 0..n])
+}

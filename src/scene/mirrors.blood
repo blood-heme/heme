@@ -1,0 +1,90 @@
+namespace heme.scene
+
+// Additional copies share one authored renderer connection. Keep their
+// temporary cells outside the editor's serializable node arena.
+pub struct Mirror {
+    pub destination: u64 = heme.schema.ROOT
+    pub base: u64
+    pub proxy: u64
+    pub policy: heme.schema.Association
+    pub value: heme.runtime.Cell
+    pub auxiliary: heme.runtime.Cell
+    pub particles: Vec<heme.Particle> = []
+    pub maps: Vec<u64>
+}
+
+pub fn mirror_maps(cell: u64,child: heme.runtime.Frame) -> Vec<u64> {
+    if cell < child.cells.len() && child.cells[cell].integers[15] == heme.NINE_TAG {
+        return heme.effective_skin(cell,child).1.overrides.slots
+    }
+    child.samplers.get_cloned(cell) ?? []
+}
+
+pub fn mirror_extra(bridge: heme.schema.Adapter,cell: u64,child: heme.runtime.Frame,proxy: u64,mut parent: heme.runtime.Frame) {
+    let policy = bridge.policy ?? return
+    let at = parent.cells.len()
+    let value = heme.runtime.Cell {}
+    value.integers[1] = heme.schema.ROOT
+    value.integers[3] = heme.schema.ROOT
+    parent.cells.push(value)
+    parent.cells.push(heme.runtime.Cell {})
+    let copy = bridge.copy
+    let previous = parent.clouds.len()
+    copy(cell,child,at,mut parent)
+    let particles: Vec<heme.Particle> = []
+    if parent.clouds.len() > previous {
+        let cloud = parent.clouds.pop() ?? return
+        particles = move cloud.items
+    }
+    let auxiliary = parent.cells.pop() ?? return
+    let mirrored = parent.cells.pop() ?? return
+    parent.mirrors.push(Mirror { base: at,proxy,policy,particles: move particles,value: mirrored,auxiliary,maps: mirror_maps(cell,child) })
+}
+
+pub fn attach_mirrors(target: u64,mut frame: heme.runtime.Frame) -> Vec<(u64,heme.schema.Association)> {
+    let attached: Vec<(u64,heme.schema.Association)> = []
+    for i in 0..frame.mirrors.len() {
+        let proxy = frame.mirrors[i].proxy
+        if proxy == heme.schema.ROOT {
+            if frame.mirrors[i].destination != target { continue }
+        } else if proxy >= frame.cells.len() || frame.cells[proxy].integers[1] != target { continue }
+        let at = frame.cells.len()
+        let policy = frame.mirrors[i].policy
+        let value = frame.mirrors[i].value
+        let base = frame.mirrors[i].base
+        if value.integers[4] == base+1 { value.integers[4] = at+1 }
+        if value.integers[6] == base+2 { value.integers[6] = at+2 }
+        frame.cells.push(value)
+        let auxiliary = frame.mirrors[i].auxiliary
+        frame.cells.push(auxiliary)
+        if !frame.mirrors[i].maps.is_empty() {
+            if frame.samplers.len() <= at {
+                frame.samplers.reserve(at+1-frame.samplers.len())
+                for _slot in frame.samplers.len()..at+1 { frame.samplers.push([]) }
+            }
+            frame.samplers[at] = frame.mirrors[i].maps.clone()
+        }
+        if value.integers[15] == heme.PARTICLE_TAG {
+            frame.clouds.push(heme.ParticleCloud { owner: at,items: frame.mirrors[i].particles.clone() })
+        }
+        let attach = policy.connect
+        attach(at,target,mut frame)
+        attached.push((at,policy))
+    }
+    attached
+}
+
+pub fn detach_mirrors(target: u64,attached: [(u64,heme.schema.Association)],slots: u64,mut frame: heme.runtime.Frame) {
+    let n = attached.len()
+    while n > 0 {
+        n -= 1
+        let detach = attached[n].1.disconnect
+        detach(attached[n].0,target,mut frame)
+        if !frame.clouds.is_empty() && frame.clouds[frame.clouds.len()-1].owner == attached[n].0 {
+            let _ = frame.clouds.pop() ?? return
+        }
+        let _ = frame.cells.pop() ?? return
+        let _ = frame.cells.pop() ?? return
+    }
+    while frame.samplers.len() > slots { let _ = frame.samplers.pop() ?? return }
+}

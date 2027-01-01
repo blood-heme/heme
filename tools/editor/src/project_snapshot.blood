@@ -1,0 +1,77 @@
+namespace heme.editor
+
+pub fn snapshot_project(s: State, include_texels: bool = true) -> ProjectData {
+    let data = ProjectData { watches: s.project.watches.clone(), sockets: s.preview.graph.frame.sockets.clone(), disabled_modules: s.project.disabled_modules.clone(), exposed: [f.clone() for f in s.project.exposed if find_node(s.nodes,f.node) != ROOT], name: s.project.name.clone(), modules: s.project.modules.clone(), cells: [snapshot_cell(cell) for cell in s.preview.graph.frame.cells], texels: if include_texels { s.preview.graph.frame.texels.clone() } else { [] },
+        samplers: s.preview.graph.frame.samplers.clone(),
+        published: s.preview.graph.resources.clone(),
+        preview: PreviewHandles { window: s.preview.window.cell } }
+    for socket in data.sockets {
+        if socket.transient_output() && socket.proxy < data.cells.len() {
+            data.cells[socket.proxy] = snapshot_cell(heme.runtime.Cell {})
+        }
+    }
+    for node in s.nodes { data.nodes.push(snapshot_node(s, node)) }
+    for edge in s.edges { data.edges.push(SavedEdge { source: snapshot_endpoint(s, edge.source), target: snapshot_endpoint(s, edge.target) }) }
+    for edge in s.project.inactive_edges { if find_node(s.nodes, edge.source.node) != ROOT && find_node(s.nodes, edge.target.node) != ROOT { data.edges.push(edge.clone()) } }
+    for link in s.bindings.links { data.bindings.push(SavedBinding { explicit: link.explicit, source: snapshot_field(s, link.source), target: snapshot_field(s, link.target) }) }
+    for link in s.project.inactive_bindings { if find_node(s.nodes, link.source.node) != ROOT && find_node(s.nodes, link.target.node) != ROOT { data.bindings.push(link.clone()) } }
+    data.resources = s.project.resources.clone()
+    for resource in s.catalog.resources {
+        if resource.snapshot is .Some(save) {
+            data.resources = [item.clone() for item in data.resources if item.kind != resource.id]
+            data.resources.push(heme.scene.Resource { kind: resource.id.clone(), data: save(s).clone() })
+        }
+    }
+    data
+}
+
+priv fn snapshot_node(s: State, node: Node) -> SavedNode {
+    let saved = saved_node(s.project, node.id) ?? SavedNode { id: node.id, graph: node.graph, kind: node.kind.clone(), label: node.type_label.clone(), name: node.name.clone(), cell: node.cell, composite: node.composite, x: node.x, y: node.y }
+    saved.name = node.name.clone(); saved.graph = node.graph; saved.x = node.x; saved.y = node.y
+    if saved.module is .Some(id) && !(s.project.modules.any { item => item.id == id }) { saved.module = .None }
+    for module in s.project.modules {
+        if module.types.contains(node.kind) && module_available(s.project, .Some(module.id)) { saved.module = .Some(module.id) }
+    }
+    if s.base_catalog.node(node.kind).is_some() { saved.module = .None }
+    if node.unavailable { return saved.clone() }
+    // The descriptor reconstructs ports and fields from cells. Keep opaque
+    // extension data from older/newer schemas when we cannot interpret it.
+    if s.catalog.node(node.kind) is .Some(info) { saved.editor_only = info.editor_only }
+    saved.label = ""
+    saved.ports.clear()
+    saved.properties = [item.clone() for item in saved.properties if property_index(node,item.key).is_none()]
+    saved.clone()
+}
+
+pub fn snapshot_endpoint(s: State, endpoint: Endpoint) -> SavedEndpoint { let p = port_at(s, endpoint); SavedEndpoint { node: endpoint.node, port: p.name.clone(), input: p.input } }
+pub fn restore_endpoint(s: State, saved: SavedEndpoint) -> Option<Endpoint> {
+    let index = find_node(s.nodes, saved.node)
+    if index == ROOT { return .None }
+    let name = if s.nodes[index].unavailable { saved.port.clone() } else { heme.migrated_port(s.nodes[index].kind, saved.port, saved.input) }
+    for i in 0..s.nodes[index].ports.len() { let port = s.nodes[index].ports[i]; if port.name == name && port.input == saved.input { return .Some(Endpoint { node: saved.node, port: i }) } }
+    .None
+}
+pub fn snapshot_field(s: State, reference: FieldRef) -> SavedField {
+    let reference = canonical_field(s, reference)
+    if reference.part is .Name { return SavedField { node: reference.node, name: true } }
+    let node = s.nodes[find_node(s.nodes, reference.node)]
+    let property = reference.part.property() ?? 0
+    let result = SavedField { node: reference.node, property: node.properties[property].input.field.key.clone() }
+    if reference.part is .Member { member, .. } { result.member = .Some(node.properties[property].input.members[member].key.clone()) }
+    result
+}
+pub fn restore_field(s: State, saved: SavedField) -> Option<FieldRef> {
+    let index = find_node(s.nodes, saved.node)
+    if index == ROOT || s.nodes[index].unavailable { return .None }
+    if saved.name { return .Some(FieldRef { node: saved.node, part: .Name }) }
+    let node = s.nodes[index]
+    if saved.property == "base_color" && property_index(node,"base_color").is_none() && property_index(node,"samplers") is .Some(slots) && node.properties[slots].input.field.type_id == heme.SAMPLERS_VALUE {
+        return .Some(FieldRef { node: saved.node, part: .Member { property: slots, member: 0 } })
+    }
+    let property = property_index(node, saved.property)?
+    if saved.member is .Some(key) {
+        for i in 0..node.properties[property].input.members.len() { if node.properties[property].input.members[i].key == key { return .Some(FieldRef { node: saved.node, part: .Member { property, member: i } }) } }
+        return .None
+    }
+    .Some(FieldRef { node: saved.node, part: .Value(property) })
+}

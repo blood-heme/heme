@@ -1,0 +1,203 @@
+namespace heme.build
+
+priv fn adapter(item: heme.script.Asset,i: u64) -> str fails { Error } {
+    if item.slots.len() < 2 { fail .Message("Incomplete legacy script interface for ${item.name}") }
+    let .Ok(slots) = heme.bloodscript.inspect(item.source) else { fail .Message("Invalid Script in ${item.name}") }
+    if std.json.encode(slots) != std.json.encode(item.slots) { fail .Message("Save the updated interface for ${item.name}") }
+    let fields = ""
+    let writes = ""
+    let checks = ""
+    for j in 0..slots.len()-2 {
+        let name = slots[j].name
+        let kind = if slots[j].initial.type_id == heme.schema.BOOL_VALUE { "bool" } else { "number" }
+        fields.push("    $name: (get_$kind(frame.cells[base+$j]) ?? return false),\n")
+        if slots[j].role == "state" {
+            if kind == "number" { checks.push("if !std.f64.is_finite(s.$name) { return false }\n") }
+            writes.push("put_$kind(mut frame.cells[base+$j],s.$name)\n")
+        }
+    }
+    """
+        namespace heme_scripts.asset$i
+        ${item.source}
+
+        pub fn invoke(source: u64,target: u64,mut frame: heme.runtime.Frame) -> bool {
+            let cell = frame.cells[target].integers[0]
+            let base = frame.cells[cell].integers[1]
+            if base > frame.cells.len() || frame.cells.len()-base < ${slots.len()} { return false }
+            let api = frame.sdk.script()
+            let get_number = api.get_number
+            let get_bool = api.get_bool
+            let put_number = api.put_number
+            let put_bool = api.put_bool
+            let read_tick = frame.sdk.read_tick
+            let s = Script {
+                $fields
+            }
+            let result = tick(mut s,read_tick(source,frame).delta)
+            if !std.f64.is_finite(result) { return false }
+            $checks
+            $writes
+            frame.cells[cell].revision += 1
+            put_number(mut frame.cells[base+${slots.len()-1}],result)
+            true
+        }
+        """
+}
+
+pub fn generate_scripts(root: str,folder: str,items: [heme.script.Asset],native: bool) needs { std.sys.Fs } fails { Error } {
+    reset_directory("$folder/src")?
+    let dep = ""
+    let dependencies: Vec<str> = []
+    let entry = ""
+    let controls = ""
+    let publish = ""
+    for i in 0..items.len() {
+        if native && items[i].kind == heme.bloodscript.KIND && items[i].source.contains("\n// @editor\n") {
+            controls.push("if !heme_scripts.asset$i.register_controls(mut catalog) { return false }\n")
+        }
+    }
+    if native {
+        dep = "Dep { name: \"heme.modules\", source: .Path { path: \"../heme.modules\" }, allow_ffi: true },"
+        if !controls.is_empty() {
+            dep.push("Dep { name: \"heme.editor\", source: .Path { path: \"../heme.editor\" }, allow_ffi: true },")
+            publish = "if abi == heme.editor.MODULE_UI_ABI { return heme.editor.publish_module_ui(address,size,abi,heme.editor.ModuleUI { register: register_controls }) }"
+            controls = "priv fn register_controls(mut catalog: heme.editor.Catalog) -> bool {\n$controls true\n}"
+        }
+        entry = """
+            $controls
+            @export("heme_module_entry")
+            pub fn entry(address: u64,size: u64,abi: u64) -> u32 {
+                provide { std.Unsafe } {
+                    $publish
+                    heme.modules.publish(address,size,abi,heme.modules.Exports { register })
+                }
+            }
+
+            """
+    }
+    for item in items {
+        if item.kind != heme.bloodscript.KIND { continue }
+        for line in std.text.lines(item.source) {
+            if !native && line.trim() == "// @editor" { break }
+            if !line.starts_with("// @dependency ") { continue }
+            let id = line[15..line.len()].trim().clone()
+            if !valid_namespace(id) { fail .Message("Invalid Blood dependency in ${item.name}") }
+            if dependencies.contains(id) { continue }
+            dependencies.push(id.clone())
+            dep.push("Dep { name: \"$id\", source: .Blood },")
+        }
+    }
+    let legacy = items.any { item => item.kind == heme.bloodscript.KIND && !item.slots.is_empty() }
+    if legacy {
+        let runtime = if native { "../heme.bloodscript" } else { "$root/contrib/blood-script/runtime" }
+        dep.push("Dep { name: \"heme.bloodscript\", source: .Path { path: ${std.json.encode(runtime)} }, allow_ffi: true },")
+    }
+    write_text("$folder/package.blood","""
+        Package {
+            name: "heme_scripts"
+            version: "0.1.0"
+            src: "src"
+            ffi: Ffi { symbols: ["heme_module_*"] }
+            deps: [$dep Dep { name: "heme", source: .Path { path: ${std.json.encode(root)} }, allow_ffi: true }]
+        }
+        """)?
+    let cases = ""
+    let registrations = ""
+    for i in 0..items.len() {
+        if items[i].kind != heme.bloodscript.KIND { continue }
+        if items[i].slots.is_empty() {
+            let source = items[i].source.clone()
+            if !native && (try std.text.split_once(source,"\n// @editor\n")) is .Ok(parts) { source = parts.before.clone() }
+            write_text("$folder/src/asset$i.blood","namespace heme_scripts.asset$i\n\n$source\n")?
+            registrations.push("include(mut registry,heme_scripts.asset$i.register(api),$i)\n")
+            continue
+        }
+        write_text("$folder/src/asset$i.blood",adapter(items[i],i)?)?
+        cases.push("if id == ${i+1} && id <= frame.scripts.len() && fingerprint(frame.scripts[$i]) == \"${heme.script.fingerprint(items[i])}\" { return heme.bloodscript.describe(cell,frame,.Some(heme_scripts.asset$i.invoke)).clone() }\n")
+    }
+    let attach = ""
+    let callbacks = ""
+    if legacy {
+        attach = """
+            let node = heme.bloodscript.descriptor()
+            node.describe = describe
+            node.construct = .Some(construct)
+            let add = api.add_node
+            let _ = add(mut registry,node)
+            """
+        callbacks = """
+            priv fn construct(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+                heme.bloodscript.construct(c,describe)
+            }
+            priv fn describe(cell: u64,frame: heme.runtime.Frame) -> heme.schema.Description {
+                let fingerprint = frame.sdk.script().fingerprint
+                let id = frame.cells[cell].integers[0]
+                $cases
+                heme.bloodscript.describe(cell,frame,.None)
+            }
+            """
+    }
+    write_text("$folder/src/main.blood","""
+        namespace heme_scripts
+
+        $entry
+        pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+            let registry = heme.schema.Registry {}
+            let include = api.include
+            $registrations
+            $attach
+            registry
+        }
+        $callbacks
+        """)?
+}
+
+pub fn build_scripts(root: str,folder: str,tools: Toolchain)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio } fails { Error } {
+    let scenes = heme.scene.SetList {}
+    let path = "$folder/project.heme"
+    let project = load_scenes(path,read_text(path)?,mut scenes)?
+    let items = heme.script.library(project.resources)
+    if !(items.any { item => item.kind == heme.bloodscript.KIND }) { fail .Message("No Blood scripts in this project.") }
+    let key = heme.modules.script_key(items,heme.bloodscript.KIND)
+    let cache = heme.modules.script_cache()
+    let output = "$cache/$key.hemod"
+    if heme.modules.resolve(output,"macos-arm64") is .Ok(module) && module.id == "heme_scripts" {
+        std.sys.Stdio.eprintln("Cached $output")
+        return
+    }
+    let work = "$cache/build/$key-${std.sys.Process.pid()}"
+    reset_directory(work)?
+    write_text("$work/workspace.blood","Workspace { members: [\"packages/*\"], toolchain: \"0.0.30\" }")?
+    let packages = "$work/packages"
+    let ui = items.any { item => item.kind == heme.bloodscript.KIND && item.source.contains("\n// @editor\n") }
+    if exists("$root/packages/heme") {
+        for entry in list("$root/packages")? {
+            if ui || entry.name == "heme" || entry.name == "heme.modules" || entry.name == "heme.bloodscript" {
+                copy_tree("$root/packages/${entry.name}","$packages/${entry.name}")?
+            }
+        }
+    } else {
+        let sdk: Vec<Package> = []
+        collect(if ui { "$root/tools/editor" } else { "$root/modules/native-modules" },mut sdk)?
+        collect("$root/contrib/blood-script/runtime",mut sdk)?
+        stage_sdk(sdk,packages)?
+    }
+    generate_scripts("../heme","$packages/heme_scripts",items,true)?
+    let env: Option<Vec<str>> = .Some(tools.environment.clone())
+    let _ = process("blood",["pkg","lock"],work,env,true)?
+    native_library(work,"heme_scripts.entry","$work/scripts.dylib",tools)?
+    let info = heme.modules.Bundle { version: heme.modules.FORMAT,id: "heme_scripts",
+        module_version: "0.1.0",engine_version: package_version(read_text("$root/package.blood")?,"heme")?,
+        editor_abi: if ui { "${heme.modules.UI_ABI}" } else { "" },runtime_api: heme.modules.RUNTIME_API,native_abi: "${heme.modules.ABI}",
+        targets: [heme.modules.Target { name: "macos-arm64",file: "scripts.dylib",api: heme.modules.NATIVE_API }] }
+    let archive = zip.Archive.new()
+    let image = std.sys.Fs.read("$work/scripts.dylib") ?? fail .Message("Missing script library")
+    archive.put("module.json",std.bytes.of_str(std.json.encode(info)),.Deflated) ?? fail .Message("Cannot archive manifest")
+    archive.put("scripts.dylib",image,.Deflated) ?? fail .Message("Cannot archive scripts")
+    std.sys.Fs.write_atomic(output,archive.to_bytes()) ?? fail .Message("Cannot write $output")
+    std.sys.Fs.remove_tree(work) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not clean up $work")
+    }
+    std.sys.Stdio.eprintln("Built $output")
+}

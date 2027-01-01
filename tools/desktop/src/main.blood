@@ -1,0 +1,11 @@
+namespace heme.desktop
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, heme.metal.Host, std.Unsafe,
+        heme.editor.Storage, heme.editor.SceneStorage, heme.editor.GestureHost, heme.editor.FileHost,
+        heme.editor.MenuHost, heme.modules.Native } {
+        provide { heme.editor.NativeFilePicker, heme.editor.BuiltinConstructors, heme.editor.BuiltinValueEffects } {
+            heme.editor.run_editor(heme.editor.builtin_catalog())
+        }
+    }
+}

@@ -1,0 +1,151 @@
+namespace heme.editor
+
+@derive(Copy, Eq)
+pub struct ResourceRef { pub catalog: u64, pub key: u64 }
+
+pub struct ResourceItem { pub key: u64, pub name: str, pub detail: str = "" }
+pub struct ResourceType {
+    pub shared_cells: Option<fn(State) -> Vec<u64>> = .None
+    pub referenced: Option<fn(ProjectData,u64) -> bool> = .None
+    pub delete: Option<fn(mut State, u64) -> bool> = .None
+    pub create: Option<fn(mut State) -> Option<u64>> = .None
+    pub tile: Option<fn(State, u64, f32, mut ui.View<Msg>)> = .None
+    pub thumbnail: Option<fn(State, u64, mut ui.View<Msg>)> = .None
+    pub prepare_thumbnails: Option<fn(mut State)> = .None
+    pub snapshot: Option<fn(State) -> heme.schema.Value> = .None
+    pub restore: Option<fn(mut State, heme.schema.Value)> = .None
+    pub id: str
+    pub label: str
+    pub items: fn(State) -> Vec<ResourceItem>
+    pub draw: fn(State, u64, mut ui.View<Msg>, Styles)
+    pub value: fn(State, u64) -> Option<heme.schema.Value>
+    pub on_event: fn(mut State, u64, str, heme.schema.Value)
+    pub prepare: Option<fn(mut State, u64)> = .None
+}
+
+pub fn Catalog.register_resource(mut catalog: Catalog, resource: ResourceType) -> bool {
+    if (catalog.resources.any { item => item.id == resource.id }) { return false }
+    catalog.resources.push(resource.clone())
+    true
+}
+
+pub fn select_resource(mut s: State, reference: ResourceRef) {
+    clear_live_selection(mut s)
+    cancel_transfer(mut s)
+    s.value_popup = .None
+    s.show_color = false
+    s.resource_new = false
+    s.parameter_picker = .None
+    s.shader_picker = .None
+    if s.resource_filter is .Some(index) && index != reference.catalog { s.resource_filter = .None }
+    s.resource_selection = .Some(reference)
+}
+
+pub fn resource_value(s: State, reference: ResourceRef) -> Option<heme.schema.Value> {
+    let descriptor = s.catalog.resources.get_cloned(reference.catalog)?
+    let value = descriptor.value
+    value(s, reference.key).clone()
+}
+
+pub fn resource_label(s: State, reference: ResourceRef) -> str {
+    let descriptor = s.catalog.resources[reference.catalog]
+    let items = descriptor.items
+    for item in items(s) { if item.key == reference.key { return item.name.clone() } }
+    descriptor.label.clone()
+}
+
+pub fn resource_event(mut s: State, reference: ResourceRef, name: str, data: heme.schema.Value) {
+    let descriptor = s.catalog.resources.get_cloned(reference.catalog) ?? return
+    let event = descriptor.on_event
+    event(mut s, reference.key, name, data)
+}
+
+pub fn resource_inspector(s: State, reference: ResourceRef, mut v: ui.View<Msg>, st: Styles) {
+    let descriptor = s.catalog.resources.get_cloned(reference.catalog) ?? return
+    let draw = descriptor.draw
+    draw(s, reference.key, mut v, st)
+}
+
+pub fn create_resource(mut s: State, index: u64) {
+    let descriptor = s.catalog.resources.get_cloned(index) ?? return
+    let create = descriptor.create ?? return
+    let key = create(mut s) ?? return
+    select_resource(mut s, ResourceRef { catalog: index, key })
+    s.project.dirty = true
+}
+
+pub fn resource_preview(s: State, key: str, width: u64, height: u64, mut v: ui.View<Msg>) {
+    let slot: Option<ui.ExternalSlot> = if s.value_slots.lookup(key) is .Some(raw) { .Some(ui.ExternalSlot { raw: raw.to_u32() }) } else { .None }
+    slot_preview(s,slot,width,height,mut v)
+}
+
+pub fn slot_preview(s: State,slot: Option<ui.ExternalSlot>,width: u64,height: u64,mut v: ui.View<Msg>) {
+    if width == 0 || height == 0 { return }
+    let available = panel_sizes(s, v.width(), v.height()).inspector-22.0
+    let scale = std.num.min(available/width.to_f32(), 190.0/height.to_f32())
+    let size = ui.Size { w: width.to_f32()*scale, h: height.to_f32()*scale }
+    v.col("stage", ui.Box { align: .Center }) { mut v =>
+        v.stack("preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+            checker(mut v, size.w, size.h)
+            if slot is .Some(texture) { v.image("texture", size, ui.ImageId.external(texture)) }
+        }
+    }
+}
+
+pub fn delete_resource(mut s: State) {
+    let reference = s.resource_selection ?? return
+    let descriptor = s.catalog.resources.get_cloned(reference.catalog) ?? return
+    let remove = descriptor.delete ?? return
+    if descriptor.referenced is .Some(uses) {
+        for scene in s.project.stored {
+            if s.project.library.find(scene.id).is_some() && uses(scene.data,reference.key) {
+                s.report(.Error,"Another scene uses this resource.")
+                return
+            }
+        }
+    }
+    if (s.nodes.any { n => n.unavailable }) { s.report(.Error,"Restore missing modules before deleting resources."); return }
+    let before = revision(s)
+    if !remove(mut s,reference.key) { s.report(.Error,"This resource is built in or still in use."); return }
+    s.history_group = ""
+    s.undo.push(move before)
+    s.redo.clear()
+    s.resource_selection = .None
+    s.shader_picker = .None
+    s.parameter_picker = .None
+    s.project.dirty = true
+    s.preview.render()
+}
+
+// Preserve indices in saved cells, module data and shader parameter links.
+pub fn delete_texture(mut s: State, id: u64) -> bool {
+    if texture_users(s,heme.Texture2D { cell: id }) != 0 { return false }
+    s.textures = [item.clone() for item in s.textures if item.texture.cell != id]
+    true
+}
+
+priv fn delete_material(mut s: State, id: u64) -> bool {
+    for item in s.render_settings {
+        if item.settings.effects(s.preview.graph.frame).contains(heme.Material { id }) { return false }
+    }
+    for node in s.nodes {
+        for reference in node_fields(node) {
+            if read_field(s,reference) is .Some(value) && value.type_id == heme.MATERIAL_VALUE && value.decode<heme.Material>() is .Some(material) && material.id == id { return false }
+        }
+    }
+    s.materials = [item.clone() for item in s.materials if item.material.id != id]
+    s.parameter_links = [link.clone() for link in s.parameter_links if link.target.material != id]
+    resolve_parameters(mut s)
+    s.preview.graph.frame.shaders.parameters = [p.clone() for p in s.preview.graph.frame.shaders.parameters if p.material != id]
+    true
+}
+
+priv fn delete_shader(mut s: State, id: u64) -> bool {
+    if id < 4 || id-4 >= s.preview.graph.frame.shaders.assets.len() { return false }
+    for item in s.materials { if item.material.shader(s.preview.graph.frame).id == id { return false } }
+    s.preview.graph.frame.shaders.assets[id-4] = heme.ShaderAsset { name: "", code: heme.ShaderCode { source: "", web: "", inputs: [] } }
+    s.parameter_links = [link.clone() for link in s.parameter_links if link.target.shader != id]
+    resolve_parameters(mut s)
+    s.preview.graph.frame.shaders.parameters = [p.clone() for p in s.preview.graph.frame.shaders.parameters if p.shader != id]
+    true
+}

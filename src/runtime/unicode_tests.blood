@@ -1,0 +1,47 @@
+namespace heme
+
+priv layer TestFonts: FontHost {
+    fn shape(_source: [u32],text: [u8],px: u32,mut output: [u32]) -> u64 {
+        assert text.len() == 6 && px == 32
+        if output.len() > 0 { output[0] = 0xffffffff }
+        (1u64<<32)|4
+    }
+}
+
+test "font cache stores shaped UTF8 runs once and refuses malformed tables" {
+    let frame = runtime.Frame { sdk: sdk.host(),delta: 0.0,cells: [],texels: [],pixels: [] }
+    // One empty table, suitable only for the mock shaper.
+    let source = [FONT_SOURCE,28,256,256,0,0,0,0x1c000000,0]
+    assert valid_font(source)
+    let .Some(font) = Font.from_source(mut frame,source) else { assert false; return }
+    let face = frame.cells[font.cell]
+    provide { TestFonts } {
+        prepare_label(face,"世界",4.0,mut frame)
+        prepare_label(face,"世界",4.0,mut frame)
+    }
+    assert frame.glyphs.runs.len() == 1 && frame.glyphs.used == 1
+    source[8] = 0x01000000
+    assert !valid_font(source)
+    source[7] = 0xffffffff
+    assert !valid_font(source)
+    source[1] = 0xffffffff
+    assert Font.from_source(mut frame,source).is_none()
+}
+
+test "render surfaces reject oversized, overlapping and out of range storage" {
+    let cell = scene.Cell { integers: Vec.filled(16,0u64),numbers: Vec.filled(16,0.0),bytes: Vec.filled(256,0u8),revision: 0 }
+    cell.integers[15] = TARGET_TEXTURE_TAG
+    cell.integers[0] = 2
+    cell.integers[1] = 1
+    let assets = scene.Assets { cells: [scene.SharedCell { index: 0,cell: cell.clone(),slots: [] }],texels: [0,0,0,0] }
+    assert assets.valid_surfaces()
+    cell.integers[3] = 1
+    assets.cells.push(scene.SharedCell { index: 1,cell: cell.clone(),slots: [] })
+    assert !assets.valid_surfaces()
+    assets.cells[1].cell.integers[3] = 2
+    assert assets.valid_surfaces()
+    assets.cells[1].cell.integers[3] = std.u64.MAX
+    assert !assets.valid_surfaces()
+    assets.cells[1].cell.integers[0] = std.u64.MAX
+    assert !assets.valid_surfaces()
+}

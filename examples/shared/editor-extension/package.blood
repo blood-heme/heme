@@ -1,0 +1,11 @@
+Package {
+    name: "heme.sample_extension"
+    src: "src"
+    ffi: Ffi {}
+    deps: [Dep { name: "heme.dial", source: .Path { path: "../dial" }, allow_ffi: true },
+        Dep { name: "heme.png", source: .Path { path: "../../../modules/png" }, allow_ffi: true },
+        Dep { name: "heme", source: .Path { path: "../../.." }, allow_ffi: true },
+        Dep { name: "heme.editor", source: .Path { path: "../../../tools/editor" }, allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

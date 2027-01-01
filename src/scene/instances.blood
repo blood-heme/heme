@@ -1,0 +1,305 @@
+namespace heme.scene
+
+@derive(std.Json)
+pub struct Source { pub id: u64, pub project: Project }
+
+@derive(std.Json)
+pub struct SetList {
+    pub root: u64 = 1
+    pub sources: Vec<Source> = []
+    pub shared: Vec<u64> = []
+}
+
+// A flat list permits independent copies of a scene without recursive ownership.
+pub struct Instance {
+    pub output_versions: Vec<u64> = []
+    pub group: Option<u64> = .None
+    pub ticket: u64 = 0
+    pub selected: bool = true
+    pub apply: bool = false
+    pub previous: u64 = 0
+    pub serial: u64 = 0
+    pub frames: Vec<(u64,u64)> = []
+    pub plan: Plan = Plan {}
+    pub code: Code = Code {}
+    pub surfaces: Vec<heme.schema.Description> = []
+    pub listeners: Vec<Listener> = []
+    pub stage: Option<u64> = .None
+    pub base: u64
+    pub parent: Option<u64>
+    pub owner: u64
+    pub id: u64
+    pub initial: heme.runtime.Graph
+    pub graph: heme.runtime.Graph
+    pub program: Program
+    pub loaded: bool = false
+    pub requested: Option<bool> = .None
+}
+
+pub fn instances(registry: heme.schema.Registry, scenes: SetList, root: [Node], frame: heme.runtime.Frame) -> Result<Vec<Instance>,str> {
+    let result: Vec<Instance> = []
+    let pending: Vec<(Option<u64>,u64,u64,bool)> = []
+    for node in root {
+        if (node.kind == INSTANCE || node.kind == SPAWNER) && node.cell < frame.cells.len() {
+            pending.push((.None,node.cell,frame.cells[node.cell].integers[0],node.kind == SPAWNER))
+        }
+    }
+    let cursor: u64 = 0
+    while cursor < pending.len() {
+        let request = pending[cursor]
+        cursor += 1
+        let id = request.2
+        if id == 0 { continue }
+        if id == scenes.root { return .Err("Circular scene reference.") }
+        let ancestor = request.0
+        while ancestor is .Some(i) {
+            if result[i].id == id { return .Err("Circular scene reference.") }
+            ancestor = result[i].parent
+        }
+        let found = false
+        for source in scenes.sources {
+            if source.id != id { continue }
+            found = true
+            let project = source.project
+            let code = program(project) ?? return .Err("Invalid child scene resources.")
+            code.scripts = frame.scripts.clone()
+            let graph = instantiate(registry,project,frame.scripts,scenes.sources)
+            code.sockets = graph.frame.sockets.clone()
+            let base = graph.frame.cells.len()
+            if request.0 is .Some(parent) {
+                reserve_inputs(result[parent].graph.frame.sockets,request.1,id,mut graph.frame)
+            } else { reserve_inputs(frame.sockets,request.1,id,mut graph.frame) }
+            let index = result.len()
+            for node in project.nodes {
+                if (node.kind == INSTANCE || node.kind == SPAWNER) && node.cell < graph.frame.cells.len() {
+                    pending.push((.Some(index),node.cell,graph.frame.cells[node.cell].integers[0],node.kind == SPAWNER))
+                }
+            }
+            let item = Instance { group: if request.3 { .Some(index) } else { .None },listeners: listeners(project.nodes,registry.types),base,parent: request.0,owner: request.1,id,initial: graph.clone(),graph: move graph,program: move code }
+            item.plan = compile_links(registry,item.program,item.graph.frame,mut item.code)
+            if request.0 is .Some(parent) { compile_routes(mut item,registry,result[parent].graph.frame) }
+            else { compile_routes(mut item,registry,frame) }
+            result.push(move item)
+            break
+        }
+        if !found { return .Err("Missing scene $id.") }
+    }
+    .Ok(move result)
+}
+
+pub fn advance_instances(mut list: Vec<Instance>, shared: [u64], mut root: heme.runtime.Frame) needs { Execution } {
+    begin_draws(mut root,list,shared)
+    let tap = heme.runtime.Direct {}
+    provide { Embedded,heme.NoFonts } { tick_children(mut tap,mut list,shared,mut root) }
+    finish_draws(mut root,mut list)
+}
+
+pub service Stages {
+    fn prepare(mut frame: heme.runtime.Frame,base: u64)
+}
+
+pub layer Embedded: Stages {
+    fn prepare(mut _frame: heme.runtime.Frame,_base: u64) {}
+}
+
+// All hosts enter once per clock edge. Outputs never drive the clock.
+pub fn tick(mut graph: heme.runtime.Graph,mut children: Vec<Instance>,shared: [u64],delta: f64,
+    plan: Plan,code: Code) -> bool needs { Execution,Stages } {
+    provide { heme.NoFonts } { tick_fonts(mut graph,mut children,shared,delta,plan,code) }
+}
+
+pub fn tick_fonts(mut graph: heme.runtime.Graph,mut children: Vec<Instance>,shared: [u64],delta: f64,
+    plan: Plan,code: Code) -> bool needs { Execution,Stages,heme.FontHost } {
+    let tap = heme.runtime.Direct {}
+    step_with(mut tap,0,mut graph,mut children,shared,delta,plan,code)
+}
+
+pub fn observe(mut observer: heme.runtime.Observer,scene: u64,mut graph: heme.runtime.Graph,mut children: Vec<Instance>,
+    shared: [u64],delta: f64,plan: Plan,code: Code,root_nodes: Option<Vec<Node>> = .None) -> bool needs { Execution,Stages,heme.FontHost } {
+    if !graph.running { return false }
+    observer.steps += 1
+    observer.seconds += delta
+    heme.runtime.Tap.stage(mut observer,0,scene,heme.schema.ROOT,heme.schema.ROOT,0,true)
+    if root_nodes is .Some(nodes) { observer.inventory(0,nodes) }
+    let changed = step_with(mut observer,scene,mut graph,mut children,shared,delta,plan,code)
+    for i in children.len()+1..observer.stages.len() { observer.retire(i) }
+    changed
+}
+
+priv fn step_with<T: heme.runtime.Tap>(mut tap: T,scene: u64,mut graph: heme.runtime.Graph,mut children: Vec<Instance>,shared: [u64],
+    delta: f64,plan: Plan,code: Code) -> bool needs { Execution,Stages,heme.FontHost } {
+    if !graph.running { return false }
+    graph.frame.sounds.clear()
+    graph.frame.delta = delta
+    Stages.prepare(mut graph.frame,0)
+    let changed = heme.runtime.dispatch_drivers(mut tap,mut graph.frame,graph.drivers)
+    apply_links_with(mut tap,plan,code,mut graph.frame)
+    begin_draws(mut graph.frame,children,shared)
+    tick_children(mut tap,mut children,shared,mut graph.frame)
+    if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() { heme.runtime.Tap.stage(mut tap,0,scene,heme.schema.ROOT,heme.schema.ROOT,0,true) }
+    apply_links_with(mut tap,plan,code,mut graph.frame)
+    heme.prepare_fonts(mut graph.frame)
+    let rendered = heme.runtime.dispatch_reactions(mut tap,mut graph.frame,mut graph.reactions)
+    finish_draws(mut graph.frame,mut children)
+    rendered || changed
+}
+
+priv fn tick_children<T: heme.runtime.Tap>(mut tap: T,mut list: Vec<Instance>, shared: [u64], mut root: heme.runtime.Frame) needs { Execution,Stages,heme.FontHost } {
+    let base = root.outputs.len()
+    root.mirrors.clear()
+    let cursor: u64 = 0
+    while cursor < list.len() {
+        let i = cursor
+        cursor += 1
+        let index = base
+        base += list[i].graph.frame.outputs.len()
+        let owner = list[i].owner
+        let enabled = if list[i].parent is .Some(parent) {
+            list[parent].loaded && list[parent].graph.frame.cells[owner].integers[1] == 0
+        } else { root.cells[owner].integers[1] == 0 }
+        let active = list[i].requested ?? enabled
+        if list[i].group is .Some(group) {
+            let alive = if list[i].parent is .Some(parent) { list[parent].loaded } else { true }
+            if group == i && alive && !root.transactional { update_spawner(mut list,i,mut root) }
+            active = alive && list[i].ticket != 0
+        }
+        if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() {
+            let parent_index = if list[i].parent is .Some(p) { p+1 } else { 0u64 }
+            heme.runtime.Tap.stage(mut tap,i+1,list[i].id,parent_index,owner,list[i].ticket,active)
+            if active { heme.runtime.Tap.nodes(mut tap,i+1,list[i].program.nodes) }
+        }
+        if !active {
+            if list[i].loaded { unload_instances(mut list,.Some(i),mut root) }
+            if list[i].group.is_none() && list[i].parent.is_none() { root.cells[owner].numbers[0] = 0.0 }
+            continue
+        }
+        Stages.prepare(mut list[i].graph.frame,index)
+        let local = list[i].graph.frame.outputs.len()
+        if list[i].selected && !list[i].frames.is_empty() {
+            if list[i].parent is .Some(parent) {
+                let targets = frame_targets(list[i].frames,list[parent].graph.frame)
+                attach_targets(mut list[i].graph.frame,targets)
+            } else {
+                let targets = frame_targets(list[i].frames,root)
+                attach_targets(mut list[i].graph.frame,targets)
+            }
+        }
+        capture_outputs(mut list[i])
+        list[i].loaded = true
+        list[i].graph.frame.transactional = root.transactional
+        if list[i].group.is_none() {
+            if list[i].parent is .Some(parent) { list[parent].graph.frame.cells[owner].numbers[0] += root.delta }
+            else { root.cells[owner].numbers[0] += root.delta }
+        }
+        if list[i].parent is .Some(parent) {
+            let frame = list[parent].graph.frame.clone()
+            receive_inputs_with(mut tap,mut list[i],frame)
+        } else { receive_inputs_with(mut tap,mut list[i],root) }
+        list[i].graph.frame.defer_draws = root.defer_draws
+        list[i].graph.frame.draws.clear()
+        tick_instance(mut tap,mut list[i],shared,mut root)
+        if !root.defer_draws { list[i].graph.frame.mirrors.clear() }
+        while !root.defer_draws && list[i].graph.frame.outputs.len() > local {
+            let surface = list[i].graph.frame.outputs.pop() ?? break
+            if list[i].parent is .Some(parent) { forward_surface(move surface,mut list[parent].graph.frame) }
+            else { forward_surface(move surface,mut root) }
+        }
+        if list[i].parent is .Some(parent) {
+            let item = list[i].clone()
+            publish_outputs(item,mut list[parent].graph.frame)
+        } else { publish_outputs(list[i],mut root) }
+    }
+    for i in 0..list.len() {
+        if list[i].group != .Some(i) { continue }
+        let owner = list[i].owner
+        if list[i].parent is .Some(parent) { consume_events(owner,mut list[parent].graph.frame) }
+        else { consume_events(owner,mut root) }
+    }
+    route_wires_with(mut tap,mut list,mut root)
+    for item in mut list {
+        for change in item.graph.frame.changes.clone() { root.changes.push(change) }
+        item.graph.frame.changes.clear()
+    }
+}
+
+priv fn tick_instance<T: heme.runtime.Tap>(mut tap: T,mut item: Instance, shared: [u64], mut root: heme.runtime.Frame) needs { Execution,heme.FontHost } {
+    item.graph.frame.recording = item.stage.is_none() || root.recording
+    if item.stage is .Some(window) {
+        item.graph.frame.target_window = window
+        if !root.recording {
+            item.graph.frame.pixels = root.pixels.clone()
+
+        }
+    }
+    item.graph.frame.commands.clear()
+    for slot in shared {
+        if slot < root.cells.len() {
+            if item.graph.frame.cells.len() <= slot { item.graph.frame.cells.reserve(slot+1-item.graph.frame.cells.len()) }
+            while item.graph.frame.cells.len() <= slot { item.graph.frame.cells.push(heme.runtime.Cell {}) }
+            item.graph.frame.cells[slot] = root.cells[slot]
+            if slot < root.samplers.len() {
+                if item.program.samplers.len() <= slot { item.program.samplers.reserve(slot+1-item.program.samplers.len()) }
+                while item.program.samplers.len() <= slot { item.program.samplers.push([]) }
+                item.program.samplers[slot] = root.samplers[slot].clone()
+            }
+        }
+    }
+    item.program.shaders = root.shaders.clone()
+    apply_program_with(mut tap,item.program,item.plan,item.code,mut item.graph.frame)
+    item.graph.frame.texels = std.mem.take(mut root.texels)
+    item.graph.frame.glyphs = std.mem.take(mut root.glyphs)
+    if item.graph.running {
+        item.graph.frame.sounds.clear()
+        item.graph.frame.delta = root.delta
+        let _ = heme.runtime.dispatch_drivers(mut tap,mut item.graph.frame,item.graph.drivers)
+        heme.prepare_fonts(mut item.graph.frame)
+        let _ = heme.runtime.dispatch_reactions(mut tap,mut item.graph.frame,mut item.graph.reactions)
+    }
+    root.texels = std.mem.take(mut item.graph.frame.texels)
+    root.glyphs = std.mem.take(mut item.graph.frame.glyphs)
+}
+
+// Subsequent Window publications belong to this instance until the next marker.
+// Its revision is the effective loaded flag, including all ancestors.
+pub const INSTANCE_MARKER: u64 = 0x48454d4553434e45
+
+// Standalone hosts retain cells and job revisions between frame callbacks.
+pub fn reserve_instances(list: [Instance],registry: heme.schema.Registry) needs { heme.runtime.Session } {
+    for item in list {
+        let offset = heme.runtime.Session.create(heme.runtime.Cell {})+1
+        for cell in item.graph.frame.cells { let _ = heme.runtime.Session.create(cell) }
+        heme.runtime.Session.publish(INSTANCE_MARKER,offset-1)
+        publish_stages(item.program.nodes,registry,item.graph.frame,offset)
+        for _job in item.graph.reactions { let _ = heme.runtime.Session.create(heme.runtime.Cell {}) }
+    }
+}
+
+pub fn transfer_instances(mut list: Vec<Instance>, mut frame: heme.runtime.Frame, offset: u64, save: bool) {
+    let at = offset
+    for item in mut list {
+        if save { frame.cells[at].revision = if item.loaded { 1 } else { 0 } }
+        else {
+            item.loaded = frame.cells[at].revision != 0
+            let request = frame.cells[at].integers[0]
+            if request != 0 { item.requested = .Some(request == 2) }
+        }
+        at += 1
+        if frame.target_window >= at && frame.target_window-at < item.base {
+            item.stage = .Some(frame.target_window-at)
+        }
+        for cell in mut item.graph.frame.cells {
+            if save { frame.cells[at] = cell } else if item.loaded { cell = frame.cells[at] }
+            at += 1
+        }
+        for job in mut item.graph.reactions {
+            if save { frame.cells[at].revision = job.seen } else if item.loaded { job.seen = frame.cells[at].revision }
+            at += 1
+        }
+    }
+}
+
+priv fn reserve_inputs(sockets: [Socket], owner: u64, id: u64, mut frame: heme.runtime.Frame) {
+    for socket in sockets {
+        if socket.owner == owner && socket.scene == id && socket.input { frame.cells.push(heme.runtime.Cell {}) }
+    }
+}

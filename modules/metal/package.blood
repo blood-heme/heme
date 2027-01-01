@@ -1,0 +1,9 @@
+Package {
+    name: "heme.metal"
+    src: "src"
+    deps: [Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["heme_metal_*"]
+        macos: Link { c_sources: ["native/metal.m"], c_flags: ["-fobjc-arc"], frameworks: ["Metal", "QuartzCore", "Foundation", "CoreText", "CoreGraphics"] }
+    }
+}

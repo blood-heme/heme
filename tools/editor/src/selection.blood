@@ -1,0 +1,87 @@
+namespace heme.editor
+
+@derive(Copy)
+pub struct DragOrigin { pub id: u64, pub x: f32, pub y: f32 }
+
+pub fn select_node(mut s: State, id: u64) {
+    s.selection = [id]
+    focus_node(mut s, id)
+}
+
+pub fn select_with(mut s: State, id: u64, mods: ui.Mods, preserve: bool) {
+    if id == 0 { select_node(mut s, id); return }
+    if mods.cmd || mods.ctrl || mods.shift {
+        s.selection = [n for n in s.selection if n != 0]
+        if s.selection.contains(id) { s.selection = [n for n in s.selection if n != id] }
+        else { s.selection.push(id) }
+        focus_node(mut s, if s.selection.contains(id) { id } else if !s.selection.is_empty() { s.selection[s.selection.len()-1] } else { 0 })
+    } else if preserve && s.selection.contains(id) { focus_node(mut s, id) }
+    else { select_node(mut s, id) }
+}
+
+pub fn selection_roots(s: State) -> Vec<u64> {
+    [n.id for n in s.nodes if n.id != 0 && s.selection.contains(n.id) && !(s.selection.any { other => other != n.id && descendant(s.nodes, n.id, other) })]
+}
+
+pub fn group_selection(mut s: State) {
+    let roots = selection_roots(s)
+    if s.selection.len() < 2 || roots.is_empty() { return }
+    if !(roots.all { id => s.nodes[find_node(s.nodes, id)].graph == s.scope }) { s.report(.Error, "Select nodes from one graph."); return }
+    let members = [n.id for n in s.nodes if (roots.any { root => descendant(s.nodes, n.id, root) })]
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    for root in roots { let node = s.nodes[find_node(s.nodes, root)]; x += node.x; y += node.y }
+    let id = s.next_id
+    s.next_id += 1
+    let name = next_name(s.nodes, "Group")
+    let group = schema_node(s, GROUP_NODE, ROOT, id)
+    group.graph = s.scope
+    group.name = name.clone()
+    group.x = x/roots.len().to_f32()
+    group.y = y/roots.len().to_f32()
+    s.nodes.push(group)
+    s.project.dirty = true
+    for node in mut s.nodes {
+        if members.contains(node.id) && node.graph == s.scope { node.graph = id }
+    }
+    refresh_composites(mut s)
+    select_node(mut s, id)
+    s.context = .None
+    s.gesture = .None
+}
+
+pub fn remove_selection(mut s: State) {
+    let selected = s.selection.clone()
+    for id in selected {
+        if id == 0 || find_node(s.nodes, id) == ROOT { continue }
+        select_node(mut s, id)
+        remove_node(mut s)
+    }
+}
+
+pub fn start_node_drag(mut s: State) {
+    s.drag_origins = [DragOrigin { id: node.id, x: node.x, y: node.y } for node in s.nodes
+        if graph_visible(s, node) && s.selection.contains(node.id)]
+}
+
+pub fn drag_selection(mut s: State, dx: f32, dy: f32) {
+    if dx != 0.0 || dy != 0.0 { s.project.dirty = true }
+    for origin in s.drag_origins {
+        let index = find_node(s.nodes, origin.id)
+        s.nodes[index].x = origin.x+dx
+        s.nodes[index].y = origin.y+dy
+    }
+}
+
+pub fn selection_box(a: ui.canvas.Pt, b: ui.canvas.Pt) -> ui.Rect {
+    ui.Rect { x: std.num.min(a.x, b.x), y: std.num.min(a.y, b.y), w: std.f32.abs(a.x-b.x), h: std.f32.abs(a.y-b.y) }
+}
+
+pub fn marquee_selection(mut s: State, rect: ui.Rect) {
+    s.selection = s.marquee_base.clone()
+    for node in s.nodes {
+        if !graph_visible(s, node) || s.selection.contains(node.id) { continue }
+        let at = graph_node_rect(s, node)
+        if rect.x <= at.x+at.w && rect.x+rect.w >= at.x && rect.y <= at.y+at.h && rect.y+rect.h >= at.y { s.selection.push(node.id) }
+    }
+}

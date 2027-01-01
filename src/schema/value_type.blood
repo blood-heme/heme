@@ -1,0 +1,69 @@
+namespace heme.schema
+
+@derive(std.Json)
+pub struct Presentation {
+    pub empty_label: str = ""
+    pub options: Vec<str> = []
+    pub editor: str = ""
+    pub units: str = ""
+    pub description: str = ""
+    pub icon: str = ""
+    pub columns: u64 = 0
+    pub precision: i64 = -1
+    pub port_color: Option<u32> = .None
+}
+
+@derive(std.Json)
+pub struct TypeInfo {
+    pub source: str
+    pub id: str
+    pub label: str
+    pub base: str = ""
+    pub accept_base: bool = false
+    pub display: Presentation = Presentation {}
+    pub members: Vec<Hint> = []
+}
+
+@deriver(derive_type, attrs: InspectAttrs, uses: [decode_contract])
+pub trait ValueType { fn contract() -> Type from {} }
+
+pub fn decode_contract(data: str) -> Type {
+    let info = std.json.decode<TypeInfo>(data) ?? return Type { id: "",label: "" }
+    Type { source: info.source.clone(),id: info.id.clone(),label: info.label.clone(),base: info.base.clone(),accept_base: info.accept_base,
+        display: info.display.clone(),members: info.members.clone() }
+}
+
+pub fn presentation(a: Vec<std.meta.AttrArg>,name: str) -> Presentation fails { std.meta.Refused } {
+    let columns = std.meta.attr_int(a,"columns",0)?
+    let precision = std.meta.attr_int(a,"precision",-1)?
+    if columns < 0 || precision < -1 || precision > 15 { fail std.meta.Refused { field: name.clone(),reason: "invalid layout or precision" } }
+    let result = Presentation { empty_label: std.meta.attr_str(a,"empty_label","")?, editor: std.meta.attr_str(a,"editor","")?,units: std.meta.attr_str(a,"units","")?,
+        description: std.meta.attr_str(a,"description","")?,icon: std.meta.attr_str(a,"icon","")?,columns: columns.to_u64(),precision }
+    if std.meta.has_attr(a,"port_color")? {
+        let color = std.meta.attr_int(a,"port_color",0)?
+        if color < 0 || color > 16777215 { fail std.meta.Refused { field: name.clone(),reason: "expected an RGB color" } }
+        result.port_color = .Some(color.to_u32())
+    }
+    result
+}
+
+pub fn derive_type(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let a = std.meta.def_attrs(s,s.target)
+        let name = s.defs[s.target.id].name.clone()
+        let info = TypeInfo { source: s.defs[s.target.id].path.clone(),id: std.meta.attr_str(a,"id",s.defs[s.target.id].path)?,label: std.meta.attr_str(a,"label",name)?,
+            base: std.meta.attr_str(a,"base","")?,accept_base: std.meta.attr_bool(a,"accept_base")?,
+            display: presentation(a,name)?,members: if std.meta.attr_bool(a,"opaque")? { [] } else { inspect_fields(s,true)? } }
+        if info.id.is_empty() || info.id == info.base || (info.accept_base && info.base.is_empty()) {
+            return .Refuse { field: name.clone(),reason: "invalid type identity or base" }
+        }
+        let options = std.meta.attr_str(a,"choices","")?
+        if !options.is_empty() {
+            for label in options.split("|") { info.display.options.push(label.clone()) }
+        }
+        let b = std.meta.builder(s)
+        let json = std.meta.str_lit(mut b,std.json.encode(info))
+        let body = std.meta.fn_call(mut b,s.uses[0],[std.meta.read_arg(json)])
+        std.meta.emit_one(b,"contract",.Default,body)
+    } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}

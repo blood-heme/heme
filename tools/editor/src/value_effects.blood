@@ -1,0 +1,22 @@
+namespace heme.editor
+
+pub service ValueEffects {
+    fn run(reference: FieldRef, name: str, data: heme.schema.Value, mut state: State)
+}
+
+pub layer BuiltinValueEffects: ValueEffects needs { std.sys.Fs, std.Unsafe, heme.runtime.Storage, FilePicker } {
+    fn run(reference: FieldRef, name: str, data: heme.schema.Value, mut state: State) {
+        if name == "heme.font.import" { import_font(mut state); return }
+        if name == "heme.texture2d.replace_resource" {
+            let resource = data.decode<heme.schema.TextureValue>() ?? return
+            replace_texture_resource(mut state, resource.cell)
+        } else if name == "heme.texture2d.open" { open_texture(mut state, reference, false) }
+        else if name == "heme.texture2d.replace" { open_texture(mut state, reference, true) }
+        else if name == "heme.texture2d.copy" { copy_texture(mut state, reference); state.preview.render() }
+        else if name == "heme.texture2d.new" {
+            let texture = create_texture(mut state, "Texture", "", heme.png.TextureData { texture: heme.types.Texture { width: 1, height: 1 }, pixels: [0u32] }) ?? return
+            let _ = write_field(mut state, reference, texture_value(texture))
+            state.preview.render()
+        }
+    }
+}

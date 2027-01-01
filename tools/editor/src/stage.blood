@@ -1,0 +1,70 @@
+namespace heme.editor
+
+// A real stage owns its own window capability. Other nodes can point at it.
+pub fn select_stage(mut s: State, preferred: u64) {
+    let selected = ROOT
+    for node in s.nodes {
+        if node.cell == ROOT { continue }
+        if node.window is .Some(access) && access(node.cell,s.preview.graph.frame).cell == node.cell {
+            if selected == ROOT || node.cell == preferred { selected = node.cell }
+        }
+    }
+    s.preview.window = heme.Window.from_cell(selected)
+    s.preview.graph.frame.target_window = selected
+    s.preview.renderer = heme.Renderer2D.from_cell(ROOT,s.preview.graph.frame)
+    for pass in s.preview.passes {
+        let renderer = heme.Renderer2D.from_cell(pass.context,s.preview.graph.frame)
+        if renderer.window(s.preview.graph.frame).cell == selected { s.preview.renderer = renderer; break }
+    }
+    refresh_studio(mut s)
+}
+
+pub fn refresh_studio(mut s: State) {
+    s.preview.studio.clear()
+    if s.preview.window.cell != ROOT { return }
+    let inputs = heme.renderer_description(ROOT,s.preview.graph.frame).ports
+    for node in s.nodes {
+        if node.composite || node.unavailable { continue }
+        for p in node.ports {
+            if p.input || p.cell == ROOT { continue }
+            for input in inputs {
+                if input.input && input.kind == p.kind && (p.association.is_some() || input.association.is_some()) {
+                    s.preview.studio.push(p.clone())
+                    break
+                }
+            }
+        }
+    }
+}
+
+// Build a temporary render target from compatible outputs. No scratch cell,
+// attachment or driver is ever inserted in the authored graph.
+pub fn render_studio(mut preview: Preview) {
+    if preview.studio.is_empty() {
+        if preview.graph.frame.recording { heme.runtime.begin_pass(mut preview.graph.frame.commands,640,400,heme.types.rgba(18,20,30,255)) }
+        return
+    }
+    let frame = preview.graph.frame.clone()
+    let window = frame.cells.len()
+    let stage = heme.runtime.Cell {}
+    stage.integers[0] = 640; stage.integers[1] = 400
+    frame.cells.push(stage)
+    let pass = heme.runtime.Cell {}
+    pass.integers[0] = heme.types.rgba(18,20,30,255).to_u64()
+    pass.integers[1] = window; pass.integers[2] = ROOT; pass.integers[3] = window+2
+    frame.cells.push(pass); frame.cells.push(heme.runtime.Cell {})
+    frame.target_window = window
+    let renderer = heme.renderer_description(window+1,frame)
+    for output in preview.studio {
+        if output.cell >= window { continue }
+        for input in renderer.ports {
+            if !input.input || input.kind != output.kind { continue }
+            if input.association is .Some(policy) { let attach = policy.connect; attach(output.cell,input.cell,mut frame) }
+            else if output.association is .Some(policy) { let attach = policy.connect; attach(output.cell,input.cell,mut frame) }
+        }
+    }
+    let invoke = renderer.preview ?? return
+    let _ = invoke(0,window+1,mut frame)
+    preview.graph.frame.commands = move frame.commands
+    preview.graph.frame.pixels = move frame.pixels
+}

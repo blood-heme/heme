@@ -1,0 +1,14 @@
+Package {
+    name: "heme.inline_blood"
+    version: "0.1.0"
+    entry: "heme.inline_blood.entry"
+    src: "src"
+    ffi: Ffi { symbols: ["heme_module_*"] }
+    deps: [
+        Dep { name: "heme.bloodscript", source: .Path { path: "runtime" }, allow_ffi: true },
+        Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true },
+        Dep { name: "heme.editor", source: .Path { path: "../../tools/editor" }, allow_ffi: true },
+        Dep { name: "heme.modules", source: .Path { path: "../../modules/native-modules" }, allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

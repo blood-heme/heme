@@ -1,0 +1,161 @@
+namespace heme.script
+
+pub const TAG: u64 = 0x48454d4553435254
+pub const LIBRARY: str = "heme.scripts"
+@derive(std.Json)
+pub struct Slot { pub name: str, pub role: str, pub initial: heme.schema.Value }
+@derive(std.Json)
+pub struct Asset { pub provided: Vec<str> = [], pub name: str, pub kind: str, pub source: str, pub slots: Vec<Slot> }
+pub struct Language {
+    pub compiler: str = ""
+    pub label: str
+    pub example: str
+    pub inspect: fn(str) -> Result<Vec<Slot>,str>
+    pub run: fn(Asset,str,f64,mut Vec<heme.schema.Value>,mut u64) -> Option<str>
+    pub backup: fn(u64) -> u64
+    pub release: fn(u64)
+    pub restore: fn(u64,u64)
+}
+
+pub fn library(resources: [heme.scene.Resource]) -> Vec<Asset> {
+    for item in resources { if item.kind == LIBRARY { return item.data.decode<Vec<Asset>>() ?? [] } }
+    []
+}
+
+pub fn asset(cell: u64, frame: heme.runtime.Frame) -> Option<Asset> {
+    if cell >= frame.cells.len() { return .None }
+    let id = frame.cells[cell].integers[0]
+    if id == 0 || id > frame.scripts.len() { return .None }
+    .Some(frame.scripts[id-1].clone())
+}
+
+// Cell addresses survive scene serialization and transactional frame retries.
+// Keep the field identity separate from its payload for edits and reordering.
+priv fn identity(slot: Slot) -> u64 {
+    let key = "${slot.role}:${slot.name}:${slot.initial.type_id}"
+    let hash = 1u64
+    for i in 0..key.len() { hash = (hash*131+key.byte(i).to_u64())%4294967291 }
+    hash
+}
+
+pub fn store(mut cell: heme.runtime.Cell, data: str) -> bool {
+    if data.len() > cell.bytes.len() { return false }
+    cell.integers[4] = data.len()
+    for i in 0..data.len() { cell.bytes[i] = data.byte(i) }
+    cell.revision += 1
+    true
+}
+
+pub fn payload(cell: heme.runtime.Cell) -> str {
+    let size = std.num.min(cell.integers[4],256u64)
+    std.text.from_utf8([cell.bytes[i] for i in 0..size]) ?? ""
+}
+
+pub fn prepare(cell: u64, mut frame: heme.runtime.Frame) {
+    let code = asset(cell,frame) ?? return
+    let root = frame.cells[cell]
+    let base = root.integers[1]
+    let count = root.integers[2]
+    let old: Vec<heme.runtime.Cell> = []
+    if base > cell && base <= frame.cells.len() && count <= frame.cells.len()-base {
+        for i in 0..count {
+            let item = frame.cells[base+i]
+            if item.integers[0] != cell || item.integers[1] != i { break }
+            old.push(item)
+        }
+    }
+    let start = if old.len() >= code.slots.len() { base } else { frame.cells.len() }
+    for i in 0..code.slots.len() {
+        let slot = code.slots[i]
+        let key = identity(slot)
+        let data = slot.initial.data.clone()
+        if slot.role == "properties" {
+            for prev in old { if prev.integers[2] == key { data = payload(prev); break } }
+        }
+        let item = heme.runtime.Cell {}
+        item.integers[0] = cell
+        item.integers[1] = i
+        item.integers[2] = key
+        let _ = store(mut item,data)
+        if start+i == frame.cells.len() { frame.cells.push(item) } else { frame.cells[start+i] = item }
+    }
+    frame.cells[cell].integers[14] = TAG
+    frame.cells[cell].integers[1] = start
+    frame.cells[cell].integers[2] = code.slots.len()
+    frame.cells[cell].integers[3] = 0
+    frame.cells[cell].integers[4] = 0
+}
+
+pub fn read(cell: u64, index: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
+    let empty = heme.schema.text_value("")
+    let code = asset(cell,frame) ?? return empty
+    let slot = code.slots.get_cloned(index) ?? return empty
+    let base = frame.cells[cell].integers[1]
+    if base >= frame.cells.len() || index >= frame.cells.len()-base { return slot.initial.clone() }
+    heme.schema.Value { type_id: slot.initial.type_id.clone(),data: payload(frame.cells[base+index]) }
+}
+
+pub fn status(cell: u64, _index: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
+    heme.schema.text_value(payload(frame.cells[cell]))
+}
+
+pub fn dispatch(language: Language, cell: u64, event: str, delta: f64, mut frame: heme.runtime.Frame) {
+    let code = asset(cell,frame) ?? return
+    let base = frame.cells[cell].integers[1]
+    if base > frame.cells.len() || code.slots.len() > frame.cells.len()-base { return }
+    let values = [heme.schema.Value { type_id: code.slots[i].initial.type_id.clone(),data: payload(frame.cells[base+i]) } for i in 0..code.slots.len()]
+    let run = language.run
+    let before = frame.cells[cell].live
+    let journal = frame.transactional && (before == 0 || !(frame.changes.any { c => c.live == before }))
+    let backup = language.backup
+    let saved = if journal && before != 0 { backup(before) } else { 0u64 }
+    let error = run(code,event,delta,mut values,mut frame.cells[cell].live).clone()
+    let live = frame.cells[cell].live
+    if journal && live != 0 {
+        frame.changes.push(Change { live,saved,restore: language.restore,release: language.release })
+    }
+    if event == "onUnload" && live != 0 {
+        if frame.transactional {
+            for change in mut frame.changes { if change.live == live { change.closing = true } }
+        } else { let release = language.release; release(live) }
+        frame.cells[cell].live = 0
+    }
+    if (values.any { v => v.data.len() > 256 }) { error = .Some("Script value exceeds cell capacity") }
+    if error is .Some(message) {
+        if !store(mut frame.cells[cell],message) { let _ = store(mut frame.cells[cell],"Script error (message exceeds cell capacity)") }
+        return
+    }
+    if values.len() != code.slots.len() { return }
+    frame.cells[cell].integers[4] = 0
+    for i in 0..values.len() {
+        if values[i].data != payload(frame.cells[base+i]) { let _ = store(mut frame.cells[base+i],values[i].data) }
+    }
+    frame.cells[cell].revision += 1
+}
+
+pub fn load(language: Language, cell: u64, mut frame: heme.runtime.Frame) {
+    if frame.cells[cell].integers[3] != 0 { return }
+    frame.cells[cell].integers[3] = 1
+    dispatch(language,cell,"onLoad",0.0,mut frame)
+}
+
+pub fn change(language: Language, cell: u64, index: u64, mut frame: heme.runtime.Frame, value: heme.schema.Value) -> bool {
+    let code = asset(cell,frame) ?? return false
+    let slot = code.slots.get_cloned(index) ?? return false
+    if slot.initial.type_id != value.type_id || slot.role == "outputs" { return false }
+    let base = frame.cells[cell].integers[1]
+    if base >= frame.cells.len() || index >= frame.cells.len()-base { return false }
+    if payload(frame.cells[base+index]) == value.data { return true }
+    load(language,cell,mut frame)
+    if !store(mut frame.cells[base+index],value.data) { return false }
+    dispatch(language,cell,slot.name,0.0,mut frame)
+    true
+}
+
+pub fn fingerprint(item: heme.script.Asset) -> str {
+    let key = ""
+    let data = std.json.encode(item.source)
+    data.push(std.json.encode(item.slots))
+    std.enc.push_hex(mut key,std.hash.blake3(std.bytes.of_str(data)),32)
+    key
+}

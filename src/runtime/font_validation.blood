@@ -1,0 +1,21 @@
+namespace heme
+
+priv fn big_endian(word: u32) -> u64 {
+    (((word & 255)<<24) | ((word & 0xff00)<<8) | ((word>>8)&0xff00) | (word>>24)).to_u64()
+}
+
+// Check the SFNT directory before invoking either platform parser.
+pub fn valid_font(source: [u32]) -> bool {
+    if source.len() < 5 || source.len() > FONT_WORDS || source[0] != FONT_SOURCE { return false }
+    let bytes = source[1].to_u64()
+    if bytes < 12 || 2+(bytes+3)/4 != source.len() { return false }
+    if source[2] != 256 && source[2] != 0x4f54544f { return false }
+    let tables = big_endian(source[3]) >> 16
+    if tables == 0 || tables > 4095 || tables > (bytes-12)/16 { return false }
+    for i in 0..tables {
+        let offset = big_endian(source[7+i*4])
+        let length = big_endian(source[8+i*4])
+        if offset < 12+16*tables || offset > bytes || length > bytes-offset { return false }
+    }
+    true
+}

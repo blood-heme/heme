@@ -1,0 +1,73 @@
+namespace heme.editor
+
+pub fn bind_field(mut s: State, source: FieldRef, target: FieldRef, explicit: bool = false) -> bool {
+    let source = canonical_field(s, source)
+    let target = canonical_field(s, target)
+    if monitored(s,source) { return false }
+    let .Some(from) = read_field(s, source) else { return false }
+    let .Some(to) = read_field(s, target) else { return false }
+    let kind = destination_type(s,target,to)
+    let .Some(conversion) = heme.schema.resolve_conversion(from.type_id,kind,s.catalog.types,explicit) else { s.report(.Error, "These fields have different types."); return false }
+    let .Some(converted) = conversion.apply(from,kind) else { s.report(.Error, "These fields have different types."); return false }
+    if !accepts_field_value(s, target, converted) { s.report(.Error, "Position targets cannot form a cycle."); return false }
+    if !s.bindings.bind(source, target, fields_overlap, explicit) { s.report(.Error, "This binding would create a cycle."); return false }
+    resolve_binding(mut s,source,target,from.type_id,kind,conversion)
+    remove_inactive_binding(mut s, target)
+    s.project.dirty = true
+    apply_field_bindings(mut s)
+    s.report(.Notice, "Linked ${field_name(s, source)} to ${field_name(s, target)}.")
+    true
+}
+
+pub fn unbind_field(mut s: State, target: FieldRef) {
+    let target = canonical_field(s, target)
+    let linked = binding_source(s, target).is_some()
+    s.bindings.unbind(target, fields_overlap)
+    s.live_bindings = [b.clone() for b in s.live_bindings if !fields_overlap(b.target,target)]
+    remove_inactive_binding(mut s, target)
+    if linked { s.project.dirty = true }
+    if linked { s.report(.Notice, "Unlinked ${field_name(s, target)}.") }
+}
+
+pub fn apply_field_bindings(mut s: State) {
+    if s.monitor.mode == .Off { apply_fields<heme.runtime.Direct>(mut s) }
+    else { apply_fields<heme.runtime.Observer>(mut s) }
+}
+
+priv fn apply_fields<T: heme.runtime.Tap>(mut s: State) {
+    let changed = false
+    for _round in 0..s.live_bindings.len()+1 {
+        let updated = false
+        for i in 0..s.live_bindings.len() {
+            let rebuild = s.live_bindings[i].interface_change
+            let applied = run_binding(mut s,i) ?? continue
+            if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() { monitor_binding(mut s,i,applied) }
+            if applied {
+                if rebuild { return }
+                updated = true
+            }
+        }
+        changed = changed || updated
+        if !updated { break }
+    }
+    if apply_parameter_links(mut s) || changed { s.preview.render() }
+}
+
+pub fn binding_source(s: State, target: FieldRef) -> Option<FieldRef> {
+    let target = canonical_field(s, target)
+    for link in s.bindings.links { if fields_overlap(link.target, target) { return .Some(link.source) } }
+    if inactive_binding(s, target) is .Some(link) { return .Some(FieldRef { node: link.source.node, part: .Name }) }
+    .None
+}
+
+pub fn compatible_fields(s: State, target: FieldRef, only_node: Option<u64>, explicit: bool = false) -> Vec<FieldRef> {
+    let sources: Vec<FieldRef> = []
+    for node in s.nodes {
+        if only_node is .Some(id) && id != node.id { continue }
+        for source in node_fields(node) {
+            if !field_visible(node,source,"inspector") && !field_visible(node,source,"editor") { continue }
+            if can_bind_field(s, source, target,explicit) { sources.push(source) }
+        }
+    }
+    sources
+}

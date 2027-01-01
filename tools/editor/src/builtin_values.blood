@@ -1,0 +1,61 @@
+namespace heme.editor
+
+pub fn register_builtin_values(mut catalog: Catalog) {
+    register_texture_values(mut catalog)
+    let _ = catalog.register_value(ValueType { id: "heme.control.tick", label: "Tick", draw: empty_value_view, port_summary: .Some(tick_summary) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.choice", label: "Choice", draw: choice_control, draw_popup: .Some(choice_menu), on_event: .Some(pick_popup_value), field_id: .Some(leaf_field_id) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.bool", label: "Boolean", draw: draw_bool, field_id: .Some(leaf_field_id) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.number",label: "Number",describe: .Some(numeric_summary),
+        draw: draw_builtin_leaf,field_id: .Some(leaf_field_id),wheel: .Some(builtin_number_wheel),on_event: .Some(builtin_value_event) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.vector",label: "Vector",describe: .Some(numeric_summary),
+        draw: empty_value_view,compound: true,on_event: .Some(builtin_value_event) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.color", describe: .Some(color_summary), preview: .Some(color_preview), label: "Color", draw: draw_color_value, field_id: .Some(color_field_id), on_event: .Some(builtin_value_event), draw_popup: .Some(draw_builtin_color_popup) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.text", label: "Text", draw: draw_builtin_leaf, field_id: .Some(leaf_field_id), on_event: .Some(builtin_value_event) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.target", label: "PositionTarget?", draw: draw_target, on_event: .Some(builtin_value_event) })
+}
+
+pub fn draw_builtin_leaf(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let current = read_field(s, reference) ?? return
+    let default_text = if extension_field(s, reference) is .Some(field) { field.current_text(s.nodes[find_node(s.nodes, reference.node)].cell, s.preview.graph.frame) } else { current.text() ?? current.data.clone() }
+    let display = if extension_field(s,reference) is .Some(field) { s.catalog.presentation(field) } else { heme.schema.Presentation {} }
+    if display.precision >= 0 && current.number() is .Some(n) { default_text = display_number(n,display.precision) }
+    let text = s.editor_data.lookup(reference) ?? default_text
+    let read_only = if extension_field(s, reference) is .Some(field) { field.read_only } else { false }
+    v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !display.units.is_empty() { v.text("units",display.units,st.muted) }
+        if !bound_input(s, reference, "value", field_name(s, reference), 26.0, mut v, st) {
+            let base = field_style(s, reference, mut v, st)
+            let style = if current.number().is_some() {
+                let numeric = v.lookup_style(base)
+                numeric.font = ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
+                v.style(numeric)
+            } else { base }
+            if read_only {
+                v.text_field("value", field_name(s, reference), ui.TextField { read_only: true, value: text }, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style }) { move _value => .Noop }
+            } else {
+                v.field("value", field_name(s, reference), text, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style }) { move value => .EditorEvent { reference, name: "text", data: text_value(value) } }
+            }
+            field_input_drag(s, reference, mut v)
+            if current.number().is_some() && !read_only {
+                v.on_key(.Up, ui.Mods {}, .WheelValue { reference, dy: -1.0, precise: false, mods: ui.Mods {} })
+                v.on_key(.Down, ui.Mods {}, .WheelValue { reference, dy: 1.0, precise: false, mods: ui.Mods {} })
+            }
+        }
+        binding_handle(s, reference, mut v, st)
+    }
+}
+
+pub fn builtin_value_event(mut s: State, reference: FieldRef, name: str, data: heme.schema.Value) {
+    if name == "select" {
+        s.value_popup = .None
+        let _ = write_field(mut s,reference,data)
+        return
+    }
+    if name != "text" { return }
+    let text = data.text() ?? return
+    s.editor_data.insert(reference, text.clone())
+    let current = read_field(s, reference) ?? return
+    let value = if current.type_id == TEXT_VALUE { text_value(text) }
+        else { heme.schema.Value { type_id: current.type_id.clone(), data: text.clone() } }
+    if write_field(mut s, reference, value) || read_field(s, reference) == .Some(value) { let _ = s.editor_data.remove(reference) }
+}

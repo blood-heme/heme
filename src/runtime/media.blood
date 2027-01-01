@@ -1,0 +1,72 @@
+namespace heme
+
+pub const INPUT_TAG: u64 = 0x48454d45494e5054
+pub const TONE_TAG: u64 = 0x48454d45544f4e45
+
+pub fn register_media(mut registry: schema.Registry) {
+    register_actions(mut registry)
+    register_effects(mut registry)
+    let _ = registry.register(schema.NodeType { id: "heme.input", label: "Input", category: "Input", cells: 1, describe: input_description, construct: .Some(make_input) })
+    let _ = registry.register(schema.NodeType { id: "heme.tone", label: "Tone", category: "Audio", cells: 1, describe: tone_description, construct: .Some(make_tone) })
+}
+
+priv fn make_input(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let data = runtime.Cell {}
+    data.integers[15] = INPUT_TAG
+    .Ok(schema.Blueprint { node: input_description(c.frame.cells.len(),c.frame), cells: [data] })
+}
+priv fn input_description(cell: u64, _frame: runtime.Frame) -> schema.Description {
+    signal_node(cell,"heme.input","Input",[],["Pointer X","Pointer Y","Pressed","Last Key"],object_read)
+}
+priv fn make_tone(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let data = runtime.Cell {}
+    data.integers[15] = TONE_TAG
+    data.numbers[0] = 440.0
+    .Ok(schema.Blueprint { node: tone_description(c.frame.cells.len(),c.frame), cells: [data] })
+}
+priv fn tone_description(cell: u64, _frame: runtime.Frame) -> schema.Description {
+    let node = signal_node(cell,"heme.tone","Tone",["Frequency","Gain"],[],object_read)
+    for i in 0..2 {
+        node.properties[i].input.field.min = .Some(0.0)
+        node.properties[i].input.field.max = if i == 0 { .Some(20000.0) } else { .Some(1.0) }
+    }
+    node.properties[1].input.field.step = 0.01
+    node
+}
+
+// Opt-in input storage for interactive surfaces. Preserve a quick press
+// until its driver runs, even if release arrives during the same tick.
+pub const POINTER_TAG: u64 = 0x48454d4550545245
+
+pub fn surface_input(mut frame: runtime.Frame,window: u64,x: f64,y: f64,down: f64,key: f64) {
+    for i in 0..frame.cells.len() {
+        if frame.cells[i].integers[14] == POINTER_TAG && window != schema.ROOT {
+            let owner = frame.cells[i].integers[1]
+            if owner >= frame.cells.len() { continue }
+            let pass = frame.cells[owner]
+            if pass.integers[1] != window && !frame.presentations.contains((pass.integers[3],window)) { continue }
+        }
+        input_event(mut frame.cells[i],x,y,down,key)
+    }
+}
+
+pub fn input_event(mut data: runtime.Cell, x: f64, y: f64, pressed: f64, key: f64) {
+    if data.integers[14] == POINTER_TAG {
+        if x >= 0.0 || pressed == 0.0 {
+            data.numbers[14] = x
+            data.numbers[15] = y
+        }
+        if pressed > 0.0 && (data.integers[12]&1) == 0 {
+            data.integers[12] |= 3
+            data.integers[13] = x.to_f32().to_bits().to_u64() | (y.to_f32().to_bits().to_u64()<<32)
+        }
+        if pressed == 0.0 { data.integers[12] &= 6 }
+        if key == 13.0 || key == 32.0 { data.integers[12] |= 4 }
+        return
+    }
+    if data.integers[15] != INPUT_TAG { action_event(mut data,x,y,pressed,key); return }
+    if x >= 0.0 { data.numbers[0] = x; data.numbers[1] = y }
+    if pressed >= 0.0 { data.numbers[2] = pressed }
+    if key >= 0.0 { data.numbers[3] = key }
+    data.revision += 1
+}

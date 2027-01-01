@@ -1,0 +1,104 @@
+namespace heme.editor
+
+pub fn Port.title(port: Port) -> str { if port.label.is_empty() { port.name.clone() } else { port.label.clone() } }
+
+pub fn port_hint(port: Port) -> str {
+    let label = if port.type_label.is_empty() { port.kind.clone() } else { port.type_label.clone() }
+    if port.input && port.many { "$label[]" } else { label }
+}
+
+@derive(Copy)
+pub struct Association {
+    pub connect: fn(u64, u64, mut heme.runtime.Frame)
+    pub disconnect: fn(u64, u64, mut heme.runtime.Frame)
+}
+
+pub struct Port {
+    pub surface: bool = false
+    pub label: str = ""
+    pub name: str
+    pub input: bool
+    pub kind: str
+    pub type_label: str = ""
+    pub color: u32 = 0x8bb8b3
+    pub cell: u64
+    pub binding: Option<Endpoint> = .None
+    pub many: bool = false
+    pub exclusive: bool = false
+    pub association: Option<Association> = .None
+    pub invoke: Option<fn(u64, u64, mut heme.runtime.Frame) -> bool> = .None
+}
+
+@derive(Copy, Eq)
+pub struct Endpoint { pub node: u64, pub port: u64 }
+
+@derive(Copy)
+pub struct Edge { pub source: Endpoint, pub target: Endpoint }
+
+pub fn port_at(s: State, endpoint: Endpoint) -> Port {
+    s.nodes[find_node(s.nodes, endpoint.node)].ports[endpoint.port].clone()
+}
+
+pub fn connect(mut s: State, from: Endpoint, to: Endpoint) {
+    let source = resolve_endpoint(s, from)
+    let target = resolve_endpoint(s, to)
+    if s.nodes[find_node(s.nodes, source.node)].unavailable || s.nodes[find_node(s.nodes, target.node)].unavailable { return }
+    let output = port_at(s, source).clone()
+    let input = port_at(s, target).clone()
+    if output.input || !input.input || (output.kind != input.kind && input.kind != heme.schema.ANY_VALUE) { return }
+    if passive_port(s,target) {
+        disconnect(mut s,target)
+        s.edges.push(Edge { source,target })
+        s.project.dirty = true
+        refresh_composites(mut s)
+        return
+    }
+    let policy = if input.association.is_some() { input.association } else { output.association }
+    if policy.is_none() && input.invoke.is_none() { return }
+    if !input.many { disconnect(mut s, target) }
+    for edge in s.edges.clone() {
+        if (output.exclusive && edge.source == source && !passive_port(s,edge.target))
+            || (edge.source == source && edge.target == target) { disconnect_edge(mut s, edge) }
+    }
+    if policy is .Some(association) {
+        let attach = association.connect
+        attach(output.cell, input.cell, mut s.preview.graph.frame)
+    } else {
+        let .Some(invoke) = input.invoke else { return }
+        if input.surface { s.preview.graph.frame.presentations.push((output.cell,input.cell)) }
+        s.preview.graph.reactions.push(heme.runtime.Job { source: output.cell, context: input.cell, invoke })
+    }
+    s.edges.push(Edge { source, target })
+    s.project.dirty = true
+    s.preview.render()
+    refresh_composites(mut s)
+}
+
+pub fn disconnect(mut s: State, endpoint: Endpoint) {
+    let target = resolve_endpoint(s, endpoint)
+    for edge in s.edges.clone() { if edge.target == target { disconnect_edge(mut s, edge) } }
+}
+
+pub fn disconnect_edge(mut s: State, edge: Edge) {
+    let output = port_at(s, edge.source)
+    let input = port_at(s, edge.target)
+    let available = !s.nodes[find_node(s.nodes, edge.source.node)].unavailable && !s.nodes[find_node(s.nodes, edge.target.node)].unavailable
+    let policy = if input.association.is_some() { input.association } else { output.association }
+    if passive_port(s,edge.target) {  }
+    else if available && policy is .Some(association) { let detach = association.disconnect; detach(output.cell, input.cell, mut s.preview.graph.frame) }
+    else {
+        if input.surface {
+            s.preview.graph.frame.presentations = [p for p in s.preview.graph.frame.presentations if p != (output.cell,input.cell)]
+        }
+        s.preview.graph.reactions = [j for j in s.preview.graph.reactions if !(j.source == output.cell && j.context == input.cell)]
+    }
+    s.edges = [e for e in s.edges if !(e.source == edge.source && e.target == edge.target)]
+    s.project.dirty = true
+    s.preview.render()
+    refresh_composites(mut s)
+}
+
+pub fn passive_port(s: State, target: Endpoint) -> bool {
+    let node = s.nodes[find_node(s.nodes,target.node)]
+    s.catalog.node(node.kind) is .Some(info) && info.editor_only
+}

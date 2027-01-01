@@ -1,0 +1,25 @@
+namespace heme.animation
+
+test "tween reverses from its current phase and finishes only once" {
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), cells: [heme.runtime.Cell {},heme.runtime.Cell {}],delta: 0.25,texels: [],pixels: [] }
+    frame.cells[0].numbers[1] = 8.0
+    frame.cells[0].numbers[2] = 1.0
+    assert start(0,0,mut frame)
+    assert step(0,0,mut frame)
+    assert tween_value(0,0,frame).number() == .Some(1.25)
+    assert reverse(0,0,mut frame)
+    assert tween_value(0,0,frame).number() == .Some(1.25)
+    assert step(0,0,mut frame)
+    assert !step(0,0,mut frame)
+    assert frame.cells[1].revision == 1
+    assert tween_value(0,0,frame).number() == .Some(0.0)
+    frame.cells[0].numbers[2] = 0.0
+    assert start(0,0,mut frame)
+    assert frame.cells[1].revision == 2
+    assert tween_value(0,0,frame).number() == .Some(8.0)
+    assert reset(0,0,mut frame)
+    assert frame.cells[1].revision == 2
+    assert lerp_value(0,0,frame).number() == .Some(0.0)
+    frame.cells[0].numbers[2] = 1.5
+    assert lerp_value(0,0,frame).number() == .Some(12.0)
+}

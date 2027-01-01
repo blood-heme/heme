@@ -1,0 +1,11 @@
+[package]
+name = "heme_naga"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+naga = { version = "0.14.2", features = ["validate", "wgsl-in", "msl-out", "wgsl-out"] }
+serde_json = "1"

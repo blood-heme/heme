@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "modules/*", "tools/*", "examples/shared/*", "examples/01. Display Sprite"]
-    toolchain: "0.0.24"
+    members: [".", "modules/*", "stdlib/*", "contrib/*", "contrib/blood-script/runtime", "tools/*", "examples/shared/*", "examples/01. Display Sprite"]
+    toolchain: "0.0.30"
 }

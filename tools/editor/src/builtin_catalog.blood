@@ -1,0 +1,30 @@
+namespace heme.editor
+
+pub const TICK_TYPE: str = "heme.tick"
+pub const FRAME_TYPE: str = "heme.frame"
+pub const SPRITE_TYPE: str = heme.RENDERABLE_VALUE
+pub const GROUP_NODE: str = heme.schema.GROUP_NODE
+pub const WINDOW_NODE: str = heme.WINDOW_NODE
+pub const RENDERER_NODE: str = heme.RENDERER_NODE
+pub const SPRITE_NODE: str = heme.SPRITE_NODE
+pub const TIMER_NODE: str = heme.TIMER_NODE
+
+pub fn builtin_catalog() -> Catalog {
+    let catalog = Catalog {}
+    let registry = heme.schema.Registry.new()
+    heme.register_builtins(mut registry)
+    catalog.register_nodes(registry)
+    let _ = heme.editor.transform.register(mut catalog)
+    register_builtin_values(mut catalog)
+    register_texture_resources(mut catalog)
+    register_material_resources(mut catalog)
+    register_shader_resources(mut catalog)
+    register_scenes(mut catalog)
+    register_render_settings(mut catalog)
+    register_surface_assets(mut catalog)
+    catalog
+}
+
+pub layer BuiltinConstructors: heme.schema.Constructors needs { std.Unsafe, heme.runtime.Storage } {
+    fn create(kind: str, context: heme.schema.Context) -> Result<heme.schema.Blueprint, str> { provide { heme.BuiltinNodes } { heme.schema.Constructors.create(kind, context) } }
+}

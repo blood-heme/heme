@@ -1,0 +1,99 @@
+namespace heme
+
+pub const NINE_NODE: str = "heme.nine_slice2d"
+pub const NINE_TAG: u64 = 0x48454d45534c4943
+pub const SOLID_PATCH: u32 = 0xfffffffd
+
+@derive(Copy,Eq)
+pub enum SliceMode { Stretch, Tile, Hidden }
+
+@derive(Copy,schema.Inspect)
+pub struct SliceStyle {
+    @schema.Inspect(key: "Width", group: "Size", slot: 7, integer: true, min: 0, max: 4294967295)
+    pub width: f64 = 160.0
+    @schema.Inspect(key: "Height", group: "Size", slot: 8, integer: true, min: 0, max: 4294967295)
+    pub height: f64 = 56.0
+    @schema.Inspect(key: "Nine Slice", group: "Slicing", slot: 6)
+    pub sliced: bool = true
+    @schema.Inspect(key: "Left", group: "Insets", slot: 9, integer: true, min: 0, max: 4294967295)
+    pub left: f64 = 8.0
+    @schema.Inspect(key: "Top", group: "Insets", slot: 10, integer: true, min: 0, max: 4294967295)
+    pub top: f64 = 8.0
+    @schema.Inspect(key: "Right", group: "Insets", slot: 11, integer: true, min: 0, max: 4294967295)
+    pub right: f64 = 8.0
+    @schema.Inspect(key: "Bottom", group: "Insets", slot: 12, integer: true, min: 0, max: 4294967295)
+    pub bottom: f64 = 8.0
+    @schema.Inspect(key: "Border Scale", group: "Insets", slot: 13, minimum: "0.01", max: 4294967295, step: "0.1")
+    pub border_scale: f64 = 1.0
+    @schema.Inspect(key: "Edges", group: "Fill", slot: 8, custom: true, choices: "Stretch|Tile")
+    pub edges: SliceMode = .Stretch
+    @schema.Inspect(key: "Center", group: "Fill", slot: 9, custom: true, choices: "Stretch|Tile|Hidden")
+    pub center: SliceMode = .Stretch
+}
+
+@derive(Copy)
+pub struct NineSlice2D { pub cell: u64 }
+
+pub fn NineSlice2D.renderable(n: NineSlice2D) -> Renderable { n.sprite().renderable() }
+pub fn NineSlice2D.sprite(n: NineSlice2D) -> Sprite2D { Sprite2D { cell: n.cell } }
+pub fn NineSlice2D.texture(n: NineSlice2D,frame: runtime.Frame) -> Option<Texture2D> {
+    let image = n.sprite().image(frame)
+    if image.cell == schema.ROOT { return .None }
+    .Some(image)
+}
+pub fn NineSlice2D.set_texture(n: NineSlice2D,mut frame: runtime.Frame,image: Option<Texture2D>) -> bool {
+    let id = if image is .Some(value) { value.cell } else { schema.ROOT }
+    if id != schema.ROOT && id >= frame.cells.len() { return false }
+    n.sprite().set_image(mut frame,Texture2D { cell: id })
+    true
+}
+
+pub fn NineSlice2D.style(n: NineSlice2D,frame: runtime.Frame) -> SliceStyle {
+    let d = frame.cells[n.cell]
+    SliceStyle { width: d.numbers[7],height: d.numbers[8],sliced: d.integers[6] != 0,
+        left: d.numbers[9],top: d.numbers[10],right: d.numbers[11],bottom: d.numbers[12],border_scale: d.numbers[13],
+        edges: if d.integers[8] == 1 { .Tile } else { .Stretch },
+        center: if d.integers[9] == 2 { .Hidden } else if d.integers[9] == 1 { .Tile } else { .Stretch } }
+}
+
+pub fn NineSlice2D.set_style(n: NineSlice2D,mut frame: runtime.Frame,style: SliceStyle) -> bool {
+    apply_slice(mut frame.cells[n.cell],style)
+}
+
+pub fn apply_slice(mut data: runtime.Cell,style: SliceStyle) -> bool {
+    let values = [style.width,style.height,style.left,style.top,style.right,style.bottom,style.border_scale]
+    for v in values { if !std.f64.is_finite(v) || v < 0.0 || v > 4294967295.0 { return false } }
+    if style.border_scale <= 0.0 || style.edges == .Hidden { return false }
+    for i in 0..values.len() { data.numbers[7+i] = values[i] }
+    data.integers[6] = if style.sliced { 1 } else { 0 }
+    data.integers[8] = if style.edges == .Tile { 1 } else { 0 }
+    data.integers[9] = match style.center { .Stretch => 0, .Tile => 1, .Hidden => 2 }
+    data.revision += 1
+    true
+}
+
+pub fn slice_cell(cell: u64,texture: u64) -> runtime.Cell {
+    let data = runtime.Cell {}
+    data.integers[0] = 1
+    data.integers[1] = schema.ROOT
+    data.integers[2] = texture
+    data.integers[3] = schema.ROOT
+    data.integers[4] = cell+1
+    data.integers[15] = NINE_TAG
+    for i in 2..5 { data.numbers[i] = 1.0 }
+    let _ = apply_slice(mut data,SliceStyle {})
+    data
+}
+
+pub fn NineSlice2D.create(mut frame: runtime.Frame,renderer: Renderer2D,image: Option<Texture2D>,style: SliceStyle = SliceStyle {}) -> Option<NineSlice2D> {
+    let cell = frame.cells.len()
+    let id = if image is .Some(value) { value.cell } else { schema.ROOT }
+    if renderer.cell >= cell || (id != schema.ROOT && id >= cell) { return .None }
+    let data = slice_cell(cell,id)
+    if !apply_slice(mut data,style) { return .None }
+    frame.cells.push(data)
+    frame.cells.push(runtime.Cell {})
+    let item = NineSlice2D { cell }
+    item.renderable().attach(renderer,mut frame)
+    .Some(item)
+}

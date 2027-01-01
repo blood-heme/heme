@@ -1,0 +1,264 @@
+namespace heme.editor
+
+pub fn draw(_window: u64, s: State, mut v: ui.View<Msg>) {
+    let st = styles(mut v)
+    v.stack("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        editor_view(s, mut v, st)
+        probe_popup(s,mut v,st)
+        draw_value_popup(s, mut v, st)
+        if s.binding_menu is .Some(menu) { binding_popup(s, menu, mut v, st) }
+        if s.transfer is .Some(value) { transfer_preview(s, value, mut v, st) }
+        if s.project_settings { project_settings_dialog(s, mut v, st) }
+    }
+}
+
+priv fn sidebar_toggle(right: bool, open: bool, mut v: ui.View<Msg>) {
+    let panel = if right { "Inspector" } else { "Scene" }
+    let style = v.style(ui.Style { radius: 5.0,
+        bg: .Some(ink(if open { 0x303036 } else { 0x19191c })),
+        hover_bg: .Some(ink(0x404047)), pressed_bg: .Some(ink(0x27272c)) })
+    let outline = ink(if open { 0xededf0 } else { 0xb1b1bb })
+    v.stack(if right { "inspector-toggle" } else { "scene-toggle" }, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 26.0 }, style }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 7.5, y: 5.5, w: 19.0, h: 15.0 },
+            radius: 3.0, fill: ui.Color.from_rgb(0,0.0), border_w: 1.5, border_color: outline })
+        if open {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: if right { 20.0 } else { 10.0 }, y: 8.0, w: 4.0, h: 10.0 },
+                radius: 1.0, fill: ink(0xff6767) })
+        } else {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: if right { 18.5 } else { 14.0 }, y: 6.5, w: 1.5, h: 13.0 }, fill: outline })
+        }
+    }
+    v.on_click(if right { .ToggleInspector } else { .ToggleScene })
+    v.describe_click_label(if open { "Hide $panel panel" } else { "Show $panel panel" })
+}
+
+priv fn editor_view(s: State, mut v: ui.View<Msg>, st: Styles) {
+    let sizes = panel_sizes(s, v.width(), v.height())
+    v.col("editor", ui.Box { h: .Fill, style: st.base }) { mut v =>
+        if s.monitor.selected.is_none() {
+        v.key(.Delete, ui.Mods {}, .Remove)
+        v.key(.Backspace, ui.Mods {}, .Remove)
+        v.key(.Char { ch: 103 }, ui.Mods { cmd: true }, .GroupSelection)
+        v.key(.Char { ch: 103 }, ui.Mods { ctrl: true }, .GroupSelection)
+        }
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.row("toolbar", ui.Box { h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, style: st.bar }) { mut v =>
+            v.spacer("macos-controls", .Fixed { pt: s.toolbar_inset }, .Fixed { pt: 1.0 })
+            sidebar_toggle(false, s.show_scene, mut v)
+            v.text_box("project-title", "${s.project.name}  /  ${if s.project.active == 0 { "No scene loaded" } else { scene_name(s,s.project.active) }}${if s.project.dirty { " *" } else { "" }}", .Fill, .Fixed { pt: 18.0 }, st.muted)
+            if s.project.active != 0 {
+            ui.kit.segments(mut v,"mode",["Edit","Interact"],if s.edit_viewport { 0 } else { 1 },154.0,.Dark) { index => Msg.ViewportEdit(index == 0) }
+            action_button(mut v, "play", if s.preview.playing { "Pause" } else { "Play" }, .Primary, .Play)
+            action_button(mut v, "step", "Step", .Secondary, .Step)
+            }
+            sidebar_toggle(true, s.show_inspector, mut v)
+        }
+        v.row("workspace", ui.Box { h: .Fill, gap: 0.0, pad: ui.Insets.all(4.0) }) { mut v =>
+            if s.show_scene {
+                v.col("scene", ui.Box { w: .Fixed { pt: sizes.scene }, h: .Fill, style: st.panel, gap: 6.0 }) { mut v =>
+                    let tree = scene_branches(s)
+                    v.row("heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                        if s.scope != 0 { button(mut v, "up", "←", st.button, .OpenGraph { id: s.nodes[find_node(s.nodes, s.scope)].graph, width: sizes.center, height: sizes.graph-56.0 }) }
+                        let title = if s.scope == 0 && s.project.active != 0 { scene_name(s,s.project.active) } else { s.nodes[find_node(s.nodes,s.scope)].name.clone() }
+                        heading(mut v,"name",title)
+                        v.spacer("pad",.Fill,.Fixed { pt: 1.0 })
+                        if tree.live > 0 { v.text("count","${tree.live} live",st.muted) }
+                    }
+                    scene_legend(mut v,st,sizes.scene)
+                    v.scroll("nodes", ui.Box { h: .Fill }) { mut v => watch_rows(s,mut v,st); scene_rows(s, tree, mut v, st) }
+                    v.on_input { move event =>
+                        if event.kind is .Down { button: .Right, .. } { .Send(.OpenContext(GraphMenu { target: .Background, x: event.rect.x+event.x, y: event.rect.y+event.y })) } else { .Pass }
+                    }
+                }
+                divider(mut v, "scene-divider", .Scene)
+            }
+            v.col("viewport", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                preview_view(s, mut v, sizes.center-18.0, sizes.preview-42.0, st)
+                if s.graph_view || s.resource_tab || s.monitor.activity { divider(mut v, "preview-divider", .Preview) }
+                dock_tabs(s,sizes.center,mut v,st)
+                if s.monitor.activity { activity_view(s,mut v,st) }
+                if s.resource_tab { resources_view(s, mut v, st) }
+                if s.graph_view { graph_view(s, mut v, sizes.center, sizes.graph, st) }
+            }
+            if s.show_inspector {
+                divider(mut v, "inspector-divider", .Inspector)
+                v.scroll("inspector-scroll", ui.Box { w: .Fixed { pt: sizes.inspector }, h: .Fill, style: st.panel }) { mut v => inspector(s, mut v, st) }
+            }
+        }
+        status_view(s, mut v, st)
+    }
+}
+
+priv fn preview_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st: Styles) {
+    if s.project.active == 0 {
+        v.text_box("empty","Select a scene in Resources to load it.",.Fill,.Fixed { pt: height },st.muted)
+        return
+    }
+    if !s.surfaces.is_empty() {
+        let show_main = show_primary(s)
+        let total = s.surfaces.len() + if show_main { 1u64 } else { 0u64 }
+        let columns: u64 = 1
+        while columns*columns < total { columns += 1 }
+        let rows = (total+columns-1)/columns
+        let w = std.num.max(1.0f32,(width+10.0)/columns.to_f32()-10.0)
+        let h = std.num.max(1.0f32,(height+30.0)/rows.to_f32()-30.0)
+        v.col("windows",ui.Box { h: .Fill,gap: 6.0 }) { mut v =>
+            for row in 0..rows {
+                v.row("row-$row",ui.Box { h: .Fill,gap: 6.0 }) { mut v =>
+                    for col in 0..columns {
+                        let index = row*columns+col
+                        if index >= total { break }
+                        if show_main && index == 0 { primary_view(s,mut v,w,h,st); continue }
+                        let stage = s.surfaces[if show_main { index-1 } else { index }]
+                        let scale = std.num.min(w/stage.size.width.to_f32(),h/stage.size.height.to_f32())
+                        v.col("window-$index",ui.Box { w: .Fill,h: .Fill,style: st.panel,gap: 4.0 }) { mut v =>
+                            v.text_box("title",stage.name,.Fill,.Fixed { pt: 18.0 },st.text)
+                            v.col("surface",ui.Box { h: .Fill,align: .Center,justify: .Center }) { mut v =>
+                                v.image("pixels",ui.Size { w: stage.size.width.to_f32()*scale,h: stage.size.height.to_f32()*scale },ui.ImageId.external(stage.slot))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    primary_view(s,mut v,width,height,st)
+}
+
+priv fn primary_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st: Styles) {
+    let size = s.preview.window.size(s.preview.graph.frame)
+    let fit = std.num.min(width / size.width.to_f32(), height / size.height.to_f32())
+    let scale = if s.preview.window.fullscreen(s.preview.graph.frame) { fit } else { std.num.min(1.0f32, fit) }
+    let window_id = find_cell(s.nodes, s.preview.window.cell)
+    let name = if window_id != ROOT { s.nodes[find_node(s.nodes, window_id)].name.clone() } else { "Editor Preview" }
+    v.col("preview", ui.Box { w: .Fill,h: .Fill, style: st.panel, gap: 4.0 }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            let title = v.style(ui.Style { font: ui.Font.sized(14.0,ui.FACE_SEMIBOLD),color: .Some(ui.Theme.dark().text) })
+            v.text_box("name",name,.Fill,.Fixed { pt: 18.0 },title)
+            ui.kit.badge(mut v, "backend", if s.preview.graph.frame.recording { s.preview.gpu_name.clone() } else { "CPU" }, .Neutral, .Dark)
+            if width >= 210.0 { v.text("size", "${size.width} × ${size.height}", st.muted) }
+        }
+        v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let surface = ui.Size { w: size.width.to_f32()*scale, h: size.height.to_f32()*scale }
+            let clip = v.style(ui.Style { clip_children: true })
+            v.stack("surface", ui.Box { style: clip,w: .Fixed { pt: surface.w }, h: .Fixed { pt: surface.h } }) { mut v =>
+                tool_surface(s,mut v,surface,st)
+            }
+        }
+    }
+}
+
+priv fn scene_rows(s: State, tree: Branches, mut v: ui.View<Msg>, st: Styles) {
+    let sizes = panel_sizes(s, v.width(), v.height())
+    for node in s.nodes {
+        if !graph_visible(s, node) { continue }
+        let selected = if s.monitor.selected is .Some(key) { key.index == 0 && key.node == node.id } else { s.selection.contains(node.id) }
+        let row = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(7.0, 4.0),
+            bg: if selected { .Some(ink(0x442125)) } else { .None },
+            hover_bg: .Some(ink(if selected { 0x502429 } else { 0x27272a })) })
+        v.row("node-${node.id}", ui.Box { h: .Fixed { pt: 26.0 }, style: row, align: .Center }) { mut v =>
+            scene_marker(mut v,"fixture",false)
+            v.spacer("gap",.Fixed { pt: 7.0 },.Fixed { pt: 1.0 })
+            v.text_box("name",node.name,.Fill,.Fixed { pt: 18.0 },st.text)
+            if node.unavailable { ui.kit.badge(mut v, "missing", "Missing", .Warn, .Dark) } else if node.composite { ui.kit.badge(mut v, "group", "Group", .Neutral, .Dark) }
+        }
+        v.on_click(.Select(node.id))
+        v.on_input { move event =>
+            match event.kind {
+                .Down { button: .Right, .. } => .Send(.OpenContext(GraphMenu { target: .Node(node.id), x: event.rect.x+event.x, y: event.rect.y+event.y })),
+                .Down { button: .Left, clicks } => {
+                    if node.composite && clicks >= 2 { .Send(.OpenGraph { id: node.id, width: sizes.center, height: sizes.graph-56.0 }) }
+                    else { .Send(.TransferInput { source: .Node(node.id), event: move event }) }
+                },
+                .Move => {
+                    if s.transfer is .Some(value) && value.source == .Node(node.id) { .Send(.TransferInput { source: .Node(node.id), event: move event }) } else { .Pass }
+                },
+                .Up { button: .Left } => .Send(.TransferInput { source: .Node(node.id), event: move event }),
+                .Cancel => .Send(.TransferInput { source: .Node(node.id), event: move event }),
+                _ => .Pass
+            }
+        }
+        instance_rows(s,tree,0,node.cell,1,mut v,st)
+        if node.composite {
+            for child in s.nodes {
+                if child.id != node.id && descendant(s.nodes,child.id,node.id) { instance_rows(s,tree,0,child.cell,1,mut v,st) }
+            }
+        }
+    }
+}
+
+priv fn inspector(s: State, mut v: ui.View<Msg>, st: Styles) {
+    if s.resource_selection is .Some(resource) { resource_inspector(s, resource, mut v, st); return }
+    if s.monitor.selected is .Some(key) {
+        runtime_inspector(s,key,mut v,st)
+        if key.index == 0 { button(mut v,"edit-fixture","Edit Stage Fixture",st.button,.Select(key.node)) }
+        return
+    }
+    if s.selection.is_empty() { return }
+    if s.selection.len() > 1 {
+        v.text("selection", "${s.selection.len()} nodes", st.text)
+        button(mut v, "group-selection", "Group Selection", st.button, .GroupSelection)
+        action_button(mut v, "delete-selection", "Delete", .Danger, .Remove)
+        return
+    }
+    let index = find_node(s.nodes, s.selected)
+    let node = s.nodes[index].clone()
+    if node.unavailable { missing_node_view(s, node, mut v, st); return }
+    let group = v.open_col("properties-${node.id}", ui.Box { gap: 8.0 })
+    v.row("kind-row",ui.Box { align: .Center,gap: 5.0 }) { mut v =>
+        heading(mut v,"kind",node.type_label)
+        if node.cell != ROOT {
+            v.spacer("pad",.Fill,.Fixed { pt: 1.0 })
+            button(mut v,"live","Live I/O",st.button,.LiveSelect(LiveNode { index: 0,scene: s.project.active,node: node.id,ticket: 0 }))
+        }
+    }
+    if node.name_type is .Some(info) {
+        let reference = FieldRef { node: node.id, part: .Name }
+        v.col("name", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("heading", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text("label", node.name_label, st.text)
+                v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+                v.text("type", info.label, st.muted)
+            }
+            if s.catalog.value_type(info.id) is .Some(editor) { let draw = editor.draw; draw(s, reference, mut v, st) }
+        }
+    }
+    if !node.actions.is_empty() {
+        v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            for i in 0..node.actions.len() {
+                let action = node.actions[i]
+                if property_index(node, action.field) is .Some(index) && binding_source(s, FieldRef { node: node.id, part: .Value(index) }).is_some() { continue }
+                let kind: ui.kit.ButtonKind = if action.command == "node.delete" { .Danger } else { .Secondary }
+                action_button(mut v, "action-$i", action.label, kind, .InvokeNodeAction(i))
+            }
+        }
+    }
+    let groups: Vec<str> = []
+    for i in 0..node.properties.len() {
+        if node.properties[i].input.field.hidden_in("inspector") { continue }
+        let group = node.properties[i].input.field.group
+        if group.is_empty() {
+            property_editor(s,node,i,mut v,st)
+            continue
+        }
+        if groups.contains(group) { continue }
+        groups.push(group.clone())
+        let key = "${node.id}-$group"
+        let closed = s.folded_fields.contains(key)
+        button(mut v,"group-$i","${if closed { "▸" } else { "▾" }}  $group",st.button,.FoldFields(key.clone()))
+        if closed { continue }
+        for j in i..node.properties.len() {
+            if !node.properties[j].input.field.hidden_in("inspector") && node.properties[j].input.field.group == group { property_editor(s,node,j,mut v,st) }
+        }
+    }
+    if s.graph_view && !node.ports.is_empty() {
+        v.text("ports-label", "Ports", st.muted)
+        for i in 0..node.ports.len() {
+            let endpoint = Endpoint { node: node.id, port: i }
+            let pending = s.pending_source is .Some(start) && start == endpoint
+            button(mut v, "port-$i", "${node.ports[i].title()} : ${port_hint(node.ports[i])}", if pending { st.active } else { st.button }, .Port(endpoint))
+        }
+    }
+    v.end(move group)
+}

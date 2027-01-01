@@ -1,0 +1,26 @@
+namespace heme.editor
+
+pub fn node_from_schema(id: u64, description: heme.schema.Description, describe: Option<fn(u64, heme.runtime.Frame) -> heme.schema.Description>) -> Node {
+    let ports: Vec<Port> = []
+    for port in description.ports {
+        ports.push(Port { label: port.label.clone(),name: port.name.clone(), input: port.input, kind: port.kind.clone(), type_label: port.type_label.clone(), color: port.color,
+            cell: port.cell, surface: port.surface, many: port.many, exclusive: port.exclusive, invoke: port.invoke,
+            association: if port.association is .Some(policy) { .Some(Association { connect: policy.connect, disconnect: policy.disconnect }) } else { .None } })
+    }
+    Node { id, cell: description.cell, kind: description.kind.clone(), type_label: description.label.clone(), name: description.name.clone(),
+        name_label: description.name_label.clone(), name_type: description.name_type.clone(), composite: description.composite, schema: describe,
+        properties: description.properties.clone(), ports, actions: description.actions.clone(), on_remove: description.on_remove,
+        extent: description.extent, spatial: description.spatial, window: description.window, renderer: description.renderer }
+}
+pub fn schema_node(s: State, kind: str, cell: u64, id: u64) -> Node {
+    let descriptor = s.catalog.node(kind) ?? return Node { id, name: kind.clone(), kind: kind.clone() }
+    let describe = descriptor.describe
+    node_from_schema(id, describe(cell, s.preview.graph.frame), .Some(describe))
+}
+pub fn next_name(nodes: [Node], base: str) -> str {
+    let name = base.clone()
+    let number: u64 = 2
+    while (nodes.any { n => n.name == name }) { name = "$base $number"; number += 1 }
+    name
+}
+pub fn property_index(node: Node, key: str) -> Option<u64> { for i in 0..node.properties.len() { if node.properties[i].input.field.key == key { return .Some(i) } }; .None }

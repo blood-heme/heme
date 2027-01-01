@@ -1,0 +1,168 @@
+namespace heme.editor
+
+test "pinned property sockets drag to bind and automatic rows disappear after unlink" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let source = FieldRef { node: 5, part: .Value(1) }
+        let target = FieldRef { node: 3, part: .Value(1) }
+        toggle_property(mut s,source)
+        toggle_property(mut s,target)
+        let .Some(a) = property_point(s,source,false) else { assert false; return }
+        let .Some(b) = property_point(s,target,true) else { assert false; return }
+        graph_pointer(mut s,.Down { button: .Left,clicks: 1 },s.camera.screen(a))
+        graph_pointer(mut s,.Move,s.camera.screen(b))
+        graph_pointer(mut s,.Up { button: .Left },s.camera.screen(b))
+        assert binding_source(s,target) == .Some(source)
+        toggle_property(mut s,source)
+        assert property_point(s,source,false).is_some()
+        let saved = std.json.decode<ProjectData>(std.json.encode(snapshot_project(s)))?
+        assert restore_project(mut s,saved)
+        unbind_field(mut s,target)
+        assert property_point(s,source,false).is_none()
+        assert property_point(s,target,true).is_some()
+    }
+}
+
+test "plugins are project local and restore disabled bindings and pins" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        install_sample(mut s)
+        provide { BuiltinConstructors } { add_node(mut s,"example.add") }
+        let target = FieldRef { node: s.selected, part: .Value(0) }
+        let source = FieldRef { node: 5, part: .Value(1) }
+        toggle_property(mut s,target)
+        assert bind_field(mut s,source,target)
+        toggle_module(mut s,"example.add")
+        assert s.catalog.node("example.add").is_none() && s.catalog.node("heme.input").is_some()
+        assert s.nodes[find_node(s.nodes,target.node)].unavailable
+        let saved = std.json.decode<ProjectData>(std.json.encode(snapshot_project(s)))?
+        let other = State.sprite_example(test_texture())
+        install_sample(mut other)
+        assert other.catalog.node("example.add").is_some()
+        assert restore_project(mut other,saved)
+        assert other.catalog.node("example.add").is_none()
+        toggle_module(mut other,"example.add")
+        assert binding_source(other,target) == .Some(source) && pinned(other,target)
+    }
+}
+
+test "adding a plain node avoids an atlas copy and undo preserves pixels" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let cmds = ui.Cmds.new<Msg>()
+            install_sample(mut s)
+            let pixels = s.preview.graph.frame.texels.clone()
+            send(mut s,.Add("example.add"),mut cmds)
+            assert s.undo[0].data.texels.is_empty()
+            update(mut s,.Undo,mut cmds)
+            assert s.preview.graph.frame.texels == pixels
+            update(mut s,.Redo,mut cmds)
+            assert s.preview.graph.frame.texels == pixels && s.selected == 6
+        }
+    }
+}
+
+test "right click a bound input and click Unlink in the property popup" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        s.graph_view = true
+        let source = FieldRef { node: 5,part: .Value(1) }
+        let timer = find_node(s.nodes,5)
+        assert s.nodes[timer].properties[1].input.field.hidden_in("inspector")
+        s.reveal_properties = .Some(5)
+        s.nodes[timer].properties[1].input.field.hidden = "editor"
+        assert !property_rows(s,s.nodes[timer]).contains(source)
+        assert read_field(s,source).is_some()
+        s.nodes[timer].properties[1].input.field.hidden = "inspector"
+        let target = FieldRef { node: 3,part: .Value(1) }
+        assert bind_field(mut s,source,target)
+        let scene = ui.Scene.open<Msg>(1024,1240.0,780.0)
+        let window = ui.Window.headless(.Dark)
+        draw_drag_test(mut scene,s,mut window)
+        let .Some(p) = property_point(s,target,true) else { assert false; return }
+        graph_pointer(mut s,.Down { button: .Right,clicks: 1 },s.camera.screen(p))
+        assert s.binding_menu.is_some()
+        draw_drag_test(mut scene,s,mut window)
+        let id = ui.key("shell").child("binding-position").child("binding-popup").child("unlink")
+        let rect = shown_rect(scene,id)
+        let x = rect.x+rect.w*0.5
+        let y = rect.y+rect.h*0.5
+        route_test_input(mut scene,mut s,.Down { x,y })
+        route_test_input(mut scene,mut s,.Up { x,y })
+        assert binding_source(s,target).is_none()
+        assert s.binding_menu.is_none()
+    }
+}
+
+test "Control reveals a read-only output and either end can start a wire" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        s.graph_view = true
+        let source = FieldRef { node: 5,part: .Value(1) }
+        let target = FieldRef { node: 3,part: .Value(1) }
+        let rect = ui.Rect { x: 0.0,y: 0.0,w: 2000.0,h: 1600.0 }
+        for reverse in [false,true] {
+            for first in [true,false] {
+                let input = reverse == first
+                let field = if input { target } else { source }
+                let node = s.nodes[find_node(s.nodes,field.node)]
+                let head = s.camera.screen(ui.canvas.Pt.new(node.x+32.0,node.y+10.0))
+                reveal_at(mut s,rect,head,true)
+                let .Some(p) = property_point(s,field,input) else { assert false; return }
+                if !input {
+                    assert property_point(s,source,true).is_none()
+                    assert hit_property(s,p) is .Some(socket) && !socket.input
+                }
+                let point = s.camera.screen(p)
+                let kind: ui.InputKind = if first { .Down { button: .Left,clicks: 1 } } else { .Up { button: .Left } }
+                graph_input(mut s,ui.InputEvent { kind,x: point.x,y: point.y,rect,mods: ui.Mods { ctrl: true },time_ns: 0 })
+            }
+            s.reveal_properties = .None
+            assert binding_source(s,target) == .Some(source)
+            unbind_field(mut s,target)
+            assert property_point(s,source,false).is_none()
+        }
+    }
+}
+
+test "right clicking output or wire unlinks only the chosen destination" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        s.graph_view = true
+        let source = FieldRef { node: 5,part: .Value(1) }
+        let target = FieldRef { node: 3,part: .Value(1) }
+        let other = FieldRef { node: 3,part: .Member { property: 0,member: 0 } }
+        s.nodes[find_node(s.nodes,3)].x = 490.0
+        s.nodes[find_node(s.nodes,2)].x = 900.0
+        assert bind_field(mut s,source,target)
+        assert bind_field(mut s,source,other)
+        let scene = ui.Scene.open<Msg>(1024,1240.0,780.0)
+        let window = ui.Window.headless(.Dark)
+        draw_drag_test(mut scene,s,mut window)
+        let .Some(p) = property_point(s,source,false) else { assert false; return }
+        graph_pointer(mut s,.Down { button: .Right,clicks: 1 },s.camera.screen(p))
+        draw_drag_test(mut scene,s,mut window)
+        let popup = ui.key("shell").child("binding-position").child("binding-popup")
+        let rect = shown_rect(scene,popup.child("destinations").child("unlink-1"))
+        let x = rect.x+rect.w*0.5
+        let y = rect.y+rect.h*0.5
+        route_test_input(mut scene,mut s,.Down { x,y })
+        route_test_input(mut scene,mut s,.Up { x,y })
+        assert binding_source(s,other).is_none()
+        assert binding_source(s,target) == .Some(source)
+        let .Some(q) = property_point(s,target,true) else { assert false; return }
+        let mid = curve_point(p,q,0.5)
+        assert hit_node(s,mid).is_none()
+        assert hit_binding(s,mid) == .Some(target)
+        graph_pointer(mut s,.Down { button: .Right,clicks: 1 },s.camera.screen(mid))
+        assert s.binding_menu is .Some(menu) && menu.target == target
+        draw_drag_test(mut scene,s,mut window)
+        let unlink = shown_rect(scene,popup.child("unlink"))
+        route_test_input(mut scene,mut s,.Down { x: unlink.x+8.0,y: unlink.y+8.0 })
+        route_test_input(mut scene,mut s,.Up { x: unlink.x+8.0,y: unlink.y+8.0 })
+        assert binding_source(s,target).is_none()
+        travel(mut s,false)
+        assert binding_source(s,target) == .Some(source)
+    }
+}

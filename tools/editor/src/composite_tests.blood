@@ -1,0 +1,127 @@
+namespace heme.editor
+
+priv fn group_nodes(mut s: State, ids: Vec<u64>) -> u64 {
+    s.selection = ids.clone()
+    group_selection(mut s)
+    s.selected
+}
+
+priv fn proxy(s: State, group: u64, endpoint: Endpoint) -> Endpoint {
+    let node = s.nodes[find_node(s.nodes, group)]
+    for i in 0..node.ports.len() { if node.ports[i].binding == .Some(endpoint) { return Endpoint { node: group, port: i } } }
+    assert false
+    endpoint
+}
+
+test "composite is one node with boundary ports and double click opens its live graph" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        s.graph_view = true
+        let position = s.preview.sprite.position(s.preview.graph.frame)
+        let group = group_nodes(mut s, [2, 3, 5])
+        assert s.nodes[find_node(s.nodes, group)].ports.len() == 3
+        assert s.nodes[find_node(s.nodes, 2)].graph == group
+        assert !graph_visible(s, s.nodes[find_node(s.nodes, 3)])
+        let shown: Vec<Edge> = [view for edge in s.edges if visible_edge(s, edge) is .Some(view)]
+        assert shown.len() == 1 && shown[0].source.node == group && shown[0].target.node == 1
+        let original_x = s.nodes[find_node(s.nodes, 3)].x
+        start_node_drag(mut s)
+        drag_selection(mut s, 20.0, 10.0)
+        assert s.nodes[find_node(s.nodes, 3)].x == original_x
+        assert s.preview.sprite.position(s.preview.graph.frame) == position
+        let rect = graph_node_rect(s, s.nodes[find_node(s.nodes, group)])
+        graph_input(mut s, ui.InputEvent { kind: .Down { button: .Left, clicks: 2 }, x: rect.x+10.0, y: rect.y+10.0,
+            rect: ui.Rect { x: 200.0, y: 90.0, w: 760.0, h: 440.0 }, mods: ui.Mods {}, time_ns: 0 })
+        assert s.scope == group
+        assert graph_visible(s, s.nodes[find_node(s.nodes, 3)]) && !graph_visible(s, s.nodes[find_node(s.nodes, 1)])
+        assert s.preview.graph.advance(1.0/60.0)
+        s.show_scene = false
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        route_test_input(mut scene, mut s, .Activate { id: ui.key("shell").child("editor").child("toolbar").child("scene-toggle") })
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        assert s.show_scene
+        let list = ui.key("shell").child("editor").child("workspace").child("scene").child("nodes")
+        assert scene.control(list.child("node-3")).is_some()
+        assert scene.control(list.child("node-1")).is_none()
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
+        open_graph(mut s, 0, 760.0, 440.0)
+        assert s.scope == 0 && s.edges.len() == 3
+    }
+    }
+}
+
+test "composite ports rewire real nodes and nested groups preserve the boundary" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let group = group_nodes(mut s, [2, 3])
+        let input = proxy(s, group, Endpoint { node: 2, port: 0 })
+        disconnect(mut s, input)
+        assert !s.preview.graph.advance(1.0/60.0)
+        connect(mut s, Endpoint { node: 5, port: 0 }, proxy(s, group, Endpoint { node: 2, port: 0 }))
+        assert s.preview.graph.advance(1.0/60.0)
+        let outer = group_nodes(mut s, [group, 5])
+        assert s.nodes[find_node(s.nodes, outer)].ports.len() == 3
+        let output = proxy(s, outer, Endpoint { node: 2, port: 2 })
+        connect(mut s, output, Endpoint { node: 1, port: 0 })
+        assert s.edges.len() == 3
+        ungroup(mut s, outer)
+        assert s.nodes[find_node(s.nodes, group)].graph == 0
+        assert s.nodes[find_node(s.nodes, 2)].graph == group
+        select_node(mut s, group)
+        remove_selection(mut s)
+        assert find_node(s.nodes, 2) == ROOT && find_node(s.nodes, 3) == ROOT
+        assert find_node(s.nodes, 5) != ROOT
+    }
+    }
+}
+
+test "relative positions use target associations and survive grouping and target deletion" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut s, .Add(SPRITE_NODE), mut cmds)
+        let added = s.selected
+        let child = heme.Sprite2D { cell: s.nodes[find_node(s.nodes, added)].cell }
+        assert child.set_position(mut s.preview.graph.frame, heme.types.Position { x: 8.0, y: 4.0, target: .Some(s.preview.sprite.position_target(s.preview.graph.frame)) })
+        let world = child.position(s.preview.graph.frame).world(s.preview.graph.frame)
+        assert world.x == 280.0 && world.y == 156.0
+        let group = group_nodes(mut s, [added, 5])
+        assert child.position(s.preview.graph.frame).world(s.preview.graph.frame) == world
+        select_node(mut s, 3)
+        remove_selection(mut s)
+        assert child.position(s.preview.graph.frame).target.is_none()
+        assert child.position(s.preview.graph.frame).world(s.preview.graph.frame) == world
+        assert s.nodes[find_node(s.nodes, added)].graph == group
+    }
+    }
+}
+
+test "implicit boundary links cannot be disconnected inside the composite but real outer links can" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let group = group_nodes(mut s, [2, 3])
+        let edge = s.edges[0]
+        open_graph(mut s, group, 760.0, 440.0)
+        assert implicit_link(s, edge)
+        assert !context_connected(s, .Edge(edge))
+        assert !context_connected(s, .Port(edge.target))
+        let .Some(points) = display_edge(s, edge) else { assert false; return }
+        assert hit_edge(s, curve_point(points.0, points.1, 0.5)).is_none()
+        s.context = .Some(GraphMenu { target: .Edge(edge), x: 100.0, y: 100.0 })
+        disconnect_context(mut s)
+        assert s.edges.len() == 3 && s.preview.graph.advance(1.0/60.0)
+        open_graph(mut s, 0, 760.0, 440.0)
+        assert !implicit_link(s, edge) && context_connected(s, .Edge(edge))
+        s.context = .Some(GraphMenu { target: .Edge(edge), x: 100.0, y: 100.0 })
+        disconnect_context(mut s)
+        assert s.edges.len() == 2 && !s.preview.graph.advance(1.0/60.0)
+    }
+    }
+}

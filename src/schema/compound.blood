@@ -1,0 +1,31 @@
+namespace heme.schema
+
+pub fn Presentation.over(defaults: Presentation,local: Presentation) -> Presentation {
+    let result = defaults.clone()
+    if !local.empty_label.is_empty() { result.empty_label = local.empty_label.clone() }
+    if !local.options.is_empty() { result.options = local.options.clone() }
+    if !local.editor.is_empty() { result.editor = local.editor.clone() }
+    if !local.units.is_empty() { result.units = local.units.clone() }
+    if !local.description.is_empty() { result.description = local.description.clone() }
+    if !local.icon.is_empty() { result.icon = local.icon.clone() }
+    if local.precision >= 0 { result.precision = local.precision }
+    if local.columns > 0 { result.columns = local.columns }
+    if local.port_color.is_some() { result.port_color = local.port_color }
+    result
+}
+
+// Resolve the cell layout once when a description is built. Members remain
+// ordinary fields for saved binding keys, compiled links and direct callers.
+pub fn Type.compound(contract: Type,field: Field,overrides: [Accessor] = []) -> Input {
+    let outer = field.clone()
+    outer.type_id = contract.id.clone()
+    outer.display = contract.display.over(field.display)
+    let columns = std.num.max(1u64,std.num.min(outer.display.columns,contract.members.len()))
+    let input = Input { field: outer,columns }
+    for prop in fields_from(contract.members,overrides) {
+        let member = prop.input.field.clone()
+        if field.read_only { member.read_only = true; member.write = heme.reject_output }
+        input.members.push(member)
+    }
+    input
+}

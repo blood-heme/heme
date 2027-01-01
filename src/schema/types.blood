@@ -1,0 +1,27 @@
+namespace heme.schema
+
+pub fn register_types(mut registry: Registry) {
+    let _ = registry.register_type(ValueType.contract<AnyType>())
+    let _ = registry.register_type(ValueType.contract<NumberType>())
+    let _ = registry.register_type(ValueType.contract<TextType>())
+    let _ = registry.register_type(ValueType.contract<BoolType>())
+    let _ = registry.register_type(ValueType.contract<heme.types.Vector2>())
+    let _ = registry.register_type(ValueType.contract<heme.types.Position>())
+    let _ = registry.register_type(ValueType.contract<heme.types.PositionTarget>())
+    let _ = registry.register_type(ValueType.contract<heme.Samplers>())
+    let _ = registry.register_type(ValueType.contract<heme.Font>())
+    let _ = registry.register_type(ValueType.contract<RenderTextureType>())
+    let _ = registry.register_type(ValueType.contract<heme.RenderSettings>())
+    let _ = registry.register_type(ValueType.contract<heme.Material>())
+    let _ = registry.register_type(ValueType.contract<heme.Shader>())
+    let _ = registry.register_type(ValueType.contract<heme.Texture2D>())
+    let _ = registry.register_type(ValueType.contract<heme.types.UVRect>())
+    let _ = registry.register_type(ValueType.contract<TickType>())
+    let _ = registry.register_type(ValueType.contract<FrameType>())
+    let _ = registry.register_type(ValueType.contract<heme.Renderable>())
+    let _ = registry.register_type(ValueType.contract<heme.types.Vector3>())
+    let _ = registry.register_type(ValueType.contract<heme.types.Vector4>())
+    let color = ValueType.contract<ColorChannels>()
+    color.normalize = .Some(normalize_color)
+    let _ = registry.register_type(color)
+}

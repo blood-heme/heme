@@ -1,0 +1,55 @@
+namespace heme.editor
+
+pub fn add_node(mut s: State, type_id: str) needs { std.Unsafe, heme.runtime.Storage, heme.schema.Constructors } {
+    if s.project.active == 0 { s.report(.Notice,"Load a scene first."); return }
+    let descriptor = s.catalog.node(type_id) ?? return
+    let defaults = Map.new<str, u64>()
+    defaults.insert("window", s.preview.window.cell)
+    defaults.insert("renderer", s.preview.renderer.cell)
+    defaults.insert("texture", if s.textures.is_empty() { ROOT } else { s.textures[0].texture.cell })
+    let selected = s.nodes[find_node(s.nodes,s.selected)].cell
+    let nodes = [node_description(n,s.preview.graph.frame) for n in s.nodes]
+    let result = descriptor.instantiate(mut s.preview.graph,nodes,selected,defaults)
+    let blueprint = match result { .Ok(value) => value.clone(), .Err(message) => { s.report(.Error, message); return } }
+    install_node(mut s,descriptor,blueprint)
+}
+
+priv fn install_node(mut s: State, descriptor: heme.schema.NodeType, blueprint: heme.schema.Blueprint) {
+    let id = s.next_id
+    let node = node_from_schema(id, blueprint.node, .Some(descriptor.describe))
+    node.name = next_name(s.nodes, node.name)
+    node.graph = s.scope
+    node.x = 244.0+((id-6)%2).to_f32()*220.0
+    node.y = 174.0+((id-6)/2).to_f32()*110.0
+    // Expanded array ports can extend below the default insertion row.
+    for _attempt in 0..s.nodes.len() {
+        let bottom = node.y
+        for other in s.nodes {
+            if !graph_visible(s, other) || node.x >= other.x+card_width(other) || node.x+card_width(node) <= other.x { continue }
+            if node.y >= other.y+card_height(s,other)+16.0 || node.y+TITLE_HEIGHT+PORT_HEIGHT*node.ports.len().to_f32()+4.0 <= other.y { continue }
+            bottom = std.num.max(bottom,other.y+card_height(s,other)+16.0)
+        }
+        if bottom == node.y { break }
+        node.y = bottom
+    }
+    s.nodes.push(node.clone())
+    s.project.dirty = true
+    if blueprint.node.preview is .Some(invoke) { s.preview.passes.push(heme.runtime.Job { context: node.cell, invoke }) }
+    select_stage(mut s,s.preview.window.cell)
+    s.next_id += 1
+    for link in blueprint.links {
+        let from = find_cell(s.nodes, link.source)
+        let to = find_cell(s.nodes, link.target)
+        if from == ROOT || to == ROOT { continue }
+        for output in 0..s.nodes[find_node(s.nodes, from)].ports.len() {
+            if s.nodes[find_node(s.nodes, from)].ports[output].name != link.output { continue }
+            for input in 0..s.nodes[find_node(s.nodes, to)].ports.len() {
+                if s.nodes[find_node(s.nodes, to)].ports[input].name == link.input { connect(mut s, Endpoint { node: from, port: output }, Endpoint { node: to, port: input }) }
+            }
+        }
+    }
+    select_node(mut s, id)
+    s.refresh_inputs()
+    if !descriptor.plain { s.preview.render() }
+    refresh_composites(mut s)
+}

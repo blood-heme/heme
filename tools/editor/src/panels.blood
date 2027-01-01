@@ -1,0 +1,51 @@
+namespace heme.editor
+
+pub const GRAPH_TAB_HEIGHT: f32 = 36.0
+
+@derive(Copy)
+pub enum Divider { Scene, Inspector, Preview }
+
+@derive(Copy)
+pub struct Panels { pub scene: f32 = 198.0, pub inspector: f32 = 246.0, pub graph: f32 = 0.62 }
+
+@derive(Copy)
+pub struct PanelSizes { pub scene: f32, pub inspector: f32, pub center: f32, pub body: f32, pub graph: f32, pub preview: f32 }
+
+pub fn panel_sizes(s: State, width: f32, height: f32) -> PanelSizes {
+    let available = width-8.0-(if s.show_scene { 6.0 } else { 0.0 })-(if s.show_inspector { 6.0 } else { 0.0 })
+    let inspector_min = if s.show_inspector { 180.0f32 } else { 0.0f32 }
+    let scene = if s.show_scene { std.num.clamp(s.panels.scene, 140.0f32, std.num.max(140.0f32, available-180.0-inspector_min)) } else { 0.0 }
+    let inspector = if s.show_inspector { std.num.clamp(s.panels.inspector, inspector_min, std.num.max(inspector_min, available-scene-180.0)) } else { 0.0 }
+    let body = std.num.max(280.0f32, height-42.0-STATUS_HEIGHT)
+    let graph = if s.graph_view || s.resource_tab || s.monitor.activity { std.num.clamp((body-GRAPH_TAB_HEIGHT-6.0)*s.panels.graph, 150.0f32, body-GRAPH_TAB_HEIGHT-126.0) } else { 0.0 }
+    PanelSizes { scene, inspector, center: std.num.max(180.0f32, available-scene-inspector), body, graph,
+        preview: body-GRAPH_TAB_HEIGHT-graph-(if s.graph_view || s.resource_tab || s.monitor.activity { 6.0 } else { 0.0 }) }
+}
+
+pub fn resize_panel(mut s: State, divider: Divider, event: ui.DragEvent, width: f32, height: f32) {
+    if event.kind is .Start { s.panel_start = s.panels }
+    let start = s.panel_start
+    match divider {
+        .Scene => s.panels.scene = start.scene+event.dx,
+        .Inspector => s.panels.inspector = start.inspector-event.dx,
+        .Preview => {
+            let available = panel_sizes(s, width, height).body-GRAPH_TAB_HEIGHT-6.0
+            s.panels.graph = (start.graph*available-event.dy)/available
+        }
+    }
+    let sizes = panel_sizes(s, width, height)
+    if s.show_scene { s.panels.scene = sizes.scene }
+    if s.show_inspector { s.panels.inspector = sizes.inspector }
+    s.panels.graph = if s.graph_view || s.resource_tab || s.monitor.activity { sizes.graph/(sizes.body-GRAPH_TAB_HEIGHT-6.0) } else { start.graph }
+    if event.kind is .Cancel { s.panels = start }
+}
+
+pub fn divider(mut v: ui.View<Msg>, key: str, axis: Divider) {
+    let width = v.width()
+    let height = v.height()
+    let horizontal = axis is .Preview
+    let style = v.style(ui.Style { bg: .Some(ink(0x111113)), hover_bg: .Some(ink(0x414149)), pressed_bg: .Some(ink(0xf87171)) })
+    v.rect(key, ui.Box { w: if horizontal { .Fill } else { .Fixed { pt: 6.0 } }, h: if horizontal { .Fixed { pt: 6.0 } } else { .Fill }, style })
+    v.describe_click_label(match axis { .Scene => "Resize Scene panel", .Inspector => "Resize inspector", .Preview => "Resize graph and preview" })
+    v.on_drag { event => .Some(.ResizePanel { divider: axis, event, width, height }) }
+}

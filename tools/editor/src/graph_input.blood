@@ -1,0 +1,197 @@
+namespace heme.editor
+
+@derive(Copy)
+pub enum GraphGesture {
+    None, Reference, Property { start: PropertySocket, cursor: ui.canvas.Pt },
+    Pan { pointer: ui.canvas.Pt, origin: ui.canvas.Pt },
+    Nodes { pointer: ui.canvas.Pt, moved: bool = false },
+    Box { start: ui.canvas.Pt, cursor: ui.canvas.Pt },
+    Wire { slot: u64, start: Endpoint, pointer: ui.canvas.Pt, cursor: ui.canvas.Pt, moved: bool }
+}
+
+@derive(Copy)
+pub enum ContextTarget { Port(Endpoint), Edge(Edge), Node(u64), Background }
+
+@derive(Copy)
+pub struct GraphMenu { pub target: ContextTarget, pub x: f32, pub y: f32, pub position: Option<ui.canvas.Pt> = .None }
+
+pub fn click_port(mut s: State, endpoint: Endpoint) {
+    if s.pending_source is .Some(start) {
+        if compatible(s, start, endpoint) { connect_ports(mut s, start, endpoint); s.pending_source = .None; return }
+    }
+    s.pending_source = .Some(endpoint)
+}
+
+pub fn graph_input(mut s: State, move event: ui.InputEvent) {
+    let pointer = ui.canvas.Pt.new(event.x, event.y)
+    let world = s.camera.world(pointer)
+    if event.mods.ctrl && contains(ui.Rect { x: 0.0,y: 0.0,w: event.rect.w,h: event.rect.h },pointer) {
+        s.reveal_properties = hit_node(s,world)
+    } else { s.reveal_properties = .None }
+    match event.kind {
+        .Wheel { dx, dy, precise } => {
+            s.context = .None
+            if event.mods.cmd || event.mods.ctrl || !precise {
+                let factor = std.f32.exp(std.num.clamp(-dy * 0.004, -0.7f32, 0.7f32))
+                s.camera.zoom_at(s.camera.zoom * factor, pointer)
+            } else {
+                s.camera.x -= dx
+                s.camera.y -= dy
+            }
+        },
+        .Down { button: .Right, .. } => {
+            s.gesture = .None
+            let location = ui.canvas.Pt.new(event.rect.x+pointer.x,event.rect.y+pointer.y)
+            if hit_property(s,world) is .Some(socket) {
+                show_property_menu(mut s,socket,location)
+                return
+            }
+            if hit_node(s,world).is_none() && hit_binding(s,world) is .Some(target) {
+                show_bindings(mut s,target,.None,location)
+                return
+            }
+            let target: Option<ContextTarget> = if hit_port(s, world) is .Some(port) {
+                let slots = slot_edges(s,port)
+                let slot = slot_index(s,port,world)
+                if slot < slots.len() { .Some(ContextTarget.Edge(slots[slot])) } else { .Some(ContextTarget.Port(port)) }
+            }
+                else if hit_edge(s, world) is .Some(edge) { .Some(ContextTarget.Edge(edge)) }
+                else if hit_node(s, world) is .Some(node) { .Some(ContextTarget.Node(node)) }
+                else { .Some(.Background) }
+            if target is .Some(value) {
+                s.context = .Some(GraphMenu { target: value, x: event.rect.x+pointer.x, y: event.rect.y+pointer.y, position: .Some(world) })
+            } else { s.context = .None }
+        },
+        .Down { button: .Middle, .. } => {
+            s.context = .None
+            s.gesture = .Pan { pointer, origin: ui.canvas.Pt.new(s.camera.x, s.camera.y) }
+        },
+        .Down { button: .Left, .. } => {
+            s.context = .None
+            let reference_drag = event.mods.cmd || (event.mods.ctrl && hit_property(s,world).is_none() && hit_port(s,world).is_none())
+            if reference_drag && hit_node(s, world) is .Some(id) {
+                transfer_input(mut s, .Node(id), move event)
+                s.gesture = .Reference
+                return
+            }
+            if hit_property(s,world) is .Some(socket) {
+                s.pending_source = .None
+                s.gesture = .Property { start: socket,cursor: world }
+                return
+            }
+            if hit_port(s, world) is .Some(port) {
+                s.gesture = .Wire { slot: slot_index(s,port,world), start: port, pointer, cursor: world, moved: false }
+                return
+            }
+            if hit_node(s, world) is .Some(id) {
+                let node = s.nodes[find_node(s.nodes, id)].clone()
+                let rect = graph_node_rect(s, node)
+                if world.y <= node.y + TITLE_HEIGHT && world.x >= node.x + card_width(node) - 22.0 {
+                    select_node(mut s, id)
+                    checkpoint(mut s)
+                    remove_node(mut s)
+                    return
+                }
+                if node.composite && event.kind is .Down { clicks, .. } && clicks >= 2 {
+                    open_graph(mut s, id, event.rect.w, event.rect.h)
+                    return
+                }
+                select_with(mut s, id, event.mods, true)
+                if world.y <= rect.y + TITLE_HEIGHT && s.selection.contains(id) {
+                    start_node_drag(mut s)
+                    s.gesture = .Nodes { pointer: world }
+                }
+            } else {
+                s.pending_source = .None
+                if event.mods.shift {
+                    s.marquee_base = if event.mods.cmd || event.mods.ctrl { s.selection.clone() } else { [] }
+                    s.selection = s.marquee_base.clone()
+                    s.gesture = .Box { start: world, cursor: world }
+                } else { s.gesture = .Pan { pointer, origin: ui.canvas.Pt.new(s.camera.x, s.camera.y) } }
+            }
+        },
+        .Move => {
+            match s.gesture {
+                .Pan { pointer: start, origin } => { s.camera.x = origin.x + pointer.x - start.x; s.camera.y = origin.y + pointer.y - start.y },
+                .Nodes { pointer: start, moved } => {
+                    if !moved && (world.x != start.x || world.y != start.y) {
+                        checkpoint(mut s)
+                        s.gesture = .Nodes { pointer: start, moved: true }
+                    }
+                    drag_selection(mut s, world.x-start.x, world.y-start.y)
+                },
+                .Box { start, .. } => {
+                    s.gesture = .Box { start, cursor: world }
+                    marquee_selection(mut s, selection_box(start, world))
+                },
+                .Wire { slot, start, pointer: press, moved, .. } => {
+                    let dx = press.x - pointer.x
+                    let dy = press.y - pointer.y
+                    s.gesture = .Wire { slot, start, pointer: press, cursor: world, moved: moved || dx*dx + dy*dy > 9.0 }
+                },
+                .Reference => move_transfer(mut s, ui.canvas.Pt.new(event.rect.x+event.x, event.rect.y+event.y)),
+                .Property { start, .. } => s.gesture = .Property { start,cursor: world },
+                .None => ()
+            }
+        },
+        .Up { button: .Left } => {
+            if s.gesture is .Property { start, .. } && hit_property(s,world) is .Some(end) {
+                let source = if start.input { end.field } else { start.field }
+                let target = if start.input { start.field } else { end.field }
+                if source == target { show_property_menu(mut s,start,ui.canvas.Pt.new(event.rect.x+pointer.x,event.rect.y+pointer.y)) }
+                else if can_bind_field(s,source,target) {
+                    checkpoint(mut s)
+                    let _ = bind_field(mut s,source,target)
+                } else { s.report(.Error,"These properties cannot be linked.") }
+            }
+            if s.gesture is .Reference { finish_transfer(mut s, ui.canvas.Pt.new(event.rect.x+event.x, event.rect.y+event.y)) }
+            if s.gesture is .Wire { slot, start, moved, .. } {
+                if moved {
+                    if hit_port(s, world) is .Some(target) {
+                        checkpoint(mut s)
+                        if start == target { move_slot(mut s,start,slot,slot_index(s,target,world)) }
+                        else { connect_ports(mut s, start, target) }
+                    }
+                    s.pending_source = .None
+                } else { if s.pending_source.is_some() { checkpoint(mut s) }; click_port(mut s, start) }
+            }
+            if s.gesture is .Box { .. } {
+                if !s.selection.is_empty() { focus_node(mut s, s.selection[s.selection.len()-1]) }
+                else { focus_node(mut s, 0) }
+            }
+            s.gesture = .None
+        },
+        .Up { button: .Middle } => { s.gesture = .None },
+        .Cancel => { s.gesture = .None; s.pending_source = .None; s.context = .None; s.transfer = .None; s.drop_hover = .None },
+        _ => ()
+    }
+}
+
+pub fn disconnect_context(mut s: State) {
+    let .Some(menu) = std.mem.take(mut s.context) else { return }
+    match menu.target {
+        .Background => (),
+        .Edge(edge) => { if !implicit_link(s, edge) { disconnect_edge(mut s, edge) } },
+        .Port(port) => {
+            let port = resolve_endpoint(s, port)
+            for edge in s.edges.clone() { if !implicit_link(s, edge) && (edge.source == port || edge.target == port) { disconnect_edge(mut s, edge) } }
+        },
+        .Node(id) => {
+            for edge in s.edges.clone() {
+                if implicit_link(s, edge) { continue }
+                if visible_edge(s, edge) is .Some(shown) { if shown.source.node == id || shown.target.node == id { disconnect_edge(mut s, edge) } }
+            }
+        }
+    }
+    s.gesture = .None
+    s.pending_source = .None
+}
+
+pub fn context_connected(s: State, target: ContextTarget) -> bool {
+    match target {
+        .Background => false,
+        .Edge(edge) => !implicit_link(s, edge),
+        .Port(port) => { let endpoint = resolve_endpoint(s, port); s.edges.any { e => !implicit_link(s, e) && (e.source == endpoint || e.target == endpoint) } },
+        .Node(id) => s.edges.any { e => visible_edge(s, e) is .Some(shown) && (shown.source.node == id || shown.target.node == id) }
+    }
+}

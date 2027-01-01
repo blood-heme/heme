@@ -1,0 +1,56 @@
+namespace heme
+
+@derive(schema.ValueType)
+@schema.ValueType(columns: 2)
+priv struct WindowSize {
+    @schema.ValueType(label: "Width", min: 160, max: 1024, step: "16")
+    pub width: u32
+    @schema.ValueType(label: "Height", min: 160, max: 768, step: "16")
+    pub height: u32
+}
+
+@derive(schema.Inspect)
+priv struct WindowProperties {
+    @schema.Inspect(label: "Size",type_id: "heme.vector2",columns: 2)
+    pub size: types.Vector2
+    @schema.Inspect(label: "Fullscreen")
+    pub fullscreen: bool
+}
+
+pub const WINDOW_NODE: str = "heme.window"
+pub fn Window.register(mut registry: schema.Registry) { let _ = registry.register(schema.NodeType { id: WINDOW_NODE, label: "Window", category: "Display", cells: 1, describe: window_description }) }
+pub fn window_description(cell: u64, _frame: runtime.Frame) -> schema.Description {
+    let capabilities = Map.new<str, u64>()
+    capabilities.insert("window", cell)
+    schema.Description { kind: WINDOW_NODE, label: "Window", name: "Window", cell, capabilities, window: .Some(window_access),
+        actions: [schema.Action { label: "Delete", command: "node.delete" }],
+        properties: schema.properties<WindowProperties>([
+            schema.Accessor { key: "size",get: .Some(read_window_size),set: .Some(write_window_size),
+                members: schema.ValueType.contract<WindowSize>().components(read_window_dimension,write_window_dimension) },
+            schema.Accessor { key: "fullscreen",get: .Some(read_window_fullscreen),set: .Some(write_window_fullscreen) }]),
+        ports: [schema.Port { name: "present", surface: true, input: true, kind: "heme.frame", type_label: "Frame", color: 0x88bfb8, cell, invoke: .Some(Window.from_cell(cell).present.invoke) }] }
+}
+pub layer WindowNodes: schema.Constructors needs { schema.Constructors, runtime.Session } {
+    fn create(kind: str, context: schema.Context) -> Result<schema.Blueprint, str> {
+        if kind != WINDOW_NODE { return schema.Constructors.create(kind, context) }
+        let window = Window.embedded(640, 400)
+        .Ok(schema.Blueprint { node: window_description(window.cell, context.frame) })
+    }
+}
+pub fn window_access(cell: u64, _frame: runtime.Frame) -> Window { Window.from_cell(cell) }
+priv fn read_window_size(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { let size = Window.from_cell(cell).size(frame); schema.vector2_value(types.Vector2 { x: size.width.to_f64(), y: size.height.to_f64() }) }
+priv fn write_window_size(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let size = value.vector2() ?? return false
+    if !std.f64.is_finite(size.x) || !std.f64.is_finite(size.y) { return false }
+    Window.from_cell(cell).resize(mut frame, std.num.clamp(size.x, 160.0, 1024.0).to_u32(), std.num.clamp(size.y, 160.0, 768.0).to_u32())
+    true
+}
+priv fn read_window_dimension(cell: u64, dimension: u64, frame: runtime.Frame) -> schema.Value { schema.number_value(frame.cells[cell].integers[dimension].to_f64()) }
+priv fn write_window_dimension(cell: u64, dimension: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let number = value.number() ?? return false
+    let size = Window.from_cell(cell).size(frame)
+    Window.from_cell(cell).resize(mut frame, if dimension == 0 { number.to_u32() } else { size.width }, if dimension == 1 { number.to_u32() } else { size.height })
+    true
+}
+priv fn read_window_fullscreen(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { schema.bool_value(Window.from_cell(cell).fullscreen(frame)) }
+priv fn write_window_fullscreen(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool { Window.from_cell(cell).set_fullscreen(mut frame, value.decode<bool>() ?? return false); true }

@@ -2,11 +2,26 @@
 set -eu
 heme_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export HEME_WORKING_DIRECTORY="$(pwd -P)"
-if [ -z "${BLOOD_CC:-}" ] && [ -x /opt/homebrew/opt/llvm/bin/clang ]; then
-    export BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang
+if [ -z "${BLOOD_CC:-}" ] && [ -z "${HEME_IR_CC:-}" ] && [ -x /opt/homebrew/opt/llvm@19/bin/clang ]; then
+    export BLOOD_CC=/opt/homebrew/opt/llvm@19/bin/clang
+elif [ -z "${BLOOD_CC:-}" ] && [ -x /opt/homebrew/opt/llvm/bin/clang ]; then
+    export BLOOD_CC="$heme_root/tools/build/compiler.sh"
 fi
 if [ -z "${SDKROOT:-}" ] && [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk ]; then
     export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
 fi
 cd "$heme_root"
+# Keep nested compiler invocations on the workspace toolchain, even when
+# the user's default Blood executable dispatched us from an older release.
+version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+install=${HEME_BLOOD_ROOT:-"$HOME/.blood/toolchains/v$version"}
+if [ -x "$install/blood" ]; then
+    export HEME_BLOOD_ROOT="$install"
+    export PATH="$install:$PATH"
+fi
+if [ "${1:-}" = editor ] && [ "${2:-}" = --serve ]; then
+    shift 2
+    blood run heme.build.main -- editor --web
+    exec python3 "$heme_root/tools/editor/web/serve.py" "$@"
+fi
 exec blood run heme.build.main -- "$@"

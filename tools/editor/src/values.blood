@@ -1,0 +1,22 @@
+namespace heme.editor
+
+pub const NUMBER_VALUE: str = heme.schema.NUMBER_VALUE
+pub const TEXT_VALUE: str = heme.schema.TEXT_VALUE
+pub const BOOL_VALUE: str = heme.schema.BOOL_VALUE
+pub const VECTOR2_VALUE: str = heme.schema.VECTOR2_VALUE
+pub const VECTOR3_VALUE: str = heme.schema.VECTOR3_VALUE
+pub const VECTOR4_VALUE: str = heme.schema.VECTOR4_VALUE
+pub const POSITION_VALUE: str = heme.schema.POSITION_VALUE
+pub const TARGET_VALUE: str = heme.schema.TARGET_VALUE
+pub const COLOR_VALUE: str = heme.schema.COLOR_VALUE
+pub const TEXTURE2D_VALUE: str = heme.schema.TEXTURE2D_VALUE
+pub const UV_VALUE: str = heme.schema.UV_VALUE
+
+pub fn number_value(value: f64) -> heme.schema.Value { heme.schema.number_value(value) }
+pub fn text_value(value: str) -> heme.schema.Value { heme.schema.text_value(value) }
+pub fn bool_value(value: bool) -> heme.schema.Value { heme.schema.bool_value(value) }
+pub fn color_value(value: u32) -> heme.schema.Value { heme.schema.color_value(value) }
+pub fn target_value(value: Option<heme.types.PositionTarget>) -> heme.schema.Value { heme.schema.target_value(value) }
+pub fn texture_value(value: heme.Texture2D) -> heme.schema.Value { heme.schema.texture_value(value) }
+pub fn uv_value(value: heme.types.UVRect) -> heme.schema.Value { heme.schema.uv_value(value) }
+pub fn value_uv(value: heme.schema.Value) -> Option<heme.types.UVRect> { heme.schema.value_uv(value) }

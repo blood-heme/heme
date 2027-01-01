@@ -1,0 +1,41 @@
+namespace heme.editor
+
+pub fn prepare_material_tiles(mut s: State) {
+    if s.resource_list { return }
+    for i in 0..s.materials.len() {
+        let id = s.materials[i].material.id
+        prepare_material(mut s,id)
+    }
+}
+
+priv fn tile_image(s: State, key: str, w: f32, h: f32, mut v: ui.View<Msg>) {
+    if s.value_slots.lookup(key) is .Some(raw) {
+        v.image("thumbnail",ui.Size { w,h },ui.ImageId.external(ui.ExternalSlot { raw: raw.to_u32() }))
+    }
+}
+
+pub fn material_tile(s: State, id: u64, size: f32, mut v: ui.View<Msg>) {
+    tile_image(s,"heme.material.preview.$id",size,size,mut v)
+}
+
+pub fn shader_tile(s: State, id: u64, size: f32, mut v: ui.View<Msg>) {
+    let key = "heme.shader.$id"
+    if id < 4 || (s.preview.graph.frame.recording && s.value_slots.contains(key)) {
+        tile_image(s,key,size,size,mut v)
+    } else {
+        let code = v.style(ui.Style { font: ui.Font.sized(size*0.35,ui.FACE_SEMIBOLD),color: .Some(ink(0xb2a6ef)) })
+        v.text("wgsl","</>",code)
+    }
+}
+
+pub fn texture_tile(s: State, cell: u64, size: f32, mut v: ui.View<Msg>) {
+    let data = s.preview.graph.frame.cells[cell]
+    let width = data.integers[0].to_f32()
+    let height = data.integers[1].to_f32()
+    if width == 0.0 || height == 0.0 { return }
+    let scale = size/std.num.max(width,height)
+    // A one-pixel palette strip should remain legible at every zoom.
+    let w = if width == 1.0 { std.num.max(size*0.22,width*scale) } else { width*scale }
+    let h = if height == 1.0 { std.num.max(size*0.22,height*scale) } else { height*scale }
+    tile_image(s,"heme.texture2d.$cell",w,h,mut v)
+}

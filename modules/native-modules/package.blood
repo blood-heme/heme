@@ -1,0 +1,9 @@
+Package {
+    name: "heme.modules"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["heme_modules_*"]
+        macos: Link { c_sources: ["native/loader.c"] }
+    }
+    deps: [Dep { name: "semver", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true }]
+}

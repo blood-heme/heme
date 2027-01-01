@@ -1,0 +1,22 @@
+namespace heme.editor
+
+pub const STATUS_HEIGHT: f32 = 24.0
+
+@derive(Copy, Eq)
+pub enum Severity { Notice, Error }
+
+pub struct Status { pub severity: Severity, pub message: str }
+
+pub fn State.report(mut s: State, severity: Severity, message: str) {
+    s.status = .Some(Status { severity, message: message.clone() })
+}
+
+pub fn status_view(s: State, mut v: ui.View<Msg>, st: Styles) {
+    v.row("status", ui.Box { h: .Fixed { pt: STATUS_HEIGHT }, align: .Center, gap: 8.0, style: st.bar }) { mut v =>
+        if s.status is .Some(status) {
+            v.text("kind", if status.severity == .Error { "Error" } else { "Notice" }, st.muted)
+            v.text_box("message", status.message, .Fill, .Fixed { pt: 16.0 }, if status.severity == .Error { st.error } else { st.text })
+            v.describe_live_polite()
+        }
+    }
+}

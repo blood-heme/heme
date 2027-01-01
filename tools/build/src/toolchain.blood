@@ -7,8 +7,9 @@ pub struct Toolchain {
     pub linker: str
 }
 
-pub fn toolchain() -> Toolchain needs { std.sys.Env } {
-    let compiler = std.sys.Env.var("BLOOD_CC") ?? "/opt/homebrew/opt/llvm/bin/clang"
+pub fn toolchain() -> Toolchain needs { std.sys.Env, std.sys.Fs } {
+    let stable = "/opt/homebrew/opt/llvm@19/bin/clang"
+    let compiler = std.sys.Env.var("BLOOD_CC") ?? (if exists(stable) { stable.clone() } else { "/opt/homebrew/opt/llvm/bin/clang" })
     let sdk = std.sys.Env.var("SDKROOT") ?? "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
     let host_compiler = std.sys.Env.var("HEME_HOST_CC") ?? "/Library/Developer/CommandLineTools/usr/bin/clang"
     let linker = std.sys.Env.var("BLOOD_WASM_LD") ?? "/opt/homebrew/opt/lld/bin/wasm-ld"

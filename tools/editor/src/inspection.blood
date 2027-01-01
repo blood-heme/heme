@@ -1,0 +1,114 @@
+namespace heme.editor
+
+// Stable names survive descriptor changes. Graph indices only live for a frame.
+@derive(Eq, std.Json)
+pub enum Watch { Field(SavedField), Port(SavedEndpoint) }
+@derive(Copy, Eq)
+pub enum Probe { Field(FieldRef), Port(Endpoint) }
+
+pub fn Watch.owner(w: Watch) -> u64 { match w { .Field(f) => f.node, .Port(p) => p.node } }
+pub fn Watch.resolve(w: Watch, s: State) -> Option<Probe> {
+    match w { .Field(f) => .Some(.Field(restore_field(s,f)?)), .Port(p) => .Some(.Port(restore_endpoint(s,p)?)) }
+}
+
+pub fn watch_title(s: State,w: Watch) -> str {
+    if s.project.watches.contains(w) { "Unpin watch" } else { "Pin watch" }
+}
+
+pub fn toggle_watch(mut s: State,w: Watch) {
+    checkpoint(mut s,false)
+    if s.project.watches.contains(w) { s.project.watches = [item.clone() for item in s.project.watches if item != w] }
+    else { s.project.watches.push(w.clone()) }
+    s.binding_menu = .None
+    s.project.dirty = true
+}
+
+pub fn compact_inspection(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = text.floor_char_boundary(limit)
+    "${text[0..end]}…"
+}
+
+pub struct Inspection {
+    pub editor_id: str = ""
+    pub title: str = "Unavailable"
+    pub kind: str = ""
+    pub summary: str = "No value"
+    pub value: Option<heme.schema.Value> = .None
+}
+
+pub fn inspect_probe(s: State, probe: Probe) -> Inspection {
+    match probe {
+        .Field(field) => {
+            let f = field
+            if monitored(s,field) {
+                if binding_source(s,field) is .Some(source) { f = source }
+                else {
+                    for edge in s.edges { if edge.target.node == field.node && passive_port(s,edge.target) { return inspect_port(s,edge.source) } }
+                    return Inspection { title: "Any", summary: "Connect a value" }
+                }
+            }
+            let value = read_field(s,f) ?? return Inspection {}
+            let editor = field_editor(s,f,value.type_id)
+            let summary = if editor is .Some(info) && info.describe is .Some(describe) { describe(s,value).clone() }
+                else { (value.text() ?? value.data).clone() }
+            if extension_field(s,f) is .Some(property) {
+                let display = s.catalog.presentation(property)
+                if display.precision >= 0 && value.number() is .Some(n) { summary = display_number(n,display.precision) }
+                if !display.units.is_empty() { summary.push(" ${display.units}") }
+            }
+            Inspection { editor_id: if editor is .Some(info) { info.id.clone() } else { value.type_id.clone() },title: field_name(s,f), kind: s.catalog.type_label(value.type_id), summary: summary.clone(), value: .Some(value.clone()) }
+        },
+        .Port(endpoint) => inspect_port(s,endpoint)
+    }
+}
+
+priv fn inspect_port(s: State, endpoint: Endpoint) -> Inspection {
+    let index = find_node(s.nodes,endpoint.node)
+    if index == ROOT || endpoint.port >= s.nodes[index].ports.len() || s.nodes[index].unavailable { return Inspection {} }
+    let source = resolve_endpoint(s,endpoint)
+    let port = port_at(s,source)
+    let title = "${s.nodes[index].name} · ${port.title()}"
+    if port.input {
+        let edges = [edge for edge in s.edges if edge.target == source]
+        if edges.len() == 1 && !port_at(s,edges[0].source).input { return inspect_port(s,edges[0].source) }
+        return Inspection { title: title.clone(), kind: port_hint(port), summary: "${edges.len()} connected" }
+    }
+    let summary = port_hint(port).clone()
+    if port.cell < s.preview.graph.frame.cells.len() {
+        if s.catalog.value_type(port.kind) is .Some(info) && info.port_summary is .Some(show) { summary = show(s,port.cell).clone() }
+        else { summary = "Revision ${s.preview.graph.frame.cells[port.cell].revision}" }
+    }
+    Inspection { title: title.clone(), kind: port_hint(port), summary: summary.clone() }
+}
+
+pub fn tick_summary(s: State,cell: u64) -> str {
+    let tick = heme.Timer.read_tick(cell,s.preview.graph.frame)
+    "Tick ${tick.index} · ${(tick.elapsed*1000.0).to_i64()} ms"
+}
+pub fn color_summary(_s: State,value: heme.schema.Value) -> str { color_hex(value.color() ?? return "Invalid color") }
+pub fn color_preview(_s: State,value: heme.schema.Value,mut v: ui.View<Msg>) {
+    let rgba = value.color() ?? return
+    let bg = ui.Color.srgb((rgba&255).to_u8(),((rgba>>8)&255).to_u8(),((rgba>>16)&255).to_u8(),(rgba>>24).to_f32()/255.0)
+    let style = v.style(ui.Style { bg: .Some(bg),radius: 4.0 })
+    v.rect("swatch",ui.Box { w: .Fill,h: .Fixed { pt: 18.0 },style })
+}
+pub fn texture_summary(s: State,value: heme.schema.Value) -> str {
+    let texture = value.decode<heme.schema.TextureValue>() ?? return "No texture"
+    let item = texture_resource(s,texture.cell) ?? return "No texture"
+    let cell = s.preview.graph.frame.cells[texture.cell]
+    "${cell.integers[0]} × ${cell.integers[1]} · ${item.name}"
+}
+pub fn inspected_texture(s: State,value: heme.schema.Value,mut v: ui.View<Msg>) {
+    let texture = value.decode<heme.schema.TextureValue>() ?? return
+    if texture_resource(s,texture.cell).is_none() { return }
+    v.stack("image",ui.Box { w: .Fixed { pt: 76.0 },h: .Fixed { pt: 76.0 } }) { mut v => texture_tile(s,texture.cell,76.0,mut v) }
+}
+
+pub fn numeric_summary(_s: State,value: heme.schema.Value) -> str {
+    if value.vector2() is .Some(p) { return "(${p.x}, ${p.y})" }
+    if value.vector3() is .Some(p) { return "(${p.x}, ${p.y}, ${p.z})" }
+    if value.vector4() is .Some(p) { return "(${p.x}, ${p.y}, ${p.z}, ${p.w})" }
+    if value.position() is .Some(p) { return "(${p.x}, ${p.y}, ${p.z})" }
+    value.data.clone()
+}

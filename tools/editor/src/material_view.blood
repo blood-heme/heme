@@ -1,0 +1,136 @@
+namespace heme.editor
+
+pub fn material_chip(s: State, id: u64, mut v: ui.View<Msg>) {
+    let tint = heme.Material { id }.tint(s.preview.graph.frame)
+    let style = v.style(ui.Style { bg: .Some(picker_ink(tint)), corners: .Capsule, border_w: 1.0, border: .Some(ink(0x71717a)) })
+    v.rect("chip", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, style })
+}
+
+pub fn material_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let current = (read_field(s, reference) ?? return).decode<heme.Material>() ?? return
+    v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !bound_input(s, reference, "value", "Material", 26.0, mut v, st) {
+            let label = "None"
+            for item in s.materials { if item.material == current { label = item.name.clone() } }
+            let style = drop_style(s, reference, mut v, st.button)
+            v.button_box("value", "$label  ▾", .Fill, .Fixed { pt: 26.0 }, style, .OpenValuePopup { reference, anchor: ui.Rect.zero() })
+            v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
+        }
+        binding_handle(s, reference, mut v, st)
+    }
+}
+
+pub fn pick_popup_value(mut s: State, reference: FieldRef, _name: str, data: heme.schema.Value) {
+    s.value_popup = .None
+    if binding_source(s, reference).is_none() { let _ = write_field(mut s, reference, data) }
+}
+
+pub fn material_menu(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let popup = s.value_popup ?? return
+    let current = (read_field(s,reference) ?? return).decode<heme.Material>() ?? return
+    let height = std.num.min(280.0f32, 52.0+28.0*(s.materials.len()+1).to_f32())
+    let top = std.num.clamp(popup.anchor.y+30.0, 8.0f32, v.height()-height-8.0)
+    let left = v.width()-panel_sizes(s, v.width(), v.height()).inspector+4.0
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.rect("dismiss-material", ui.Box { w: .Fill, h: .Fill, style: backdrop })
+    v.on_click(.CloseValuePopup)
+    let overlay = v.style(ui.Style { overlay: true })
+    v.col("material-position", ui.Box { pad: ui.Insets { left, top, right: 12.0 }, style: overlay }) { mut v =>
+        v.scroll("menu", ui.Box { h: .Fixed { pt: height }, style: st.panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
+            v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
+                button(mut v, "new", "New", st.button, .EditorEvent { reference, name: "new", data: text_value("") })
+                if current.id != 0 { button(mut v, "copy", "Copy", st.button, .EditorEvent { reference, name: "copy", data: text_value("") }) }
+            }
+            for i in 0..s.materials.len()+1 {
+                let material = if i == 0 { heme.Material {} } else { s.materials[i-1].material }
+                let label = if i == 0 { "None" } else { s.materials[i-1].name.clone() }
+                v.row("option-$i", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    if material.id != 0 { material_chip(s,material.id,mut v) }
+                    v.button_box("item-$i", label, .Fill, .Fixed { pt: 28.0 }, if material == current { st.active } else { st.button },
+                        .EditorEvent { reference, name: "select", data: heme.schema.Value.pack(heme.MATERIAL_VALUE, material) })
+                }
+            }
+        }
+    }
+}
+
+pub fn prepare_material(mut s: State, id: u64) {
+    let material = heme.Material { id }
+    if id == 0 || !material.valid(s.preview.graph.frame) { return }
+    let id_shader = material.shader(s.preview.graph.frame).id
+    if s.preview.graph.frame.recording { prepare_wgsl(mut s,id_shader,material); return }
+    let surface = material.surface(s.preview.graph.frame)
+    let texture = material.samplers(s.preview.graph.frame).get(0)
+    let revision = if texture is .Some(cell) { s.preview.graph.frame.cells[cell].revision } else { 0u64 }
+    let version = (id << 48) | (s.preview.graph.frame.cells[id-1].revision << 24) | revision
+    prepare_sphere(mut s,"heme.material.preview.$id",version,surface,texture)
+}
+
+pub fn prepare_sphere(mut s: State, key: str, version: u64, surface: heme.types.Surface, texture: Option<u64>) {
+    if s.value_versions.lookup(key) == .Some(version) { return }
+    let bytes: Vec<u8> = Vec.with_capacity(160*160*4)
+    for y in 0..160 {
+        for x in 0..160 {
+            let dx = (x.to_f64()-79.5)/72.0
+            let dy = (y.to_f64()-79.5)/72.0
+            let r = dx*dx+dy*dy
+            let pixel: u32 = 0
+            if r <= 1.0 {
+                let z = std.f64.sqrt(1.0-r)
+                let light = std.num.clamp(0.24 + 0.8*(0.8*z-0.36*dx-0.48*dy), 0.18, 1.0)
+                let c = (255.0*light).to_u32()
+                let sample = if texture is .Some(cell) {
+                    heme.sample_color(s.preview.graph.frame.cells[cell],s.preview.graph.frame.texels,heme.mesh_uv(4,dx,dy,z),heme.types.rgba(c,c,c,255))
+                } else { heme.types.rgba(c, (light*(185.0+60.0*dx)).to_u32(), (light*(178.0+68.0*dy)).to_u32(), 255) }
+                pixel = surface.shade(sample)
+            }
+            for shift in [0u32,8u32,16u32,24u32] { bytes.push(((pixel >> shift)&255).to_u8()) }
+        }
+    }
+    let slot = s.external_slot(key)
+    s.value_versions.insert(key.clone(), version)
+    s.value_uploads.push(ValueUpload { slot, width: 160, height: 160, bytes })
+}
+
+pub fn material_inspector(s: State, id: u64, mut v: ui.View<Msg>, st: Styles) {
+    let selected = s.resource_selection ?? return
+    let tint = heme.Material { id }.tint(s.preview.graph.frame)
+    v.col("resource-${selected.catalog}-$id", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("header", ui.Box { align: .Center }) { mut v =>
+            heading(mut v, "heading", "Material")
+            v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+            button(mut v, "copy", "Copy", st.button, .ResourceEvent { reference: selected, name: "copy", data: text_value("") })
+        }
+        resource_preview(s, "heme.material.preview.$id", 160, 160, mut v)
+        v.field("name", "Material name", resource_label(s, selected), ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st.field }) { move text => .ResourceEvent { reference: selected, name: "rename", data: text_value(text) } }
+        v.row("tint", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            material_chip(s, id, mut v)
+            v.text("code", color_hex(tint), st.text)
+        }
+        let width = panel_sizes(s, v.width(), v.height()).inspector-24.0
+        let surface = heme.Material { id }.surface(s.preview.graph.frame)
+        let shader = heme.Material { id }.shader(s.preview.graph.frame)
+        shader_selector(s,selected,shader,mut v,st)
+        shader_parameters(s,selected,shader,mut v,st)
+        material_samplers(s,selected,mut v,st)
+        let info = shader.info()
+        if info is .Some(effect) && effect.levels { material_slider(selected, "Levels", surface.levels, 2.0, 32.0, width, mut v, st) }
+        if info is .Some(effect) && effect.strength { material_slider(selected, "Strength", (surface.strength*100+127)/255, 0.0, 100.0, width, mut v, st) }
+        for i in 0..4 {
+            let channel = ["Red", "Green", "Blue", "Opacity"][i].clone()
+            material_slider(selected, channel, (tint >> (i.to_u32()*8)) & 255, 0.0, 255.0, width, mut v, st)
+        }
+    }
+}
+
+priv fn material_slider(selected: ResourceRef, channel: str, value: u32, min: f32, max: f32, width: f32, mut v: ui.View<Msg>, st: Styles) {
+    v.row("label-$channel", ui.Box {}) { mut v =>
+        v.text("channel", channel, st.text)
+        v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+        v.text("number", "$value", st.muted)
+    }
+    ui.kit.slider(mut v, "channel-$channel", channel, value.to_f32(), ui.kit.SliderSpec { min, max, step: 1.0, width }, .Dark) { n =>
+        .ResourceEvent { reference: selected, name: channel.clone(), data: number_value(n.to_f64()) }
+    }
+}

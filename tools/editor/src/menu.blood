@@ -1,0 +1,71 @@
+namespace heme.editor
+
+pub extern service MenuHost {
+    fn install(wire: [u8]) -> u64 = "heme_editor_menu_install"
+    fn poll() -> u32 = "heme_editor_menu_poll"
+    fn popup(wire: [u8], x: f32, y: f32) -> u32 = "heme_editor_menu_popup"
+}
+
+pub fn editor_menu(s: State) -> ui.Menu<Msg> {
+    let menu = ui.Menu.new<Msg>()
+    let enabled = !s.project_settings
+    let edit_nodes = enabled && s.resource_selection.is_none()
+    menu.menu("File") { mut menu =>
+        menu.item("New Project", .ProjectRequest(.New)); menu.key(ui.KeyChord { key_code: 110, mods: 8 }); menu.enabled(enabled)
+        menu.item("Open Project…", .ProjectRequest(.Open)); menu.key(ui.KeyChord { key_code: 111, mods: 8 }); menu.enabled(enabled)
+        if !s.globals.recent.paths.is_empty() {
+            menu.menu("Open Recent") { mut menu =>
+                for path in s.globals.recent.paths {
+                    menu.item(recent_label(path),.ProjectRequest(.OpenRecent(path.clone())))
+                    menu.enabled(enabled)
+                }
+            }
+        }
+        menu.line()
+        menu.item("Save", .ProjectRequest(.Save)); menu.key(ui.KeyChord { key_code: 115, mods: 8 }); menu.enabled(enabled)
+        menu.item("Save As…", .ProjectRequest(.SaveAs)); menu.key(ui.KeyChord { key_code: 115, mods: 9 }); menu.enabled(enabled)
+        menu.line()
+        menu.menu("Load Scene") { mut menu =>
+            for entry in s.project.library.entries {
+                menu.item(entry.name,.ProjectRequest(.LoadScene(entry.id)))
+                menu.enabled(enabled && entry.id != s.project.active)
+            }
+        }
+        menu.item("Unload Scene",.ProjectRequest(.UnloadScene)); menu.enabled(enabled && s.project.active != 0)
+        menu.line()
+        menu.item("Settings…", .ProjectSettings(true)); menu.enabled(enabled)
+    }
+    menu.menu("Edit") { mut menu =>
+        menu.item("Undo", .Undo); menu.key(ui.KeyChord { key_code: 122, mods: 8 }); menu.enabled(enabled && !s.undo.is_empty())
+        menu.item("Redo", .Redo); menu.key(ui.KeyChord { key_code: 122, mods: 9 }); menu.enabled(enabled && !s.redo.is_empty())
+        menu.item("Delete Resource", .DeleteResource); menu.enabled(enabled && s.resource_selection.is_some())
+        menu.line()
+        menu.item("Group Selection", .GroupSelection); menu.key(ui.KeyChord { key_code: 103, mods: 8 }); menu.enabled(edit_nodes && selection_roots(s).len() > 1)
+        let selected = s.nodes[find_node(s.nodes, s.selected)]
+        menu.item("Ungroup", .Ungroup(s.selected)); menu.enabled(edit_nodes && selected.composite && selected.id != 0)
+        menu.item("Delete Nodes", .Remove); menu.enabled(edit_nodes && !selection_roots(s).is_empty())
+    }
+    menu.menu("Build") { mut menu => build_items(s,mut menu,false) }
+    menu.menu("View") { mut menu =>
+        menu.menu("Viewport") { mut menu =>
+            menu.item("Edit",.ViewportEdit(true)); menu.checked(s.edit_viewport); menu.enabled(enabled)
+            menu.item("Interact",.ViewportEdit(false)); menu.checked(!s.edit_viewport); menu.enabled(enabled)
+            for tool in s.catalog.tools {
+                if !supports_tool(s,tool) { continue }
+                menu.item(tool.label,.ChooseTool(tool.id.clone()))
+                menu.checked(s.tooling.id == tool.id); menu.enabled(enabled)
+            }
+        }
+        menu.item("Scene", .ToggleScene); menu.checked(s.show_scene); menu.enabled(enabled)
+        menu.item("Inspector", .ToggleInspector); menu.checked(s.show_inspector); menu.enabled(enabled)
+        menu.item("Activity", .ActivityTab); menu.checked(s.monitor.activity); menu.enabled(enabled)
+        menu.item("Graph", .ToggleGraph); menu.checked(s.graph_view); menu.enabled(enabled)
+        menu.item("Resources", .ResourceTab(!s.resource_tab)); menu.checked(s.resource_tab); menu.enabled(enabled)
+    }
+    menu.menu("Node") { mut menu =>
+        menu.menu("Add") { mut menu =>
+            append_node_categories(mut menu, node_categories(s.catalog.nodes), .None, enabled && s.project.active != 0)
+        }
+    }
+    menu
+}

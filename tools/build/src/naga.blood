@@ -1,0 +1,6 @@
+namespace heme.build
+
+pub fn build_naga(root: str, destination: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let _ = process("cargo", ["build","--locked","--release","--manifest-path","tools/naga/Cargo.toml","--target-dir","build/naga"],root,.None,true)?
+    copy_file("$root/build/naga/release/libheme_naga.dylib","$destination/libheme_naga.dylib")?
+}

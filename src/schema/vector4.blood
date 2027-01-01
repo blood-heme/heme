@@ -1,0 +1,31 @@
+namespace heme.schema
+
+pub const VECTOR4_VALUE: str = "heme.vector4"
+
+pub fn vector4_value(v: heme.types.Vector4) -> Value { Value.pack(VECTOR4_VALUE,v) }
+pub fn color_value(pixel: u32) -> Value { Value.pack(COLOR_VALUE,heme.types.Vector4.from_rgba8(pixel)) }
+
+priv fn components(value: Value) -> Option<heme.types.Vector4> {
+    let v = value.decode<heme.types.Vector4>()?
+    for n in [v.x,v.y,v.z,v.w] { if !std.f64.is_finite(n) { return .None } }
+    .Some(v)
+}
+
+pub fn Value.vector4(value: Value) -> Option<heme.types.Vector4> {
+    if value.type_id != VECTOR4_VALUE { return .None }
+    components(value)
+}
+
+// Old projects used a packed integer. Normalize before sharing the payload.
+pub fn normalize_color(value: Value) -> Option<Value> {
+    if value.type_id == COLOR_VALUE && !value.data.starts_with("{") {
+        return .Some(color_value(value.decode<u32>()?))
+    }
+    .Some(Value.pack(COLOR_VALUE,components(value)?))
+}
+
+pub fn Value.color(value: Value) -> Option<u32> {
+    if value.type_id != COLOR_VALUE { return .None }
+    if !value.data.starts_with("{") { return value.decode<u32>() }
+    .Some(components(value)?.rgba8())
+}

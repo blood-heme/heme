@@ -1,0 +1,165 @@
+namespace heme.scene
+
+priv fn child_field(socket: Socket, item: Instance, registry: heme.schema.Registry) -> Option<(u64,heme.schema.Field)> {
+    field(item.program,Field { node: socket.node,property: socket.key.clone(),member: socket.member.clone() },registry,item.graph.frame)
+}
+
+pub fn child_port(socket: Socket, item: Instance, registry: heme.schema.Registry) -> Option<heme.schema.Port> {
+    let node = description(item.program.nodes,socket.node,registry,item.graph.frame)?
+    for p in node.ports { if p.input == socket.input && p.name == socket.key { return .Some(p.clone()) } }
+    .None
+}
+
+@derive(Copy)
+pub struct Route {
+    pub property: Option<Sink> = .None
+    pub conversion: Option<heme.schema.ConversionOp> = .None
+    pub cell: u64 = heme.schema.ROOT
+    pub shadow: u64 = heme.schema.ROOT
+    pub invoke: Option<fn(u64,u64,mut heme.runtime.Frame) -> bool> = .None
+    pub association: Option<heme.schema.Association> = .None
+    pub adapter: Option<heme.schema.Adapter> = .None
+}
+
+pub fn compile_routes(mut item: Instance,registry: heme.schema.Registry,parent: heme.runtime.Frame) {
+    let index = item.base
+    for i in 0..parent.sockets.len() {
+        let socket = parent.sockets[i]
+        if socket.owner != item.owner || socket.scene != item.id { continue }
+        let route = Route {}
+        if socket.property {
+            let pair = child_field(socket,item,registry) ?? continue
+            route.property = .Some(sink(pair.0,pair.1))
+            route.conversion = heme.schema.resolve_conversion(socket.kind,pair.1.type_id,registry.values)
+            item.plan.route_types.push(pair.1.type_id.clone())
+        } else {
+            if socket.input { route.shadow = index; index += 1 }
+            let port = child_port(socket,item,registry) ?? continue
+            if port.surface { item.frames.push((port.cell,socket.proxy)) }
+            route.cell = port.cell
+            route.invoke = port.invoke
+            route.association = port.association
+            if port.association.is_some() { route.adapter = adapter(parent,socket.provider) }
+            item.plan.route_types.push("")
+        }
+        item.plan.sockets.push(i)
+        item.code.routes.push(route)
+    }
+}
+
+// Event proxies reserve a second cell. Remember delivery at the spawner,
+// so switching the selection cannot replay a previous input into a new copy.
+pub fn consume_events(owner: u64,mut frame: heme.runtime.Frame) {
+    for socket in frame.sockets {
+        if socket.owner == owner && socket.input && socket.event && socket.proxy < frame.cells.len() && socket.proxy+1 < frame.cells.len() {
+            frame.cells[socket.proxy+1].revision = frame.cells[socket.proxy].revision
+        }
+    }
+}
+
+pub fn capture_outputs(mut item: Instance) needs { Execution } {
+    item.output_versions.clear()
+    for i in 0..item.plan.sockets.len() {
+        let cell = Execution.route(item.plan.memory,item.code,i).cell
+        let revision = if cell < item.graph.frame.cells.len() { item.graph.frame.cells[cell].revision } else { 0u64 }
+        item.output_versions.push(revision)
+    }
+}
+
+pub fn receive_inputs(mut item: Instance,parent: heme.runtime.Frame) needs { Execution } {
+    let tap = heme.runtime.Direct {}
+    receive_inputs_with(mut tap,mut item,parent)
+}
+
+pub fn receive_inputs_with<T: heme.runtime.Tap>(mut tap: T,mut item: Instance,parent: heme.runtime.Frame) needs { Execution } {
+    for i in 0..item.plan.sockets.len() {
+        let socket = parent.sockets[item.plan.sockets[i]]
+        if socket.property {
+            if item.group.is_some() && !item.apply { continue }
+            if !socket.read_only && socket.overridden {
+                let route = Execution.route(item.plan.memory,item.code,i)
+                let target = route.property ?? continue
+                let convert = route.conversion ?? continue
+                let kind = item.plan.route_types[i]
+                let states = std.mem.take(mut item.graph.frame.input_state)
+                if states.len() != item.plan.sockets.len() { states = [heme.schema.BindingState {} for _j in 0..item.plan.sockets.len()] }
+                let fresh = states[i].source.update(socket.value)
+                let drift = target.field.poll(mut states[i].target,item.graph.frame)
+                if fresh { states[i].result = convert.apply(socket.value,kind) }
+                if (fresh || drift) && states[i].result is .Some(value) && target.set(kind,value,mut item.graph.frame) {
+                    target.field.poll(mut states[i].target,item.graph.frame)
+                }
+                item.graph.frame.input_state = move states
+            }
+            continue
+        }
+        if !socket.input { continue }
+        let port = Execution.route(item.plan.memory,item.code,i)
+        let shadow = port.shadow
+        if shadow >= item.graph.frame.cells.len() || socket.proxy >= parent.cells.len() { continue }
+        let source = parent.cells[socket.proxy]
+        if port.invoke is .Some(invoke) {
+            if !item.selected { continue }
+            if item.group.is_some() && socket.proxy+1 < parent.cells.len() {
+                if source.revision == parent.cells[socket.proxy+1].revision { continue }
+            } else if source.revision == item.graph.frame.cells[shadow].revision { continue }
+            item.graph.frame.cells[shadow] = source
+            let started = if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() { heme.runtime.Tap.time(tap) } else { 0u64 }
+            let updated = invoke(shadow,port.cell,mut item.graph.frame)
+            if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() {
+                heme.runtime.Tap.call(mut tap,heme.runtime.Job { invoke,source: shadow,context: port.cell,seen: source.revision },false,updated,item.graph.frame.cells.len(),started)
+            }
+        } else if port.association is .Some(policy) {
+            if !item.selected { continue }
+            let link = source.integers[0]
+            if link == 0 || link > parent.cells.len() {
+                let detach = policy.disconnect
+                detach(shadow,port.cell,mut item.graph.frame)
+            } else {
+                item.graph.frame.cells[shadow] = parent.cells[link-1]
+                let attach = policy.connect
+                attach(shadow,port.cell,mut item.graph.frame)
+            }
+        }
+    }
+}
+
+pub fn publish_outputs(item: Instance,mut parent: heme.runtime.Frame) needs { Execution } {
+    for j in 0..item.plan.sockets.len() {
+        let i = item.plan.sockets[j]
+        let socket = parent.sockets[i].clone()
+        if socket.property {
+            if !item.selected { continue }
+            if socket.overridden && !socket.read_only { continue }
+            let property = Execution.route(item.plan.memory,item.code,j).property ?? continue
+            parent.sockets[i].value = property.field.get(item.graph.frame)
+            continue
+        }
+        if socket.input || socket.proxy >= parent.cells.len() { continue }
+        let p = Execution.route(item.plan.memory,item.code,j)
+        if p.cell >= item.graph.frame.cells.len() { continue }
+        if p.adapter is .Some(bridge) {
+            if socket.proxy+1 >= parent.cells.len() { continue }
+            if !item.selected {
+                mirror_extra(bridge,p.cell,item.graph.frame,socket.proxy,mut parent)
+                continue
+            }
+            let copy = bridge.copy
+            copy(p.cell,item.graph.frame,socket.proxy,mut parent)
+            let maps = mirror_maps(p.cell,item.graph.frame)
+            if !maps.is_empty() || socket.proxy < parent.samplers.len() {
+                while parent.samplers.len() <= socket.proxy { parent.samplers.push([]) }
+                parent.samplers[socket.proxy] = move maps
+            }
+        } else if item.selected {
+            let value = item.graph.frame.cells[p.cell]
+            if item.group.is_some() || socket.kind == "heme.tick" {
+                // Reloaded and independent children may emit the same local revision. Give
+                // each delivery a fresh revision on the parent wire.
+                if value.revision == item.output_versions[j] { continue }
+                value.revision = parent.cells[socket.proxy].revision+1
+            }
+            parent.cells[socket.proxy] = value
+        }
+    }
+}

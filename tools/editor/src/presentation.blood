@@ -1,0 +1,42 @@
+namespace heme.editor
+
+pub fn Catalog.presentation(catalog: Catalog,field: heme.schema.Field) -> heme.schema.Presentation {
+    for contract in catalog.types {
+        if contract.id == field.type_id { return contract.display.over(field.display) }
+    }
+    field.display.clone()
+}
+
+// Only the presentation routes through an editor alias. Validation and
+// conversions always use the actual property type.
+pub fn field_editor(s: State,reference: FieldRef,kind: str) -> Option<ValueType> {
+    if extension_field(s,reference) is .Some(field) {
+        if field.display.editor.is_empty() && !field.read_only && (field.text_choices.is_some() || !field.choices.is_empty()) {
+            return s.catalog.value_type("heme.control.choice")
+        }
+        let display = s.catalog.presentation(field)
+        if display.editor == "members" { return .None }
+        if !display.editor.is_empty() && s.catalog.value_type(display.editor) is .Some(editor) { return .Some(editor.clone()) }
+    }
+    s.catalog.value_type(kind)
+}
+
+pub fn display_label(label: str,display: heme.schema.Presentation) -> str {
+    if display.icon.is_empty() { return label.clone() }
+    "${display.icon}  $label"
+}
+
+pub fn display_number(n: f64,precision: i64) -> str {
+    if precision < 0 || precision > 15 || !std.f64.is_finite(n) { return "$n" }
+    let scale: f64 = 1.0
+    for _i in 0..precision.to_u64() { scale *= 10.0 }
+    let rounded = std.f64.round(n*scale)
+    if rounded > 9007199254740991.0 || rounded < -9007199254740991.0 { return "$n" }
+    let sign = if rounded < 0.0 { "-" } else { "" }
+    let digits = (if rounded < 0.0 { -rounded } else { rounded }).to_u64()
+    let divisor = scale.to_u64()
+    if precision == 0 { return "$sign$digits" }
+    let tail = "${digits%divisor}"
+    while tail.len() < precision.to_u64() { tail = "0$tail" }
+    "$sign${digits/divisor}.$tail"
+}

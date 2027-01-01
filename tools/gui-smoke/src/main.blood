@@ -1,0 +1,67 @@
+namespace gui_smoke
+
+pub extern service Storage {
+    fn allocate(bytes: u64) -> u64 = "malloc"
+    fn release(address: u64) = "free"
+}
+
+pub layer SceneStorage: heme.runtime.Storage needs { Storage } {
+    fn allocate(bytes: u64) -> u64 { Storage.allocate(bytes) }
+    fn release(address: u64) { Storage.release(address) }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe,Storage,SceneStorage } {
+        let address = heme.runtime.Storage.allocate(heme.runtime.storage_size())
+        assert address != 0
+        defer heme.runtime.Storage.release(address)
+        heme.runtime.initialize(address)
+        defer heme.runtime.dispose(address)
+        let result = provide { heme.runtime.Live(address) } {
+            let window = heme.Window.new(160,100)
+            let renderer = heme.Renderer2D.new(window)
+            heme.run()
+            (heme.runtime.Graph.capture(address),renderer,window.cell)
+        }
+        let graph = result.0
+        graph.frame.pixels = Vec.filled(16000,0u32)
+        let renderer = result.1
+        let window_index = result.2
+        let .Some(canvas) = heme.gui.Canvas.create(mut graph,renderer) else { return 1 }
+        let .Some(panel) = heme.gui.Panel.create(mut graph,renderer) else { return 1 }
+        let .Some(button) = heme.gui.Button.create(mut graph,renderer) else { return 1 }
+        let .Some(control) = heme.gui.Control.create(mut graph,renderer) else { return 1 }
+        assert panel.control.set_parent(mut graph.frame,.Some(canvas.control))
+        assert button.control.set_parent(mut graph.frame,.Some(panel.control))
+        assert !panel.control.set_parent(mut graph.frame,.Some(button.control))
+        panel.control.place(mut graph.frame,10.0,5.0)
+        button.control.place(mut graph.frame,0.0,0.0,0.5,0.5)
+        assert button.control.surface().sprite().position(graph.frame).world(graph.frame).x == 90.0
+        assert !button.control.surface().style(graph.frame).sliced
+        let .Some(hot) = heme.Material.create(mut graph.frame,0xff00ff00) else { return 1 }
+        assert button.set_skin(mut graph.frame,.Pressed,.None,heme.MaterialUse { material: hot })
+        heme.surface_input(mut graph.frame,window_index,100.0,45.0,1.0,-1.0)
+        let _ = graph.advance(0.016)
+        assert button.held(graph.frame) && button.focused(graph.frame)
+        renderer.draw(mut graph.frame)
+        assert graph.frame.pixels[45*160+100] == 0xff00ff00
+        heme.surface_input(mut graph.frame,window_index,20.0,20.0,0.0,-1.0)
+        let _ = graph.advance(0.016)
+        assert !button.clicked(graph.frame) && !button.held(graph.frame)
+        button.control.set_background(mut graph.frame,false)
+        heme.surface_input(mut graph.frame,window_index,100.0,45.0,1.0,-1.0)
+        heme.surface_input(mut graph.frame,window_index,100.0,45.0,0.0,-1.0)
+        let _ = graph.advance(0.016)
+        assert button.clicked(graph.frame) && graph.frame.cells[button.click().cell].revision == 1
+        let _ = graph.advance(0.016)
+        assert !button.clicked(graph.frame)
+        heme.surface_input(mut graph.frame,window_index,-1.0,-1.0,-1.0,13.0)
+        let _ = graph.advance(0.016)
+        assert button.clicked(graph.frame)
+        panel.control.set_enabled(mut graph.frame,false)
+        let _ = graph.advance(0.016)
+        assert !button.control.enabled(graph.frame) && !button.focused(graph.frame)
+        assert control.visible(graph.frame)
+        0
+    }
+}

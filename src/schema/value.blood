@@ -1,0 +1,44 @@
+namespace heme.schema
+
+// The editor transports values without knowing the payload's Blood type.
+@derive(Eq, std.Json)
+pub struct Value { pub type_id: str, pub data: str }
+
+pub fn Value.pack<T: std.Json>(type_id: str, value: T) -> Value {
+    Value { type_id: type_id.clone(), data: std.json.encode(value) }
+}
+
+pub fn Value.decode<T: std.Json>(value: Value) -> Option<T> {
+    .Some(std.json.decode<T>(value.data) ?? return .None)
+}
+
+pub fn Value.kind(value: Value) -> str { value.type_id.clone() }
+
+pub const ANY_VALUE: str = "heme.any"
+pub const NUMBER_VALUE: str = "heme.number"
+pub const VECTOR2_VALUE: str = "heme.vector2"
+pub const VECTOR3_VALUE: str = "heme.vector3"
+pub const POSITION_VALUE: str = "heme.position"
+pub const COLOR_VALUE: str = "heme.color"
+pub const TARGET_VALUE: str = "heme.position_target"
+pub const TEXT_VALUE: str = "heme.text"
+
+@derive(std.Json)
+priv struct VectorData { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+
+@derive(std.Json)
+priv struct PositionData { pub x: f64, pub y: f64, pub z: f64, pub target: Option<u64> }
+
+pub fn number_value(value: f64) -> Value { Value.pack(NUMBER_VALUE, value) }
+pub fn text_value(value: str) -> Value { Value.pack(TEXT_VALUE, value) }
+pub fn vector2_value(value: heme.types.Vector2) -> Value { Value.pack(VECTOR2_VALUE, VectorData { x: value.x, y: value.y }) }
+pub fn vector3_value(value: heme.types.Vector3) -> Value { Value.pack(VECTOR3_VALUE, VectorData { x: value.x, y: value.y, z: value.z }) }
+pub fn position_value(value: heme.types.Position) -> Value { Value.pack(POSITION_VALUE, PositionData { x: value.x, y: value.y, z: value.z, target: value.target.map { move t => t.cell } }) }
+pub fn target_value(value: Option<heme.types.PositionTarget>) -> Value { Value.pack(TARGET_VALUE, value.map { move t => t.cell }) }
+
+pub fn Value.number(value: Value) -> Option<f64> { if value.type_id != NUMBER_VALUE { return .None }; value.decode<f64>() }
+pub fn Value.text(value: Value) -> Option<str> { if value.type_id != TEXT_VALUE { return .None }; value.decode<str>() }
+pub fn Value.vector2(value: Value) -> Option<heme.types.Vector2> { if value.type_id != VECTOR2_VALUE { return .None }; let data = value.decode<VectorData>()?; .Some(heme.types.Vector2 { x: data.x, y: data.y }) }
+pub fn Value.vector3(value: Value) -> Option<heme.types.Vector3> { if value.type_id != VECTOR3_VALUE { return .None }; let data = value.decode<VectorData>()?; .Some(heme.types.Vector3 { x: data.x, y: data.y, z: data.z }) }
+pub fn Value.position(value: Value) -> Option<heme.types.Position> { if value.type_id != POSITION_VALUE { return .None }; let data = value.decode<PositionData>()?; .Some(heme.types.Position { x: data.x, y: data.y, z: data.z, target: data.target.map { move cell => heme.types.PositionTarget { cell } } }) }
+pub fn Value.target(value: Value) -> Option<Option<heme.types.PositionTarget>> { if value.type_id != TARGET_VALUE { return .None }; let data = value.decode<Option<u64>>()?; .Some(data.map { move cell => heme.types.PositionTarget { cell } }) }

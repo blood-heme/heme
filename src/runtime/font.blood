@@ -1,0 +1,88 @@
+namespace heme
+
+pub const FONT_VALUE: str = "heme.font"
+pub const FONT_TAG: u64 = 0x48454d45464f4e54
+pub const FONT_WIDTH: u64 = 768
+pub const FONT_HEIGHT: u64 = 288
+pub const ASSET_SLOT: u64 = 7
+
+// Optional resource references are one-based, including in old projects.
+pub fn asset_property(key: str,label: str,kind: str) -> schema.Property {
+    schema.Property { label: label.clone(),input: schema.Input { field: schema.Hint { key: key.clone(), label: label.clone(),
+        type_id: kind.clone(), slot: if kind == FONT_VALUE { FONT_TAG } else { TARGET_TEXTURE_TAG } }.bind(read_asset,write_asset) } }
+}
+
+priv fn read_asset(cell: u64,tag: u64,frame: runtime.Frame) -> schema.Value {
+    schema.Value.pack(if tag == FONT_TAG { FONT_VALUE } else { TARGET_TEXTURE_VALUE },frame.cells[cell].integers[ASSET_SLOT])
+}
+
+priv fn write_asset(cell: u64,tag: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let id = value.decode<u64>() ?? return false
+    if id != 0 && (id > frame.cells.len() || frame.cells[id-1].integers[15] != tag) { return false }
+    if tag == TARGET_TEXTURE_TAG {
+        frame.cells[cell].integers[15] = if id == 0 { 0 } else { PRODUCER_TAG }
+        if (frame.targets.any { pass => pass.owner == cell }) {
+            frame.targets = [pass.clone() for pass in frame.targets if pass.owner != cell]
+        }
+    }
+    frame.cells[cell].integers[ASSET_SLOT] = id
+    frame.cells[cell].revision += 1
+    true
+}
+
+pub fn draw_letter(face: runtime.Cell,id: u64,x: f64,y: f64,scale: f64,tint: u32,width: u64,height: u64,mut frame: runtime.Frame) {
+    if x >= width.to_f64() || y >= height.to_f64() || x+48.0*scale <= 0.0 || y+48.0*scale <= 0.0 { return }
+    let u = (id%16)*48
+    let v = (id/16)*48
+    let offset = face.integers[3]
+    if frame.recording {
+        for word in [x.to_f32().to_bits(),y.to_f32().to_bits(),scale.to_f32().to_bits(),offset.to_u32(),FONT_WIDTH.to_u32(),
+            u.to_u32(),v.to_u32(),48,48,tint,0,255] { frame.commands.push(word) }
+        frame.commands[3] += 1
+        return
+    }
+    if offset > frame.texels.len() || FONT_WIDTH*FONT_HEIGHT > frame.texels.len()-offset { return }
+    let start = std.num.clamp(std.f64.ceil(x-0.5),0.0,width.to_f64()).to_u64()
+    let end = std.num.clamp(std.f64.ceil(x+48.0*scale-0.5),0.0,width.to_f64()).to_u64()
+    let top = std.num.clamp(std.f64.ceil(y-0.5),0.0,height.to_f64()).to_u64()
+    let bottom = std.num.clamp(std.f64.ceil(y+48.0*scale-0.5),0.0,height.to_f64()).to_u64()
+    for row in top..bottom {
+        let sy = v+((row.to_f64()+0.5-y)/scale).to_u64()
+        for col in start..end {
+            let sx = u+((col.to_f64()+0.5-x)/scale).to_u64()
+            let coverage = frame.texels[offset+sy*FONT_WIDTH+sx] >> 24
+            let alpha = (coverage*(tint>>24)+127)/255
+            let index = row*width+col
+            if alpha != 0 { frame.pixels[index] = nodes.renderer2d.blend(tint,frame.pixels[index],alpha) }
+        }
+    }
+}
+
+@derive(Copy, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.font", label: "Font", opaque: true, editor: "heme.control.resource", empty_label: "Built-in Pixel")
+pub struct Font { pub cell: u64 }
+
+pub fn Font.from_atlas(mut frame: runtime.Frame,atlas: [u32]) -> Option<Font> {
+    if !atlas.is_empty() && atlas[0] == FONT_SOURCE { return Font.from_source(mut frame,atlas) }
+    let count = FONT_WIDTH*FONT_HEIGHT
+    if atlas.len() != count+95 { return .None }
+    let cell = frame.cells.len()
+    let face = runtime.Cell {}
+    face.integers[15] = FONT_TAG
+    face.integers[3] = frame.texels.len()
+    for i in 0..95 { face.bytes[i] = atlas[count+i].to_u8() }
+    frame.cells.push(face)
+    frame.texels.reserve(count)
+    for i in 0..count { frame.texels.push(atlas[i]) }
+    .Some(Font { cell })
+}
+
+pub fn Text2D.set_font(text: Text2D,mut frame: runtime.Frame,font: Option<Font>) -> bool {
+    let id = if font is .Some(face) { face.cell+1 } else { 0u64 }
+    write_asset(text.cell,FONT_TAG,mut frame,schema.Value.pack(FONT_VALUE,id))
+}
+
+pub fn Renderer2D.set_target(renderer: Renderer2D,mut frame: runtime.Frame,target: Option<Texture2D>) -> bool {
+    let id = if target is .Some(image) { image.cell+1 } else { 0u64 }
+    write_asset(renderer.cell,TARGET_TEXTURE_TAG,mut frame,schema.Value.pack(TARGET_TEXTURE_VALUE,id))
+}

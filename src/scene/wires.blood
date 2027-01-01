@@ -1,0 +1,151 @@
+namespace heme.scene
+
+// A wire lives in its parent graph. Slot indices are a cache only. Check
+// the tickets on every delivery, including when an unloaded slot is reused.
+@derive(Copy)
+pub struct Wire {
+    pub cell: u64
+    pub source: u64 = heme.schema.ROOT
+    pub target: u64 = heme.schema.ROOT
+    pub active: bool = false
+    pub a: u64 = 0
+    pub b: u64 = 0
+    pub output: u64 = 0
+    pub input: u64 = 0
+    pub revision: u64 = 0
+    pub other: u64 = 0
+}
+
+priv fn matches(item: Instance,parent: Option<u64>,owner: u64,id: u64) -> bool {
+    item.loaded && item.parent == parent && item.owner == owner && item.group.is_some() &&
+        (if id == 0 { item.selected } else { item.ticket == id })
+}
+
+priv fn find_instance(list: [Instance],parent: Option<u64>,owner: u64,id: u64) -> Option<u64> {
+    for i in 0..list.len() { if matches(list[i],parent,owner,id) { return .Some(i) } }
+    .None
+}
+
+// Accept the displayed label, stable socket name, or an unambiguous short key.
+priv fn endpoint(item: Instance,frame: heme.runtime.Frame,name: str,input: bool) -> Option<u64> {
+    if name.is_empty() { return .None }
+    let found: Option<u64> = .None
+    for i in 0..item.plan.sockets.len() {
+        let socket = frame.sockets[item.plan.sockets[i]]
+        if socket.property {
+            if input && socket.read_only { continue }
+        } else if socket.input != input { continue }
+        if name != socket.name() && name != socket.label && name != socket.key { continue }
+        if found.is_some() { return .None }
+        found = .Some(i)
+    }
+    found
+}
+
+priv fn resolve_wire(mut wire: Wire,parent: Option<u64>,frame: heme.runtime.Frame,list: [Instance]) -> bool {
+    if wire.source == heme.schema.ROOT || wire.target == heme.schema.ROOT { return false }
+    let config = frame.cells[wire.cell]
+    if config.numbers[2] <= 0.0 { return false }
+    let from = config.numbers[0].to_u64()
+    let to = config.numbers[1].to_u64()
+    let other = frame.cells[wire.cell+1].revision
+    if wire.active && wire.revision == config.revision && wire.other == other &&
+        wire.a < list.len() && wire.b < list.len() && matches(list[wire.a],parent,wire.source,from) && matches(list[wire.b],parent,wire.target,to) { return true }
+    let a = find_instance(list,parent,wire.source,from) ?? return false
+    let b = find_instance(list,parent,wire.target,to) ?? return false
+    let output = endpoint(list[a],frame,heme.cell_label(config),false) ?? return false
+    let input = endpoint(list[b],frame,heme.cell_label(frame.cells[wire.cell+1]),true) ?? return false
+    let out = frame.sockets[list[a].plan.sockets[output]]
+    let dest = frame.sockets[list[b].plan.sockets[input]]
+    if out.kind != dest.kind || out.property != dest.property { return false }
+    if !out.property && out.kind != heme.RENDERABLE_VALUE && (!dest.event || out.kind == "heme.frame") { return false }
+    wire.a = a
+    wire.b = b
+    wire.output = output
+    wire.input = input
+    wire.revision = config.revision
+    wire.other = other
+    true
+}
+
+priv fn deliver<T: heme.runtime.Tap>(mut tap: T,wire: Wire,mut cache: heme.schema.BindingState,mut list: Vec<Instance>) -> bool needs { Execution } {
+    let a = wire.a
+    let b = wire.b
+    let source = Execution.route(list[a].plan.memory,list[a].code,wire.output)
+    let target = Execution.route(list[b].plan.memory,list[b].code,wire.input)
+    if source.property is .Some(field) {
+        let sink = target.property ?? return false
+        let fresh = field.field.poll(mut cache.source,list[a].graph.frame)
+        let drift = sink.field.poll(mut cache.target,list[b].graph.frame)
+        if !fresh && !drift { return true }
+        let value = cache.source.value ?? return false
+        let kind = list[b].plan.route_types[wire.input].clone()
+        let applied = sink.set(kind,value,mut list[b].graph.frame)
+        if applied { sink.field.poll(mut cache.target,list[b].graph.frame) }
+        if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() {
+            heme.runtime.Tap.forward(mut tap,a+1,b+1,field.field.cell,sink.field.cell,true,applied,0)
+        }
+        return true
+    }
+    if source.cell >= list[a].graph.frame.cells.len() { return false }
+    if source.adapter is .Some(adapter) && target.invoke.is_none() {
+        let scratch = heme.runtime.Frame { sdk: heme.sdk.host(),cells: [],texels: [],pixels: [],delta: 0.0 }
+        mirror_extra(adapter,source.cell,list[a].graph.frame,heme.schema.ROOT,mut scratch)
+        let mirror = scratch.mirrors.pop() ?? return false
+        mirror.destination = target.cell
+        list[b].graph.frame.mirrors.push(move mirror)
+        return true
+    }
+    let invoke = target.invoke ?? return false
+    let data = list[a].graph.frame.cells[source.cell]
+    if data.revision != list[a].output_versions[wire.output] {
+        let shadow = target.shadow
+        if shadow >= list[b].graph.frame.cells.len() { return false }
+        list[b].graph.frame.cells[shadow] = data
+        let applied = invoke(shadow,target.cell,mut list[b].graph.frame)
+        if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() {
+            heme.runtime.Tap.forward(mut tap,a+1,b+1,source.cell,target.cell,false,applied,data.revision)
+        }
+    }
+    true
+}
+
+// Deliver once after all siblings advance. Feedback loops cannot recursively
+// advance the simulation. Multiple writes follow connection order.
+pub fn route_wires(mut list: Vec<Instance>,mut root: heme.runtime.Frame) needs { Execution } {
+    let tap = heme.runtime.Direct {}
+    route_wires_with(mut tap,mut list,mut root)
+}
+
+pub fn route_wires_with<T: heme.runtime.Tap>(mut tap: T,mut list: Vec<Instance>,mut root: heme.runtime.Frame) needs { Execution } {
+    for n in 0..list.len()+1 {
+        if n > 0 && (!list[n-1].loaded || list[n-1].graph.frame.wires.is_empty()) { continue }
+        let count = if n == 0 { root.wires.len() } else { list[n-1].graph.frame.wires.len() }
+        let states = if n == 0 { std.mem.take(mut root.wire_state) } else { std.mem.take(mut list[n-1].graph.frame.wire_state) }
+        if states.len() != count { states = [heme.schema.BindingState {} for _i in 0..count] }
+        for i in 0..count {
+            let wire = if n == 0 { root.wires[i] } else { list[n-1].graph.frame.wires[i] }
+            let old = wire
+            let valid = if n == 0 { resolve_wire(mut wire,.None,root,list) }
+                else { resolve_wire(mut wire,.Some(n-1),list[n-1].graph.frame,list) }
+            if !old.active || !valid || old.a != wire.a || old.b != wire.b || old.output != wire.output || old.input != wire.input ||
+                old.revision != wire.revision || old.other != wire.other { states[i] = heme.schema.BindingState {} }
+            wire.active = valid && deliver(mut tap,wire,mut states[i],mut list)
+            if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() {
+                let rerouted = old.a != wire.a || old.b != wire.b || old.output != wire.output || old.input != wire.input
+                if old.active && (!wire.active || rerouted) { heme.runtime.Tap.wire(mut tap,n,wire.cell,old.a+1,old.b+1,false) }
+                if wire.active && (!old.active || rerouted) { heme.runtime.Tap.wire(mut tap,n,wire.cell,wire.a+1,wire.b+1,true) }
+            }
+            let status = if wire.active { 1.0 } else { 0.0 }
+            if n == 0 {
+                root.wires[i] = wire
+                root.cells[wire.cell].numbers[3] = status
+            } else {
+                list[n-1].graph.frame.wires[i] = wire
+                list[n-1].graph.frame.cells[wire.cell].numbers[3] = status
+            }
+        }
+        if n == 0 { root.wire_state = move states }
+        else { list[n-1].graph.frame.wire_state = move states }
+    }
+}

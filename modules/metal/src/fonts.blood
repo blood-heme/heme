@@ -1,0 +1,7 @@
+namespace heme.metal
+
+pub layer Fonts: heme.FontHost needs { heme.metal.Host } {
+    fn shape(source: [u32],text: [u8],px: u32,mut output: [u32]) -> u64 {
+        heme.metal.Host.raster(source,text,px,mut output)
+    }
+}

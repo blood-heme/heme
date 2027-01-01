@@ -1,0 +1,62 @@
+namespace heme.modules
+
+test "module archives select verified targets and reject unsafe paths" {
+    provide { std.sys.MemFs } {
+        let archive = zip.Archive.new()
+        let path = "/controls.hemod"
+        let bundle = Bundle { version: FORMAT, module_version: "1.2.3", engine_version: "0.1.0", native_abi: "${ABI}", id: "controls", targets: [
+            Target { name: "macos-arm64", file: "macos-arm64/module.dylib", api: NATIVE_API },
+            Target { name: "wasm32", file: "wasm32/module.wasm", api: 1 }] }
+        archive.put("module.json", std.bytes.of_str(std.json.encode(bundle)), .Deflated)?
+        archive.put(bundle.targets[0].file, std.bytes.of_str("native"), .Deflated)?
+        std.sys.Fs.write(path, archive.to_bytes())?
+        assert resolve(path, "macos-arm64") is .Ok(target) && target.image == std.bytes.of_str("native") && target.targets.len() == 2
+        assert resolve(path, "wasm32") is .Err(_)
+        assert resolve(path, "windows-x64") is .Err(error) && error.contains("Available: macos-arm64, wasm32")
+        bundle.targets[0].file = "../outside"
+        archive.put("module.json", std.bytes.of_str(std.json.encode(bundle)), .Stored)?
+        std.sys.Fs.write(path, archive.to_bytes())?
+        assert resolve(path, "macos-arm64") is .Err(message) && message.contains("inside")
+        std.sys.write_text(path, "broken")?
+        assert resolve(path, "macos-arm64") is .Err(_)
+    }
+}
+
+test "bundle compatibility is scoped to the selected interface" {
+    let bundle = Bundle { version: FORMAT,id: "controls",module_version: "1.2.3",engine_version: "0.1.0",
+        native_abi: "$ABI",editor_abi: "$UI_ABI",runtime_api: RUNTIME_API,
+        targets: [Target { name: "macos-arm64",file: "native",api: NATIVE_API },Target { name: "wasm32",file: "web",api: web.API }] }
+    assert compatibility(bundle,"macos-arm64").is_none()
+    bundle.editor_abi = "old"
+    assert compatibility(bundle,"macos-arm64") is .Some(message) && message.contains("editor ABI")
+    bundle.native_abi = "old"
+    assert compatibility(bundle,"macos-arm64") is .Some(message) && message.contains("native ABI")
+    assert compatibility(bundle,"wasm32").is_none() && compatibility(bundle,"runtime").is_none()
+    bundle.targets[0].api = 99
+    assert compatibility(bundle,"macos-arm64") is .Some(message) && message.contains("API 99")
+    bundle.runtime_api = 99
+    assert compatibility(bundle,"runtime").is_some()
+    bundle.version = 1
+    assert compatibility(bundle,"wasm32") is .Some(message) && message.contains("Rebuild")
+}
+
+test "saved project requirements accept compatible newer modules" {
+    assert requirement_error("dial","1.1.0","dial","1.2.0").is_none()
+    assert requirement_error("dial","1.1.0","dial","1.0.9").is_some()
+    assert requirement_error("dial","1.1.0","dial","2.0.0").is_some()
+    assert requirement_error("dial","0.1.0","dial","0.2.0").is_some()
+    assert requirement_error("dial","","other","1.0.0").is_some()
+    assert !valid_version("1.0") && valid_version("1.0.0-rc.1")
+}
+
+test "inline cache tracks code and asset indices independently of display and registration metadata" {
+    let module = heme.script.Asset { name: "One",kind: "example",source: "test",slots: [] }
+    let key = script_key([module.clone()],"example")
+    module.name = "Two"
+    module.provided.push("project.offset")
+    assert script_key([module.clone()],"example") == key
+    let other = heme.script.Asset { name: "Other",kind: "other",source: "",slots: [] }
+    assert script_key([other,module.clone()],"example") != key
+    module.source.push("\n// changed")
+    assert script_key([module],"example") != key
+}

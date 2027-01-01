@@ -1,0 +1,137 @@
+namespace heme.editor
+
+@derive(std.Json)
+pub struct MaterialResource { pub material: heme.Material, pub name: str }
+
+pub fn register_material_resources(mut catalog: Catalog) {
+    let _ = catalog.register_resource(ResourceType { referenced: .Some(uses_material), shared_cells: .Some(material_cells), delete: .Some(delete_material), id: heme.MATERIAL_VALUE, label: "Material",
+        create: .Some(new_material), items: material_items, draw: material_inspector,
+        thumbnail: .Some(material_chip), tile: .Some(material_tile), prepare_thumbnails: .Some(prepare_material_tiles), value: material_value, on_event: material_event,
+        prepare: .Some(prepare_material), snapshot: .Some(snapshot_materials), restore: .Some(restore_materials) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.samplers", label: "Texture2D[]", draw: sampler_control, on_event: .Some(sampler_event), compound: true })
+    let _ = catalog.register_value(ValueType { id: "heme.control.material", label: "Material", draw: material_control, draw_popup: .Some(material_menu), on_event: .Some(choose_material), field_id: .Some(leaf_field_id) })
+}
+
+priv fn new_material(mut s: State) -> Option<u64> {
+    let .Some(material) = heme.Material.create(mut s.preview.graph.frame, 0xffffffff) else {
+        s.report(.Error, "Could not create material.")
+        return .None
+    }
+    let name = "Material"
+    let n: u64 = 2
+    while (s.materials.any { item => item.name == name }) { name = "Material $n"; n += 1 }
+    s.materials.push(MaterialResource { material, name })
+    .Some(material.id)
+}
+
+priv fn material_items(s: State) -> Vec<ResourceItem> {
+    [ResourceItem { key: item.material.id, name: item.name.clone(), detail: color_hex(item.material.tint(s.preview.graph.frame)) } for item in s.materials]
+}
+
+priv fn material_value(_s: State, id: u64) -> Option<heme.schema.Value> {
+    .Some(heme.schema.Value.pack(heme.MATERIAL_VALUE, heme.Material { id }))
+}
+
+priv fn snapshot_materials(s: State) -> heme.schema.Value {
+    heme.schema.Value.pack("heme.material.resources", s.materials)
+}
+
+priv fn restore_materials(mut s: State, data: heme.schema.Value) {
+    if data.decode<Vec<MaterialResource>>() is .Some(items) { s.materials = items.clone() }
+}
+
+priv fn material_event(mut s: State, id: u64, name: str, data: heme.schema.Value) {
+    for i in 0..s.materials.len() {
+        let material = s.materials[i].material
+        if material.id != id { continue }
+        if name.starts_with("param-") { set_parameter(mut s,id,name,data.text() ?? return); return }
+        if name == "copy" {
+            let selected = s.resource_selection ?? return
+            let copy = copy_material(mut s,material) ?? return
+            select_resource(mut s,ResourceRef { catalog: selected.catalog, key: copy })
+            return
+        }
+        if name == "samplers" {
+            let list = material.samplers(s.preview.graph.frame)
+            if edit_samplers(mut s,id-1,mut list,0,data) {
+                let _ = material.set_samplers(mut s.preview.graph.frame,list)
+                s.preview.render()
+            }
+            return
+        }
+        if name == "rename" { s.materials[i].name = data.text() ?? return; return }
+        if name == heme.SHADER_VALUE {
+            if data.type_id != heme.SHADER_VALUE { return }
+            let shader = data.decode<heme.Shader>() ?? return
+            s.parameter_picker = .None
+            s.shader_picker = .None
+            if material.set_shader(mut s.preview.graph.frame,shader) { s.preview.render() }
+            return
+        }
+        let surface = material.surface(s.preview.graph.frame)
+        if name == "Strength" { surface.strength = (std.num.clamp(data.number() ?? return, 0.0, 100.0)*2.55+0.5).to_u32() }
+        else if name == "Levels" { surface.levels = (data.number() ?? return).to_u32() }
+        else {
+            let shift = match name { "Red" => 0u32, "Green" => 8u32, "Blue" => 16u32, "Opacity" => 24u32, _ => return }
+            let value = std.num.clamp(data.number() ?? return, 0.0, 255.0).to_u32()
+            surface.tint = (surface.tint & ~(255u32 << shift)) | (value << shift)
+        }
+        material.set_tint(mut s.preview.graph.frame,surface.tint)
+        if name == "Levels" || name == "Strength" { material.set_surface(mut s.preview.graph.frame,surface) }
+        s.preview.render()
+        return
+    }
+}
+
+pub fn copy_material(mut s: State, source: heme.Material) -> Option<u64> {
+    if source.id == 0 || !source.valid(s.preview.graph.frame) { return .None }
+    let surface = source.surface(s.preview.graph.frame)
+    let maps = source.samplers(s.preview.graph.frame)
+    let base = "Material Copy"
+    for item in s.materials { if item.material == source { base = "${item.name} Copy"; break } }
+    let name = base.clone()
+    let n: u64 = 2
+    while (s.materials.any { item => item.name == name }) { name = "$base $n"; n += 1 }
+    let id = new_material(mut s)?
+    let index = s.materials.len()-1
+    s.materials[index].name = name
+    let copy = heme.Material { id }
+    copy.set_surface(mut s.preview.graph.frame, surface)
+    let shader = source.shader(s.preview.graph.frame)
+    let _ = copy.set_shader(mut s.preview.graph.frame,shader)
+    for p in s.preview.graph.frame.shaders.parameters.clone() {
+        if p.material == source.id { s.preview.graph.frame.shaders.set(id,p.shader,p.name,p.component,p.value) }
+    }
+    for link in s.parameter_links.clone() {
+        if link.target.material == source.id {
+            let next = link.clone()
+            next.target.material = id
+            s.parameter_links.push(next)
+        }
+    }
+    resolve_parameters(mut s)
+    let _ = copy.set_samplers(mut s.preview.graph.frame,maps)
+    .Some(id)
+}
+
+priv fn choose_material(mut s: State, reference: FieldRef, name: str, data: heme.schema.Value) {
+    if binding_source(s,reference).is_some() { return }
+    if name == "select" { pick_popup_value(mut s,reference,name,data); return }
+    let current = (read_field(s,reference) ?? return).decode<heme.Material>() ?? return
+    let id = if name == "new" { new_material(mut s) ?? return }
+        else if name == "copy" { copy_material(mut s,current) ?? return } else { return }
+    pick_popup_value(mut s,reference,name,heme.schema.Value.pack(heme.MATERIAL_VALUE,heme.Material { id }))
+}
+
+priv fn material_cells(s: State) -> Vec<u64> { [item.material.id-1 for item in s.materials if item.material.id > 0] }
+
+priv fn uses_material(scene: ProjectData, id: u64) -> bool {
+    for link in scene.scene_links { if link.target.material == id { return true } }
+    for node in scene.nodes {
+        for property in node.properties {
+            let value = property.value
+            if value.type_id == heme.MATERIAL_VALUE && value.decode<heme.Material>() is .Some(material) && material.id == id { return true }
+        }
+    }
+    false
+}

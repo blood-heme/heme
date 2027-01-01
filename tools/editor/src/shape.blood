@@ -1,0 +1,64 @@
+namespace heme.editor
+
+priv fn choices(s: State,reference: FieldRef) -> Vec<str> {
+    let field = extension_field(s,reference) ?? return []
+    if !field.choices.is_empty() { return field.choices.clone() }
+    s.catalog.presentation(field).options.clone()
+}
+
+priv fn text_options(s: State,reference: FieldRef) -> Vec<(str,str)> {
+    let field = extension_field(s,reference) ?? return []
+    let options = field.text_choices ?? return []
+    let cell = s.nodes[find_node(s.nodes,reference.node)].cell
+    options(cell,field.context,s.preview.graph.frame).clone()
+}
+
+pub fn choice_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let value = read_field(s, reference) ?? return
+    let label = "Unknown"
+    if value.type_id == TEXT_VALUE {
+        let text = value.text() ?? return
+        let options = text_options(s,reference)
+        label = if options.is_empty() { "No options available" } else if text.is_empty() { "Select" } else { text.clone() }
+        for option in options { if option.0 == text { label = option.1.clone(); break } }
+    } else {
+        let options = choices(s,reference)
+        let current = if value.type_id == NUMBER_VALUE { std.num.max(0.0,(value.number() ?? return)).to_u64() } else { value.decode<u64>() ?? return }
+        label = options.get_cloned(current) ?? "Unknown"
+    }
+    v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !bound_input(s, reference, "value", field_name(s, reference), 26.0, mut v, st) {
+            let style = drop_style(s, reference, mut v, st.button)
+            v.button_box("value", "$label  ▾", .Fill, .Fixed { pt: 26.0 }, style, .OpenValuePopup { reference, anchor: ui.Rect.zero() })
+            v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
+        }
+        binding_handle(s, reference, mut v, st)
+    }
+}
+
+pub fn choice_menu(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let popup = s.value_popup ?? return
+    let value = read_field(s, reference) ?? return
+    let pairs = if value.type_id == TEXT_VALUE { text_options(s,reference) } else { [] }
+    let options = if value.type_id == TEXT_VALUE { [pair.1.clone() for pair in pairs] }
+        else { choices(s,reference) }
+    if options.is_empty() { options.push("No options available") }
+    let height = std.num.min(240.0f32, 16.0+28.0*(options.len()).to_f32())
+    let top = std.num.clamp(popup.anchor.y+30.0, 8.0f32, v.height()-height-8.0)
+    let left = v.width()-panel_sizes(s, v.width(), v.height()).inspector+4.0
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.rect("dismiss-shape", ui.Box { w: .Fill, h: .Fill, style: backdrop })
+    v.on_click(.CloseValuePopup)
+    let overlay = v.style(ui.Style { overlay: true })
+    v.col("shape-position", ui.Box { pad: ui.Insets { left, top, right: 12.0 }, style: overlay }) { mut v =>
+        v.scroll("menu", ui.Box { h: .Fixed { pt: height }, style: st.panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
+            for i in 0..options.len() {
+                let label = options[i].clone()
+                if value.type_id == TEXT_VALUE && pairs.is_empty() { v.text("empty",label,st.muted); continue }
+                v.button_box("item-$i", label, .Fill, .Fixed { pt: 28.0 }, st.button,
+                    .EditorEvent { reference, name: "select", data: if value.type_id == TEXT_VALUE { text_value(pairs[i].0) } else if value.type_id == NUMBER_VALUE { number_value(i.to_f64()) } else { heme.schema.Value.pack(value.type_id,i) } })
+            }
+        }
+    }
+}

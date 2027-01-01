@@ -1,0 +1,170 @@
+namespace heme.editor
+
+pub const CARD_WIDTH: f32 = 164.0
+pub const TITLE_HEIGHT: f32 = 24.0
+pub const PORT_HEIGHT: f32 = 21.0
+
+@derive(Copy)
+pub struct Camera { pub zoom: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+pub fn Camera.screen(camera: Camera, point: ui.canvas.Pt) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(point.x * camera.zoom + camera.x, point.y * camera.zoom + camera.y)
+}
+
+pub fn Camera.world(camera: Camera, point: ui.canvas.Pt) -> ui.canvas.Pt {
+    ui.canvas.Pt.new((point.x - camera.x) / camera.zoom, (point.y - camera.y) / camera.zoom)
+}
+
+pub fn Camera.zoom_at(mut camera: Camera, zoom: f32, anchor: ui.canvas.Pt) {
+    let world = camera.world(anchor)
+    camera.zoom = std.num.clamp(zoom, 0.2f32, 2.5f32)
+    camera.x = anchor.x - world.x * camera.zoom
+    camera.y = anchor.y - world.y * camera.zoom
+}
+
+pub fn card_width(node: Node) -> f32 { if node.composite { 240.0 } else if (node.ports.any { port => port.many }) { 194.0 } else { CARD_WIDTH } }
+
+priv fn row_start(s: State, node: Node, index: u64) -> u64 {
+    let row = index
+    for i in 0..index {
+        if node.ports[i].many { row += slot_edges(s,Endpoint { node: node.id, port: i }).len() }
+    }
+    row
+}
+
+pub fn card_height(s: State, node: Node) -> f32 {
+    property_top(s,node)-node.y + property_rows(s,node).len().to_f32()*PORT_HEIGHT + 4.0
+}
+
+pub fn property_top(s: State,node: Node) -> f32 {
+    node.y + TITLE_HEIGHT + row_start(s,node,node.ports.len()).to_f32()*PORT_HEIGHT
+}
+
+pub fn port_rect(s: State, node: Node, index: u64) -> ui.Rect {
+    let rows = 1+slot_edges(s,Endpoint { node: node.id, port: index }).len()
+    ui.Rect { x: node.x+1.0, y: node.y+TITLE_HEIGHT+1.0+row_start(s,node,index).to_f32()*PORT_HEIGHT,
+        w: card_width(node)-2.0, h: PORT_HEIGHT*rows.to_f32() }
+}
+
+pub fn port_point(s: State, endpoint: Endpoint) -> ui.canvas.Pt {
+    let node = s.nodes[find_node(s.nodes, endpoint.node)]
+    let rect = port_rect(s,node, endpoint.port)
+    ui.canvas.Pt.new(node.x + (if node.ports[endpoint.port].input { 12.0 } else { card_width(node) - 12.0 }), rect.y + PORT_HEIGHT * 0.5)
+}
+
+pub fn contains(rect: ui.Rect, point: ui.canvas.Pt) -> bool {
+    point.x >= rect.x && point.x <= rect.x + rect.w && point.y >= rect.y && point.y <= rect.y + rect.h
+}
+
+pub fn hit_port(s: State, point: ui.canvas.Pt) -> Option<Endpoint> {
+    let .Some(id) = hit_node(s, point) else { return .None }
+    let node = s.nodes[find_node(s.nodes, id)]
+    for p in 0..node.ports.len() {
+        if contains(port_rect(s,node, p), point) { return .Some(Endpoint { node: node.id, port: p }) }
+    }
+    .None
+}
+
+pub fn hit_node(s: State, point: ui.canvas.Pt) -> Option<u64> {
+    if s.reveal_properties is .Some(id) {
+        let index = find_node(s.nodes,id)
+        if index != ROOT && graph_visible(s,s.nodes[index]) && contains(graph_node_rect(s,s.nodes[index]),point) { return .Some(id) }
+    }
+    for i in 0..s.nodes.len() {
+        let node = s.nodes[s.nodes.len()-1-i]
+        if graph_visible(s, node) && contains(graph_node_rect(s, node), point) { return .Some(node.id) }
+    }
+    .None
+}
+
+pub fn compatible(s: State, a: Endpoint, b: Endpoint) -> bool {
+    if s.nodes[find_node(s.nodes, a.node)].unavailable || s.nodes[find_node(s.nodes, b.node)].unavailable { return false }
+    let source = port_at(s, a)
+    let target = port_at(s, b)
+    source.input != target.input && (source.kind == target.kind || (if source.input { source.kind } else { target.kind }) == heme.schema.ANY_VALUE)
+}
+
+pub fn connect_ports(mut s: State, a: Endpoint, b: Endpoint) {
+    if !compatible(s, a, b) { return }
+    if port_at(s, a).input { connect(mut s, b, a) } else { connect(mut s, a, b) }
+}
+
+pub fn curve_point(a: ui.canvas.Pt, b: ui.canvas.Pt, t: f32) -> ui.canvas.Pt {
+    let bend = std.num.max(36.0f32, std.f32.abs(b.x - a.x) * 0.4)
+    let u = 1.0 - t
+    ui.canvas.Pt.new(u*u*u*a.x + 3.0*u*u*t*(a.x+bend) + 3.0*u*t*t*(b.x-bend) + t*t*t*b.x,
+        u*u*u*a.y + 3.0*u*u*t*a.y + 3.0*u*t*t*b.y + t*t*t*b.y)
+}
+
+priv fn segment_distance(point: ui.canvas.Pt, a: ui.canvas.Pt, b: ui.canvas.Pt) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let length = dx*dx + dy*dy
+    let t = if length > 0.0 { std.num.clamp(((point.x-a.x)*dx + (point.y-a.y)*dy) / length, 0.0f32, 1.0f32) } else { 0.0 }
+    let x = point.x - a.x - t*dx
+    let y = point.y - a.y - t*dy
+    x*x + y*y
+}
+
+priv fn wire_distance(point: ui.canvas.Pt, a: ui.canvas.Pt, b: ui.canvas.Pt) -> f32 {
+    let previous = a
+    let distance = segment_distance(point,a,a)
+    for step in 1..=24 {
+        let next = curve_point(a,b,step.to_f32()/24.0)
+        distance = std.num.min(distance,segment_distance(point,previous,next))
+        previous = next
+    }
+    distance
+}
+
+pub fn hit_binding(s: State, point: ui.canvas.Pt) -> Option<FieldRef> {
+    let closest = (6.0 / s.camera.zoom) * (6.0 / s.camera.zoom)
+    let found: Option<FieldRef> = .None
+    for link in s.bindings.links {
+        let a = property_point(s,link.source,false) ?? continue
+        let b = property_point(s,link.target,true) ?? continue
+        let distance = wire_distance(point,a,b)
+        if distance <= closest { closest = distance; found = .Some(link.target) }
+    }
+    found
+}
+
+pub fn hit_edge(s: State, point: ui.canvas.Pt) -> Option<Edge> {
+    let closest = (6.0 / s.camera.zoom) * (6.0 / s.camera.zoom)
+    let found: Option<Edge> = .None
+    for edge in s.edges {
+        if implicit_link(s, edge) { continue }
+        let .Some(points) = display_edge(s, edge) else { continue }
+        let distance = wire_distance(point,points.0,points.1)
+        if distance <= closest { closest = distance; found = .Some(edge) }
+    }
+    found
+}
+
+pub fn fit_graph(mut s: State, width: f32, height: f32) {
+    let left: f32 = 0.0
+    let top: f32 = 0.0
+    let right: f32 = CARD_WIDTH
+    let bottom: f32 = 100.0
+    for node in s.nodes {
+        if !graph_visible(s, node) { continue }
+        let rect = graph_node_rect(s, node)
+        left = std.num.min(left, rect.x)
+        top = std.num.min(top, rect.y)
+        right = std.num.max(right, rect.x + rect.w)
+        bottom = std.num.max(bottom, rect.y + rect.h)
+    }
+    for input in [true, false] {
+        if boundary_rect(s, input) is .Some(rect) {
+            left = std.num.min(left, rect.x); top = std.num.min(top, rect.y)
+            right = std.num.max(right, rect.x+rect.w); bottom = std.num.max(bottom, rect.y+rect.h)
+        }
+    }
+    s.camera.zoom = std.num.clamp(std.num.min((width - 40.0) / (right - left), (height - 40.0) / (bottom - top)), 0.2f32, 2.5f32)
+    s.camera.x = (width - (right-left)*s.camera.zoom)*0.5 - left*s.camera.zoom
+    s.camera.y = (height - (bottom-top)*s.camera.zoom)*0.5 - top*s.camera.zoom
+}
+
+pub fn graph_node_rect(s: State, node: Node) -> ui.Rect {
+    ui.Rect { x: node.x, y: node.y, w: card_width(node), h: card_height(s,node) }
+}

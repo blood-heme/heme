@@ -1,0 +1,51 @@
+namespace heme.editor
+
+priv fn cancel_pointer(mut scene: ui.Scene<Msg>, mut s: State) {
+    scene.input_with(mut s, .Cancel,
+        { state, mut v => draw(0, state, mut v) },
+        { mut state, move message, move commands => update(mut state, move message, mut commands); move commands })
+}
+
+// A reference drag belongs to the window once it moves. Its source inspector may
+// disappear when hovering another node; cancel the toolkit press before switching.
+pub fn transfer_pointer_input(mut scene: ui.Scene<Msg>, mut s: State, input: ui.Input) -> bool {
+    let .Some(previous) = s.transfer else { return false }
+    match input {
+        .Move { x, y } => {
+            move_transfer(mut s, ui.canvas.Pt.new(x, y))
+            if !previous.moved && s.transfer is .Some(active) && active.moved {
+                cancel_pointer(mut scene, mut s)
+                s.transfer = .Some(active)
+            }
+            apply_drop(mut s, scene)
+            scene.invalidate()
+            true
+        },
+        .Up { x, y } if previous.moved => {
+            finish_transfer(mut s, ui.canvas.Pt.new(x, y))
+            cancel_pointer(mut scene, mut s)
+            apply_drop(mut s, scene)
+            scene.invalidate()
+            true
+        },
+        .Cancel => { cancel_transfer(mut s); false },
+        _ => false
+    }
+}
+
+pub fn route_editor_event(window: ui.Window, event: ui.engine.HostEvent, mut scene: ui.Scene<Msg>, mut s: State) -> bool needs { ui.WindowHost } {
+    if event.input(0.0,0.0) is .Some(input) {
+        if tool_input(mut s,scene,input) { return true }
+        if event.mods & ui.engine.MOD_REPEAT == 0 { preview_input(mut s,scene,input) }
+        if s.preview_keys && (event.kind == ui.engine.EV_KEY || event.kind == ui.engine.EV_TEXT) && input is .Key { mods, .. } && !mods.cmd && !mods.ctrl && !mods.opt { return true }
+    }
+    if (event.kind == ui.engine.EV_KEY || event.kind == ui.engine.EV_TEXT) && event.input(0.0, 0.0) is .Some(input) && route_project_shortcut(mut s, input) { return true }
+    if event.kind == ui.engine.EV_MOVE || event.kind == ui.engine.EV_UP || event.kind == ui.engine.EV_BLUR {
+        if event.input(0.0, 0.0) is .Some(input) && transfer_pointer_input(mut scene, mut s, input) { return true }
+    }
+    let alive = window.route_event_with(event, mut scene, mut s,
+        { state, mut v => draw(0, state, mut v) },
+        { mut state, move message, move commands => update(mut state, move message, mut commands); move commands })
+    apply_drop(mut s, scene)
+    alive
+}

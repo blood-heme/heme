@@ -1,0 +1,58 @@
+namespace heme.scene
+
+pub const VALUE: str = "heme.scene.resource"
+pub const INSTANCE: str = "heme.scene.instance"
+
+pub fn target(kind: str, cell: heme.runtime.Cell) -> Option<u64> {
+    if kind == INSTANCE || kind == SPAWNER { .Some(cell.integers[0]) } else { .None }
+}
+
+pub fn register(mut registry: heme.schema.Registry) {
+    register_wire(mut registry)
+    let _ = registry.register(heme.schema.NodeType { id: SPAWNER, label: "Scene Spawner", category: "Scene", plain: true, cells: 1, describe: describe_spawner })
+    let _ = registry.register_type(heme.schema.ValueType.contract<heme.schema.SceneType>())
+    let _ = registry.register(heme.schema.NodeType { id: INSTANCE, label: "Scene", category: "Scene", plain: true, cells: 1, describe: describe_scene })
+}
+
+@derive(heme.schema.Inspect)
+priv struct SceneProperties {
+    @heme.schema.Inspect(key: "Scene", type_id: "heme.scene.resource", custom: true)
+    pub scene: u64
+    @heme.schema.Inspect(key: "Loaded")
+    pub loaded: bool
+    @heme.schema.Inspect(key: "Elapsed", readonly: true)
+    pub elapsed: f64
+}
+
+priv fn describe_scene(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description {
+    let node = heme.signal_node(cell,INSTANCE,"Scene",[],[],read_instance)
+    node.properties = heme.schema.bound_properties<SceneProperties>(read_instance,set_instance)
+    append_interface(mut node,_frame)
+    node.ports.push(heme.schema.Port { name: "load",label: "Load",input: true,kind: "heme.tick",type_label: "Tick",cell,color: 0xc8aa78,invoke: .Some(load_scene) })
+    node.ports.push(heme.schema.Port { name: "unload",label: "Unload",input: true,kind: "heme.tick",type_label: "Tick",cell,color: 0xc8aa78,invoke: .Some(unload_scene) })
+    node
+}
+
+priv fn load_scene(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    set_instance(cell,1,mut frame,heme.schema.bool_value(true))
+}
+
+priv fn unload_scene(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    set_instance(cell,1,mut frame,heme.schema.bool_value(false))
+}
+
+pub fn read_instance(cell: u64, index: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
+    if index == 0 { return heme.schema.Value.pack(VALUE,frame.cells[cell].integers[0]) }
+    if index == 1 { return heme.schema.bool_value(frame.cells[cell].integers[1] == 0) }
+    heme.schema.number_value(frame.cells[cell].numbers[0])
+}
+
+pub fn set_instance(cell: u64, index: u64, mut frame: heme.runtime.Frame, value: heme.schema.Value) -> bool {
+    if index > 1 { return false }
+    let next = if index == 0 { value.decode<u64>() ?? return false } else if value.decode<bool>() ?? return false { 0u64 } else { 1u64 }
+    if next == frame.cells[cell].integers[index] { return false }
+    frame.cells[cell].integers[index] = next
+    frame.cells[cell].numbers[0] = 0.0
+    frame.cells[cell].revision += 1
+    true
+}

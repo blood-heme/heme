@@ -1,0 +1,13 @@
+namespace heme.editor
+
+pub fn register_texture_values(mut catalog: Catalog) {
+    let _ = catalog.register_value(ValueType { id: "heme.control.texture", describe: .Some(texture_summary), preview: .Some(inspected_texture), label: catalog.type_label(TEXTURE2D_VALUE), draw: texture_control,
+        on_event: .Some(texture_event), draw_popup: .Some(texture_popup), prepare: .Some(prepare_texture), field_id: .Some(texture_popup_field_id) })
+}
+pub fn related_property(s: State, reference: FieldRef, type_id: str) -> Option<u64> {
+    let node = s.nodes[find_node(s.nodes, reference.node)]
+    let reference = canonical_field(s, reference)
+    let index = reference.part.property()?
+    for key in node.properties[index].input.related { for i in 0..node.properties.len() { if node.properties[i].input.field.key == key && node.properties[i].input.field.type_id == type_id { return .Some(i) } } }
+    .None
+}

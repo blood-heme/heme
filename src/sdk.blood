@@ -1,0 +1,104 @@
+namespace heme.sdk
+
+// Function addresses only. The editor supplies this table at registration and
+// every host-created Frame carries it by value. No lookup by symbol or type ID.
+pub struct Api {
+    pub rectangles: fn() -> Rectangles
+    pub include: fn(mut heme.schema.Registry,heme.schema.Registry,u64)
+    pub add_node: fn(mut heme.schema.Registry,heme.schema.NodeType) -> bool
+    pub add_type: fn(mut heme.schema.Registry,heme.schema.Type) -> bool
+    pub signal: fn(u64,str,str,[str],[str],fn(u64,u64,heme.runtime.Frame) -> heme.schema.Value) -> heme.schema.Description
+    pub number: fn(f64) -> heme.schema.Value
+    pub boolean: fn(bool) -> heme.schema.Value
+    pub text: fn(str) -> heme.schema.Value
+    pub vector2: fn(heme.types.Vector2) -> heme.schema.Value
+    pub vector3: fn(heme.types.Vector3) -> heme.schema.Value
+    pub vector4: fn(heme.types.Vector4) -> heme.schema.Value
+    pub color: fn(u32) -> heme.schema.Value
+    pub as_number: fn(heme.schema.Value) -> Option<f64>
+    pub read_tick: fn(u64,heme.runtime.Frame) -> heme.nodes.timer.Tick
+    pub reject: fn(u64,u64,mut heme.runtime.Frame,heme.schema.Value) -> bool
+    pub scripts: fn() -> Scripts
+}
+
+pub struct Rectangles {
+    pub construct: fn(heme.schema.Context) -> Result<heme.schema.Blueprint,str>
+    pub describe: fn(u64,heme.runtime.Frame) -> heme.schema.Description
+    pub skin: fn(mut heme.schema.Description,str,u64)
+    pub adapter: heme.schema.Adapter
+}
+
+pub fn rectangle_api() -> Rectangles {
+    Rectangles { construct: heme.make_slice,describe: heme.slice_description,skin: heme.skin_fields,
+        adapter: heme.schema.Adapter { policy: .Some(heme.schema.Association { connect: heme.attach_sprite,disconnect: heme.detach_sprite }),copy: heme.scene.mirror_sprite } }
+}
+
+pub struct Scripts {
+    pub asset: fn(u64,heme.runtime.Frame) -> Option<heme.script.Asset>
+    pub prepare: fn(u64,mut heme.runtime.Frame)
+    pub read: fn(u64,u64,heme.runtime.Frame) -> heme.schema.Value
+    pub status: fn(u64,u64,heme.runtime.Frame) -> heme.schema.Value
+    pub dispatch: fn(heme.script.Language,u64,str,f64,mut heme.runtime.Frame)
+    pub load: fn(heme.script.Language,u64,mut heme.runtime.Frame)
+    pub change: fn(heme.script.Language,u64,u64,mut heme.runtime.Frame,heme.schema.Value) -> bool
+    pub get_number: fn(heme.runtime.Cell) -> Option<f64>
+    pub get_bool: fn(heme.runtime.Cell) -> Option<bool>
+    pub put_number: fn(mut heme.runtime.Cell,f64)
+    pub put_bool: fn(mut heme.runtime.Cell,bool)
+    pub fingerprint: fn(heme.script.Asset) -> str
+
+}
+
+
+pub fn Api.script(api: Api) -> Scripts { let get = api.scripts; get() }
+pub fn Api.num(api: Api,value: f64) -> heme.schema.Value { let pack = api.number; pack(value) }
+
+
+pub fn host() -> Api {
+    Api {
+        rectangles: rectangle_api,
+        include: include_asset,
+        add_node: heme.schema.Registry.register,
+        add_type: heme.schema.Registry.register_type,
+        signal: heme.signal_node,
+        number: heme.schema.number_value,
+        boolean: heme.schema.bool_value,
+        text: heme.schema.text_value,
+        vector2: heme.schema.vector2_value,
+        vector3: heme.schema.vector3_value,
+        vector4: heme.schema.vector4_value,
+        color: heme.schema.color_value,
+        as_number: heme.schema.Value.number,
+        read_tick: heme.Timer.read_tick,
+        reject: heme.reject_output,
+        scripts: script_api
+    }
+}
+
+pub fn script_api() -> Scripts {
+    Scripts {
+        asset: heme.script.asset,
+        prepare: heme.script.prepare,
+        read: heme.script.read,
+        status: heme.script.status,
+        dispatch: heme.script.dispatch,
+        load: heme.script.load,
+        change: heme.script.change,
+        get_number,get_bool,put_number,put_bool,
+        fingerprint: heme.script.fingerprint
+    }
+}
+
+priv fn include_asset(mut registry: heme.schema.Registry,asset: heme.schema.Registry,id: u64) {
+    for descriptor in asset.types {
+        let node = descriptor.clone()
+        node.source_asset = .Some(id)
+        registry.types.push(move node)
+    }
+    for value in asset.values { registry.values.push(value.clone()) }
+}
+
+priv fn get_number(cell: heme.runtime.Cell) -> Option<f64> { .Some(std.json.decode<f64>(heme.script.payload(cell)) ?? return .None) }
+priv fn get_bool(cell: heme.runtime.Cell) -> Option<bool> { .Some(std.json.decode<bool>(heme.script.payload(cell)) ?? return .None) }
+priv fn put_number(mut cell: heme.runtime.Cell,n: f64) { let _ = heme.script.store(mut cell,std.json.encode(n)) }
+priv fn put_bool(mut cell: heme.runtime.Cell,b: bool) { let _ = heme.script.store(mut cell,std.json.encode(b)) }

@@ -1,0 +1,104 @@
+namespace heme
+
+pub const CAMERA_NODE: str = "heme.camera"
+pub const PROJECTION_VALUE: str = "heme.projection"
+
+@derive(Copy, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.camera", label: "Camera", opaque: true)
+pub struct Camera { pub cell: u64 }
+pub fn Camera.new(pass: Renderer2D) -> Camera needs { runtime.Session } {
+    let window = authoring_bounds(pass.cell)
+    let data = runtime.Cell {}
+    data.integers[1] = pass.cell
+    data.numbers[0] = window.integers[0].to_f64()*0.5
+    data.numbers[1] = window.integers[1].to_f64()*0.5
+    data.numbers[2] = window.integers[1].to_f64()*0.8660254
+    data.numbers[3] = 60.0
+    data.numbers[4] = 1.0
+    let cell = runtime.Session.create(data)
+    if pass.cell != schema.ROOT { runtime.Session.set_index(pass.cell, 5, cell+1) }
+    Camera { cell }
+}
+pub fn attach_camera(source: u64, destination: u64, mut frame: runtime.Frame) {
+    frame.cells[destination].integers[5] = source+1
+    frame.cells[source].integers[1] = destination
+}
+pub fn detach_camera(_source: u64, destination: u64, mut frame: runtime.Frame) { frame.cells[destination].integers[5] = 0 }
+pub fn Camera.register(mut registry: schema.Registry) {
+    let _ = registry.register_type(schema.ValueType.contract<Camera>())
+    let _ = registry.register_type(schema.ValueType.contract<schema.ProjectionType>())
+    let _ = registry.register(schema.NodeType { id: CAMERA_NODE, label: "Camera", category: "3D", cells: 1, describe: camera_description })
+}
+pub layer CameraNodes: schema.Constructors needs { schema.Constructors, runtime.Session } {
+    fn create(kind: str, context: schema.Context) -> Result<schema.Blueprint, str> {
+        if kind != CAMERA_NODE { return schema.Constructors.create(kind, context) }
+        let target = scene_renderer(context)
+        let cell = Camera.new(Renderer2D.from_cell(target, context.frame)).cell
+        let node = camera_description(cell, context.frame_with(cell, runtime.Session.get(cell)))
+        .Ok(schema.Blueprint { node, links: [schema.Link { source: cell, output: "camera", target, input: "camera" }] })
+    }
+}
+@derive(schema.Inspect)
+priv struct CameraOptics {
+    @schema.Inspect(label: "Projection",type_id: "heme.projection",custom: true)
+    pub projection: u64
+    @schema.Inspect(label: "Vertical FOV",units: "°",slot: 3,min: 1,max: 175)
+    pub fov: f64
+    @schema.Inspect(label: "Ortho Zoom",slot: 4,minimum: "0.01",step: "0.05")
+    pub zoom: f64
+}
+
+pub fn camera_description(cell: u64, frame: runtime.Frame) -> schema.Description {
+    let capabilities = Map.new<str,u64>()
+    capabilities.insert("renderer", object_renderer(cell, frame))
+    capabilities.insert("window", object_window(cell, frame).cell)
+    let optics = schema.properties<CameraOptics>([
+        schema.Accessor { key: "projection",get: .Some(read_projection),set: .Some(write_projection) },
+        schema.Accessor { key: "fov",get: .Some(object_read),set: .Some(camera_number) },
+        schema.Accessor { key: "zoom",get: .Some(object_read),set: .Some(camera_number) }])
+    schema.Description { kind: CAMERA_NODE, label: "Camera", name: "Camera", cell, capabilities,
+        renderer: .Some(object_renderer), window: .Some(object_window),
+        actions: [schema.Action { label: "Delete", command: "node.delete" }],
+        properties: [optics[0].clone(),xyz_property(),optics[1].clone(),optics[2].clone()],
+        ports: [schema.Port { name: "camera", input: false, kind: CAMERA_NODE, type_label: "Camera", color: 0x73bfea, cell, exclusive: true }] }
+}
+priv fn read_projection(cell: u64, _i: u64, frame: runtime.Frame) -> schema.Value { schema.Value.pack(PROJECTION_VALUE,frame.cells[cell].integers[0]) }
+priv fn write_projection(cell: u64, _i: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let mode = value.decode<u64>() ?? return false
+    if value.type_id != PROJECTION_VALUE || mode > 1 { return false }
+    frame.cells[cell].integers[0] = mode
+    frame.cells[cell].revision += 1
+    true
+}
+priv fn camera_number(cell: u64, i: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let number = value.number() ?? return false
+    if (i == 3 && (number < 1.0 || number > 175.0)) || (i == 4 && number < 0.01) { return false }
+    object_write(cell,i,mut frame,value)
+}
+
+@derive(Copy)
+pub struct View3D {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    pub focal: f64 = 0.0
+    pub zoom: f64 = 1.0
+}
+pub fn renderer_view(renderer: u64,width: u64,height: u64,frame: runtime.Frame) -> View3D {
+    let id = if renderer < frame.cells.len() { frame.cells[renderer].integers[5] } else { 0u64 }
+    scene_view(if id <= frame.cells.len() { id } else { 0u64 },width,height,frame)
+}
+
+pub fn scene_view(camera: u64, width: u64, height: u64, frame: runtime.Frame) -> View3D {
+    if camera == 0 { return View3D { x: width.to_f64()*0.5, y: height.to_f64()*0.5, z: 1.0e30 } }
+    let c = frame.cells[camera-1]
+    let angle = c.numbers[3]*0.008726646259971648
+    let focal = if c.integers[0] == 0 { 0.0 } else { height.to_f64()*0.5*std.f64.cos(angle)/std.f64.sin(angle) }
+    View3D { x: c.numbers[0], y: c.numbers[1], z: c.numbers[2], focal, zoom: c.numbers[4] }
+}
+pub fn View3D.record(view: View3D, mut words: Vec<u32>) {
+    for v in [view.x,view.y,view.z,view.focal,view.zoom] { words.push(v.to_f32().to_bits()) }
+    for _i in 0..5 { words.push(0) }
+    words.push(10); words.push(0)
+    words[3] += 1
+}

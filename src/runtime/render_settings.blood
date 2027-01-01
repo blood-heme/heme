@@ -1,0 +1,118 @@
+namespace heme
+
+pub const RENDER_SETTINGS_SLOT: u64 = 6
+pub const SETTINGS_VALUE: str = "heme.render_settings"
+priv const SETTINGS_TAG: u64 = 0x48454d4552534554
+
+@derive(Copy, Eq, std.Json, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.render_settings", label: "Render Settings", opaque: true, editor: "heme.control.settings")
+pub struct RenderSettings { pub id: u64 = 0 }
+
+pub struct RenderCapabilities {
+    pub samples: Vec<u64>
+    pub post_processing: bool
+    pub custom_shaders: bool
+}
+
+// Query after selecting the destination. One renderer may serve both GPU
+// and software windows during a single tick.
+pub fn Renderer2D.capabilities(frame: runtime.Frame) -> RenderCapabilities {
+    let recording = frame.recording
+    RenderCapabilities { samples: if recording { [1u64,4] } else { [1u64] }, post_processing: true, custom_shaders: recording }
+}
+
+pub fn RenderSettings.create(mut frame: runtime.Frame) -> RenderSettings {
+    let cell = runtime.Cell {}
+    cell.integers[15] = SETTINGS_TAG
+    cell.integers[1] = 1
+    frame.cells.push(cell)
+    RenderSettings { id: frame.cells.len() }
+}
+
+pub fn RenderSettings.valid(settings: RenderSettings, frame: runtime.Frame) -> bool {
+    settings.id > 0 && settings.id <= frame.cells.len() && frame.cells[settings.id-1].integers[15] == SETTINGS_TAG
+}
+
+pub fn RenderSettings.samples(settings: RenderSettings, frame: runtime.Frame) -> u64 {
+    if !settings.valid(frame) { return 1 }
+    frame.cells[settings.id-1].integers[1]
+}
+
+pub fn RenderSettings.set_samples(settings: RenderSettings, mut frame: runtime.Frame, count: u64) {
+    if !settings.valid(frame) { return }
+    frame.cells[settings.id-1].integers[1] = count
+    frame.cells[settings.id-1].revision += 1
+}
+
+// The shared asset slot vector holds one-based Material references for this owner.
+pub fn RenderSettings.effects(settings: RenderSettings, frame: runtime.Frame) -> Vec<Material> {
+    if !settings.valid(frame) || settings.id > frame.samplers.len() { return [] }
+    [Material { id } for id in frame.samplers[settings.id-1]]
+}
+
+pub fn RenderSettings.set_effects(settings: RenderSettings, mut frame: runtime.Frame, effects: Vec<Material>) -> bool {
+    if !settings.valid(frame) { return false }
+    for effect in effects { if effect.id == 0 || !effect.valid(frame) { return false } }
+    if frame.samplers.len() < settings.id {
+        frame.samplers.reserve(settings.id-frame.samplers.len())
+        for _i in frame.samplers.len()..settings.id { frame.samplers.push([]) }
+    }
+    frame.samplers[settings.id-1] = [effect.id for effect in effects]
+    frame.cells[settings.id-1].revision += 1
+    true
+}
+
+pub fn Renderer2D.settings(renderer: Renderer2D,frame: runtime.Frame) -> RenderSettings {
+    RenderSettings { id: frame.cells[renderer.cell].integers[RENDER_SETTINGS_SLOT] }
+}
+
+pub fn Renderer2D.set_settings(renderer: Renderer2D,mut frame: runtime.Frame,settings: RenderSettings) -> bool {
+    if settings.id != 0 && !settings.valid(frame) { return false }
+    frame.cells[renderer.cell].integers[RENDER_SETTINGS_SLOT] = settings.id
+    frame.cells[renderer.cell].revision += 1
+    true
+}
+
+pub fn read_settings(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value {
+    schema.Value.pack(SETTINGS_VALUE,Renderer2D.from_cell(cell,frame).settings(frame))
+}
+
+pub fn write_settings(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    if value.type_id != SETTINGS_VALUE { return false }
+    let settings = value.decode<RenderSettings>() ?? return false
+    Renderer2D.from_cell(cell,frame).set_settings(mut frame,settings)
+}
+
+// A zero stride distinguishes fullscreen records from atlas sprites. Word 3
+// carries the scene resolution multiplier. Resolve before the first material.
+priv fn fullscreen(mut frame: runtime.Frame, material: Material, factor: u32, mut pass: SamplerPass) {
+    let surface = material.surface(frame)
+    let draw = frame.commands[3].to_u64()
+    let w = frame.commands[0]
+    let h = frame.commands[1]
+    for word in [0u32,0,1.0f32.to_bits(),factor,0,0,0,w,h,surface.tint,surface.shader.code(),surface.strength | (surface.levels << 8)] { frame.commands.push(word) }
+    frame.commands[3] += 1
+    let maps = material.samplers(frame)
+    if !maps.slots.is_empty() { maps.slots[0] = 0 }
+    pass.include(draw,maps,material,frame)
+}
+
+pub fn RenderSettings.process(settings: RenderSettings, mut frame: runtime.Frame, mut pass: SamplerPass) {
+    if !settings.valid(frame) { return }
+    let caps = Renderer2D.capabilities(frame)
+    let count = settings.samples(frame)
+    let factor = if count == 4 && caps.samples.contains(count) { 2u32 } else { 1u32 }
+    if factor > 1 { fullscreen(mut frame,Material {},factor,mut pass) }
+    if !caps.post_processing { return }
+    let owner = settings.id-1
+    if owner >= frame.samplers.len() { return }
+    for i in 0..frame.samplers[owner].len() {
+        let material = Material { id: frame.samplers[owner][i] }
+        if material.id == 0 || !material.valid(frame) { continue }
+        if frame.recording { fullscreen(mut frame,material,factor,mut pass) }
+        else if material.shader(frame).id < 4 {
+            let surface = material.surface(frame)
+            for pixel in mut frame.pixels { pixel = surface.shade(pixel) }
+        }
+    }
+}

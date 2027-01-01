@@ -1,0 +1,77 @@
+namespace heme.bloodscript
+
+pub const KIND: str = "heme.blood_script"
+pub const EXAMPLE: str = """
+    pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+        let nodes = heme.schema.Registry {}
+        let add = api.add_node
+        let _ = add(mut nodes,heme.schema.NodeType {
+            id: "project.offset___ASSET_ID__", label: "Offset __ASSET_ID__", category: "Project",
+            plain: true, cells: 1, describe
+        })
+        nodes
+    }
+
+    priv fn describe(cell: u64, frame: heme.runtime.Frame) -> heme.schema.Description {
+        let signal = frame.sdk.signal
+        signal(cell,"project.offset___ASSET_ID__","Offset __ASSET_ID__",["Input","Offset"],["Result"],read).clone()
+    }
+
+    priv fn read(cell: u64, _index: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
+        let n = frame.cells[cell].numbers
+        frame.sdk.num(n[0] + n[1])
+    }
+    """
+
+priv fn identifier(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == 95 || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (i != 0 && b >= 48 && b <= 57) { continue }
+        return false
+    }
+    true
+}
+
+// Read only the data declaration. Blood checks the functions and their signatures.
+pub fn inspect(source: str) -> Result<Vec<heme.script.Slot>,str> {
+    // Only legacy struct scripts need an inferred interface. The compiler
+    // checks inline modules, whose registry describes the complete interface.
+    if !source.contains("pub struct Script {") || source.contains("pub fn register") { return .Ok([]) }
+    let slots: Vec<heme.script.Slot> = []
+    let inside = false
+    for line in std.text.lines(source) {
+        let code = (line.split("//")[0]).trim().clone()
+        if code.is_empty() { continue }
+        if !inside {
+            if code == "pub struct Script {" { inside = true }
+            continue
+        }
+        if code == "}" {
+            slots.push(heme.script.Slot { name: "tick",role: "inputs",initial: heme.schema.Value.pack("heme.tick",0u64) })
+            slots.push(heme.script.Slot { name: "value",role: "outputs",initial: heme.schema.number_value(0.0) })
+            return .Ok(move slots)
+        }
+        let role = if code.starts_with("pub ") { "properties" } else { "state" }
+        if role == "properties" { code = code[4..code.len()].trim().clone() }
+        if code.ends_with(",") { code = code[0..code.len()-1].trim().clone() }
+        let pair = std.text.split_once(code,":") ?? return .Err("Expected one field per line, e.g. pub speed: f64 = 1.0")
+        let name = pair.before.trim().clone()
+        if !identifier(name) || name == "tick" || name == "value" || (slots.any { field => field.name == name }) {
+            return .Err("Invalid, duplicate or reserved field: $name")
+        }
+        let field = std.text.split_once(pair.after,"=") ?? return .Err("Provide a literal default for $name.")
+        let kind = field.before.trim()
+        let literal = field.after.trim()
+        let initial = heme.schema.number_value(0.0)
+        if kind == "f64" {
+            let number = std.num.parse_f64(literal) ?? return .Err("Expected a numeric default for $name.")
+            if !std.f64.is_finite(number) { return .Err("Expected a finite default for $name.") }
+            initial = heme.schema.number_value(number)
+        } else if kind == "bool" && (literal == "true" || literal == "false") {
+            initial = heme.schema.bool_value(literal == "true")
+        } else { return .Err("Use f64 or bool with a literal default for $name.") }
+        slots.push(heme.script.Slot { name,role,initial })
+    }
+    .Err("Declare pub struct Script { on its own line, with a closing } on its own line.")
+}

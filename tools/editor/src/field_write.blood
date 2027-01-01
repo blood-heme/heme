@@ -1,0 +1,24 @@
+namespace heme.editor
+
+pub fn write_field(mut s: State, reference: FieldRef, value: heme.schema.Value, explicit: bool = false) -> bool {
+    let owner = find_node(s.nodes, reference.node)
+    if owner == ROOT || s.nodes[owner].unavailable { return false }
+    let reference = canonical_field(s, reference)
+    let index = find_node(s.nodes, reference.node)
+    if index == ROOT { return false }
+    let previous = read_field(s, reference) ?? return false
+    let value = value.for_type(destination_type(s,reference,previous),s.catalog.types,explicit) ?? return false
+    if previous == value || !accepts_field_value(s, reference, value) { return false }
+    if s.catalog.value_type(value.type_id) is .Some(descriptor) && descriptor.validate is .Some(validate) && !validate(value) { return false }
+    if reference.part is .Name { s.nodes[index].name = value.text() ?? return false; refresh_composites(mut s); return true }
+    let field = extension_field(s, reference) ?? return false
+    let cell = s.nodes[index].cell
+    let changed = field.set(cell, mut s.preview.graph.frame, value)
+    if changed && value.type_id == heme.scene.VALUE && field.key == "Scene" { refresh_interface(mut s); return true }
+    if changed { sync_field_input(mut s, reference) }
+    changed
+}
+pub fn sync_field_input(mut s: State, reference: FieldRef) {
+    if reference.node != s.selected { return }
+    s.refresh_inputs()
+}

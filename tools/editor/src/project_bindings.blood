@@ -1,0 +1,27 @@
+namespace heme.editor
+
+pub fn saved_fields_overlap(a: SavedField, b: SavedField) -> bool {
+    if a.node != b.node { return false }
+    if a.name || b.name { return a.name && b.name }
+    a.property == b.property && (a.member.is_none() || b.member.is_none() || a.member == b.member)
+}
+pub fn inactive_binding(s: State, target: FieldRef) -> Option<SavedBinding> {
+    let owner = find_node(s.nodes, target.node)
+    if owner == ROOT || s.nodes[owner].unavailable { return .None }
+    let saved = snapshot_field(s, target)
+    for link in s.project.inactive_bindings { if saved_fields_overlap(link.target, saved) { return .Some(link.clone()) } }
+    .None
+}
+pub fn remove_inactive_binding(mut s: State, target: FieldRef) {
+    let owner = find_node(s.nodes, target.node)
+    if owner == ROOT || s.nodes[owner].unavailable { return }
+    let saved = snapshot_field(s, target)
+    s.project.inactive_bindings = [link.clone() for link in s.project.inactive_bindings if !saved_fields_overlap(link.target, saved)]
+}
+pub fn inactive_binding_label(s: State, link: SavedBinding) -> str {
+    let index = find_node(s.nodes, link.source.node)
+    if index == ROOT { return "Unavailable binding" }
+    let path = if link.source.name { "Name" } else { link.source.property.clone() }
+    if link.source.member is .Some(member) { path.push(".$member") }
+    "${s.nodes[index].name}.$path [unavailable]"
+}

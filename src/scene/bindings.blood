@@ -1,0 +1,162 @@
+namespace heme.scene
+
+// Capture only execution data. Labels, member names and type descriptors stay
+// with the authoring graph. A setter uses the same validation as the inspector.
+@derive(Copy)
+pub struct SourceField {
+    pub version: Option<fn(u64,u64,heme.runtime.Frame) -> u64> = .None
+    pub cell: u64
+    pub context: u64
+    pub read: fn(u64,u64,heme.runtime.Frame) -> heme.schema.Value
+}
+
+@derive(Copy)
+pub struct Sink {
+    pub field: SourceField
+    pub write: fn(u64,u64,mut heme.runtime.Frame,heme.schema.Value) -> bool
+    pub accepts: Option<fn(u64,u64,heme.runtime.Frame,heme.schema.Value) -> bool>
+    pub min: Option<f64>
+    pub max: Option<f64>
+    pub integer: bool
+    pub read_only: bool
+}
+
+pub fn reader(cell: u64,field: heme.schema.Field) -> SourceField {
+    SourceField { cell,version: field.version,context: field.context,read: field.read }
+}
+
+pub fn sink(cell: u64,field: heme.schema.Field) -> Sink {
+    Sink { field: reader(cell,field),write: field.write,accepts: field.accepts,min: field.min,max: field.max,
+        integer: field.integer,read_only: field.read_only }
+}
+
+pub fn SourceField.get(source: SourceField,frame: heme.runtime.Frame) -> heme.schema.Value {
+    let read = source.read
+    read(source.cell,source.context,frame).clone()
+}
+
+pub fn SourceField.poll(source: SourceField,mut sample: heme.schema.Sample,frame: heme.runtime.Frame) -> bool {
+    if source.version is .Some(version) {
+        let stamp = version(source.cell,source.context,frame)
+        if sample.stamp == .Some(stamp) { return false }
+        sample.stamp = .Some(stamp)
+    }
+    sample.update(source.get(frame))
+}
+
+pub fn SourceField.convert(source: SourceField,mut state: heme.schema.BindingState,frame: heme.runtime.Frame,conversion: heme.schema.ConversionOp,kind: str) -> bool {
+    if !source.poll(mut state.source,frame) { return false }
+    state.result = conversion.apply(state.source.value ?? return false,kind)
+    true
+}
+
+pub fn Sink.set(target: Sink,kind: str,value: heme.schema.Value,mut frame: heme.runtime.Frame) -> bool {
+    let field = heme.schema.Field { label: "",type_id: kind.clone(),read: target.field.read,context: target.field.context,
+        write: target.write,accepts: target.accepts,min: target.min,max: target.max,integer: target.integer,read_only: target.read_only }
+    field.set(target.field.cell,mut frame,value)
+}
+
+@derive(Copy)
+pub struct Flow { pub source: SourceField, pub target: Sink, pub conversion: heme.schema.ConversionOp }
+@derive(Copy)
+pub struct Parameter { pub source: SourceField, pub conversion: heme.schema.ConversionOp }
+
+pub struct Code {
+    pub flows: Vec<Flow> = []
+    pub parameters: Vec<Parameter> = []
+    pub routes: Vec<Route> = []
+}
+
+pub struct Plan {
+    pub signature: str = ""
+    pub kinds: Vec<str> = []
+    pub targets: Vec<Target> = []
+    pub route_types: Vec<str> = []
+    pub sockets: Vec<u64> = []
+    pub memory: Memory = Memory {}
+}
+
+pub fn compile_links(registry: heme.schema.Registry,program: Program,frame: heme.runtime.Frame,mut code: Code) -> Plan {
+    let plan = Plan {}
+    for binding in program.bindings {
+        let a = field(program,binding.source,registry,frame) ?? continue
+        let b = field(program,binding.target,registry,frame) ?? continue
+        let conversion = heme.schema.resolve_conversion(a.1.type_id,b.1.type_id,registry.values,binding.explicit) ?? continue
+        code.flows.push(Flow { source: reader(a.0,a.1),target: sink(b.0,b.1),conversion })
+        plan.kinds.push(b.1.type_id.clone())
+    }
+    for link in program.links {
+        let a = field(program,link.source,registry,frame) ?? continue
+        let conversion = heme.schema.resolve_conversion(a.1.type_id,heme.schema.NUMBER_VALUE,registry.values) ?? continue
+        code.parameters.push(Parameter { source: reader(a.0,a.1),conversion })
+        plan.targets.push(link.target.clone())
+    }
+    if !plan.kinds.is_empty() || !plan.targets.is_empty() {
+        let key = std.json.encode(program.bindings)
+        key.push(std.json.encode(program.links))
+        key.push(std.json.encode(program.nodes))
+        key.push(std.json.encode(plan.kinds))
+        std.enc.push_hex(mut plan.signature,std.hash.blake3(std.bytes.of_str(key)),32)
+    }
+    plan
+}
+
+pub fn run_links(plan: Plan,code: Code,mut frame: heme.runtime.Frame) needs { Execution } {
+    let tap = heme.runtime.Direct {}
+    apply_links_with(mut tap,plan,code,mut frame)
+}
+
+pub fn apply_links_with<T: heme.runtime.Tap>(mut tap: T,plan: Plan,code: Code,mut frame: heme.runtime.Frame) needs { Execution } {
+    let states = std.mem.take(mut frame.link_state)
+    let count = plan.kinds.len()+plan.targets.len()
+    if states.len() != count || frame.link_signature != plan.signature {
+        states = [heme.schema.BindingState {} for _i in 0..count]
+        frame.link_signature = plan.signature.clone()
+    }
+    for _round in 0..plan.kinds.len() {
+        let changed = false
+        for i in 0..plan.kinds.len() {
+            let op = Execution.flow(plan.memory,code,i)
+            let fresh = op.source.convert(mut states[i],frame,op.conversion,plan.kinds[i])
+            let drift = op.target.field.poll(mut states[i].target,frame)
+            if !fresh && !drift { continue }
+            let effective = states[i].result ?? continue
+            let applied = op.target.set(plan.kinds[i],effective,mut frame)
+            if applied { op.target.field.poll(mut states[i].target,frame) }
+            if std.mem.size_of<T>() != std.mem.size_of<heme.runtime.Direct>() { heme.runtime.Tap.binding(mut tap,op.source.cell,op.target.field.cell,applied,i,effective.data) }
+            changed = applied || changed
+        }
+        if !changed { break }
+    }
+    for i in 0..plan.targets.len() {
+        let t = plan.targets[i]
+        let material = heme.Material { id: t.material }
+        if t.material == 0 || !material.valid(frame) || material.shader(frame).id != t.shader { continue }
+        let op = Execution.parameter(plan.memory,code,i)
+        let index = plan.kinds.len()+i
+        op.source.convert(mut states[index],frame,op.conversion,heme.schema.NUMBER_VALUE)
+        let n = (states[index].result ?? continue).number() ?? continue
+        if std.f32.is_finite(n.to_f32()) && frame.shaders.parameter(t.material,t.shader,t.name,t.component) != n { frame.shaders.set(t.material,t.shader,t.name,t.component,n) }
+    }
+    frame.link_state = move states
+}
+
+// One-shot API for callers evaluating a newly edited program.
+pub fn apply_links(registry: heme.schema.Registry,program: Program,mut frame: heme.runtime.Frame) {
+    let code = Code {}
+    let plan = compile_links(registry,program,frame,mut code)
+    provide { Inline } { run_links(plan,code,mut frame) }
+}
+
+pub fn run_program(program: Program,plan: Plan,code: Code,mut frame: heme.runtime.Frame) needs { Execution } {
+    let tap = heme.runtime.Direct {}
+    apply_program_with(mut tap,program,plan,code,mut frame)
+}
+
+pub fn apply_program_with<T: heme.runtime.Tap>(mut tap: T,program: Program,plan: Plan,code: Code,mut frame: heme.runtime.Frame) needs { Execution } {
+    if frame.target_window == heme.schema.ROOT { frame.target_window = program.window }
+    if frame.sockets.is_empty() { frame.sockets = program.sockets.clone() }
+    frame.samplers = program.samplers.clone()
+    frame.shaders = program.shaders.clone()
+    apply_links_with(mut tap,plan,code,mut frame)
+}

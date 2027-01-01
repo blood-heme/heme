@@ -1,0 +1,26 @@
+namespace remap_module
+
+pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+    let add = api.add_node
+    let registry = heme.schema.Registry { label: "Remap", category: "Math" }
+    let _ = add(mut registry,heme.schema.NodeType { id: "contrib.remap", label: "Remap", category: "Math", cells: 1, describe, construct: .Some(construct) })
+    registry
+}
+
+priv fn construct(context: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    let cell = heme.runtime.Cell {}
+    cell.numbers[2] = 1.0
+    cell.numbers[4] = 1.0
+    .Ok(heme.schema.Blueprint { node: describe(context.frame.cells.len(),context.frame), cells: [cell] })
+}
+
+priv fn describe(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description {
+    let signal = _frame.sdk.signal
+    signal(cell,"contrib.remap","Remap",["Value","From min","From max","To min","To max"],["Result"],result).clone()
+}
+
+priv fn result(cell: u64, _i: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
+    let n = frame.cells[cell].numbers
+    let value = if n[1] == n[2] { n[3] } else { n[3]+(n[0]-n[1])/(n[2]-n[1])*(n[4]-n[3]) }
+    frame.sdk.num(if std.f64.is_finite(value) { value } else { 0.0 })
+}

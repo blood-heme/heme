@@ -1,0 +1,108 @@
+namespace heme
+
+pub const EFFECT_RATE: u64 = 24000
+
+@derive(Copy,schema.Inspect)
+pub struct SoundEffect {
+    @schema.Inspect(label: "Trigger count",group: "Playback",slot: 0,min: 0)
+    pub trigger: f64 = 0.0
+    @schema.Inspect(label: "Gain",group: "Playback",slot: 1,min: 0,max: 1,step: "0.01")
+    pub gain: f64 = 0.15
+    @schema.Inspect(label: "Duration (s)",group: "Envelope",slot: 2,minimum: "0.005",max: 5,step: "0.01")
+    pub duration: f64 = 0.25
+    @schema.Inspect(label: "Attack (s)",group: "Envelope",slot: 3,min: 0,max: 5,step: "0.001")
+    pub attack: f64 = 0.003
+    @schema.Inspect(label: "Start (Hz)",group: "Sweep",slot: 4,min: 1,max: 10000)
+    pub start: f64 = 800.0
+    @schema.Inspect(label: "End (Hz)",group: "Sweep",slot: 5,min: 1,max: 10000)
+    pub end: f64 = 100.0
+}
+
+// Mono PCM. A sweep moves the oscillator pitch or the noise low-pass cutoff.
+pub fn SoundEffect.samples(s: SoundEffect,noise: bool,seed: u64 = 0) -> Vec<f32> {
+    let samples: Vec<f32> = []
+    for v in [s.gain,s.duration,s.attack,s.start,s.end] { if !std.f64.is_finite(v) { return samples } }
+    let rate = EFFECT_RATE.to_f64()
+    let length = (std.num.clamp(s.duration,0.005,5.0)*rate).to_u64()
+    let attack = std.num.clamp(s.attack*rate,2.0,length.to_f64()*0.9)
+    let gain = std.num.clamp(s.gain,0.0,1.0)
+    let from_hz = std.num.clamp(s.start,1.0,10000.0)
+    let to_hz = std.num.clamp(s.end,1.0,10000.0)
+    let state = seed%2147483646+1
+    let phase = 0.0
+    let low = 0.0
+    samples.reserve(length)
+    for i in 0..length {
+        let left = 1.0-i.to_f64()/(length-1).to_f64()
+        let hz = to_hz+(from_hz-to_hz)*left*left*left
+        let step = hz*6.28318530718/rate
+        let value = 0.0
+        if noise {
+            state = (state*48271)%2147483647
+            low += (state.to_f64()/1073741824.0-1.0-low)*step/(1.0+step)
+            value = low
+        } else {
+            value = std.f64.sin(phase)
+            phase += step
+        }
+        samples.push((value*gain*std.num.min(1.0,i.to_f64()/attack)*left*left).to_f32())
+    }
+    samples
+}
+
+pub fn SoundEffect.play(s: SoundEffect,mut frame: runtime.Frame,noise: bool,seed: u64 = 0) {
+    if s.gain > 0.0 { frame.sounds.push(s.samples(noise,seed)) }
+}
+
+pub fn register_effects(mut registry: schema.Registry) {
+    let _ = registry.register(schema.NodeType { id: "heme.pitch_sweep",label: "Pitch Sweep",category: "Audio",cells: 1,
+        describe: sweep_description,construct: .Some(make_sweep) })
+    let _ = registry.register(schema.NodeType { id: "heme.noise_burst",label: "Noise Burst",category: "Audio",cells: 1,
+        describe: noise_description,construct: .Some(make_noise) })
+}
+
+priv fn make_sweep(c: schema.Context) -> Result<schema.Blueprint,str> {
+    .Ok(schema.Blueprint { node: sweep_description(c.frame.cells.len(),c.frame),cells: [effect_cell(SoundEffect {})] })
+}
+priv fn make_noise(c: schema.Context) -> Result<schema.Blueprint,str> {
+    .Ok(schema.Blueprint { node: noise_description(c.frame.cells.len(),c.frame),cells: [effect_cell(SoundEffect { start: 5000.0,end: 240.0 })] })
+}
+pub fn effect_cell(s: SoundEffect) -> runtime.Cell {
+    let d = runtime.Cell {}
+    let values = [s.trigger,s.gain,s.duration,s.attack,s.start,s.end]
+    for i in 0..values.len() { d.numbers[i] = values[i] }
+    d
+}
+priv fn sweep_description(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    effect_description(cell,"heme.pitch_sweep","Pitch Sweep",activate_sweep)
+}
+priv fn noise_description(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    effect_description(cell,"heme.noise_burst","Noise Burst",activate_noise)
+}
+priv fn effect_description(cell: u64,kind: str,label: str,start: fn(u64,mut runtime.Frame) -> schema.Activation) -> schema.Description {
+    schema.Description { cell,kind: kind.clone(),name: label.clone(),label: label.clone(),activate: .Some(start),
+        actions: [schema.Action { label: "Delete",command: "node.delete" }],
+        properties: schema.properties<SoundEffect>([]),
+        ports: [schema.Port { name: "play",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(play_effect) }] }
+}
+priv fn activate_sweep(cell: u64,mut frame: runtime.Frame) -> schema.Activation { activate_effect(cell,mut frame,0) }
+priv fn activate_noise(cell: u64,mut frame: runtime.Frame) -> schema.Activation { activate_effect(cell,mut frame,1) }
+priv fn activate_effect(cell: u64,mut frame: runtime.Frame,noise: u64) -> schema.Activation {
+    frame.cells[cell].integers[0] = noise
+    frame.cells[cell].numbers[6] = frame.cells[cell].numbers[0]
+    schema.Activation { drivers: [runtime.Job { context: cell,invoke: poll_effect }] }
+}
+priv fn poll_effect(source: u64,cell: u64,mut frame: runtime.Frame) -> bool {
+    let previous = frame.cells[cell].numbers[6]
+    let current = frame.cells[cell].numbers[0]
+    frame.cells[cell].numbers[6] = current
+    if current > previous { return play_effect(source,cell,mut frame) }
+    false
+}
+priv fn play_effect(_source: u64,cell: u64,mut frame: runtime.Frame) -> bool {
+    let d = frame.cells[cell]
+    let s = SoundEffect { gain: d.numbers[1],duration: d.numbers[2],attack: d.numbers[3],start: d.numbers[4],end: d.numbers[5] }
+    frame.cells[cell].integers[1] = (d.integers[1]%2147483646)+1
+    s.play(mut frame,d.integers[0] != 0,d.integers[1])
+    true
+}

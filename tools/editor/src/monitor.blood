@@ -1,0 +1,120 @@
+namespace heme.editor
+
+@derive(Copy,Eq)
+pub enum Capture { Off, Counters, Trace }
+
+@derive(Copy,Eq)
+pub struct LiveNode { pub index: u64,pub ticket: u64,pub scene: u64,pub node: u64 }
+
+pub struct Monitor {
+    pub activity: bool = false
+    pub mode: Capture = .Off
+    pub stream: heme.runtime.Observer = heme.runtime.Observer {}
+    pub folded: Vec<u64> = []
+    pub selected: Option<LiveNode> = .None
+    pub probe: heme.runtime.Probe = heme.runtime.Probe {}
+    pub lifecycle: bool = false
+    pub filtered: bool = false
+    pub names: Vec<StageNames> = []
+    pub page: u64 = 0
+}
+
+priv fn monitor_now() -> u64 { std.sync.wait_clock_ns() }
+
+pub fn set_capture(mut monitor: Monitor,mode: Capture) {
+    monitor.mode = mode
+    monitor.stream = heme.runtime.Observer { clock: .Some(monitor_now),trace: mode == .Trace }
+    monitor.probe = heme.runtime.Probe {}
+    monitor.names.clear()
+    monitor.page = 0
+}
+
+pub fn current_node(s: State,key: LiveNode) -> bool {
+    if key.index == 0 { return key.scene == s.project.active && find_node(s.nodes,key.node) != ROOT }
+    if key.index > s.children.list.len() { return false }
+    let item = s.children.list[key.index-1]
+    item.loaded && item.ticket == key.ticket && item.id == key.scene
+}
+
+pub fn live_description(s: State,key: LiveNode) -> Option<heme.schema.Description> {
+    if !current_node(s,key) { return .None }
+    if key.index == 0 {
+        let node = s.nodes[find_node(s.nodes,key.node)]
+        if node.unavailable || node.cell >= s.preview.graph.frame.cells.len() { return .None }
+        return .Some(node_description(node,s.preview.graph.frame))
+    }
+    let item = s.children.list[key.index-1]
+    for node in item.program.nodes {
+        if node.id != key.node || node.cell >= item.graph.frame.cells.len() { continue }
+        let info = s.catalog.node(node.kind)?
+        let describe = info.describe
+        return .Some(describe(node.cell,item.graph.frame).clone())
+    }
+    .None
+}
+
+pub fn live_name(s: State,key: LiveNode) -> str {
+    if key.index == 0 {
+        let i = find_node(s.nodes,key.node)
+        if i != ROOT { return s.nodes[i].name.clone() }
+    }
+    for scene in s.project.stored {
+        if scene.id != key.scene { continue }
+        for node in scene.data.nodes { if node.id == key.node { return node.name.clone() } }
+    }
+    "Node ${key.node}"
+}
+
+pub fn close_capture(mut s: State) {
+    if s.monitor.mode != .Off { s.monitor.stream.close() }
+    clear_live_selection(mut s)
+    s.monitor.folded.clear()
+}
+
+pub fn observe_preview(mut s: State,shared: [u64],delta: f64) -> bool needs { heme.FontHost,heme.scene.Execution,heme.scene.Stages } {
+    let rebuild = s.monitor.mode == .Trace && root_changed(s)
+    let table: Option<Vec<heme.scene.Node>> = .None
+    if rebuild {
+        table = .Some([heme.scene.Node { id: n.id,kind: n.kind.clone(),cell: n.cell } for n in s.nodes if n.cell != ROOT && !n.unavailable])
+    }
+    let changed = heme.scene.observe(mut s.monitor.stream,s.project.active,mut s.preview.graph,mut s.children.list,
+        shared,delta,heme.scene.Plan {},heme.scene.Code {},table)
+    refresh_live_names(mut s,rebuild)
+    if s.monitor.selected is .Some(key) {
+        if !current_node(s,key) { s.monitor.selected = .None; s.monitor.filtered = false }
+        else if s.monitor.mode == .Trace && live_description(s,key) is .Some(node) {
+            if key.index == 0 { s.monitor.stream.sample(0,mut s.monitor.probe,node,s.preview.graph.frame) }
+            else { s.monitor.stream.sample(key.index,mut s.monitor.probe,node,s.children.list[key.index-1].graph.frame) }
+        }
+    }
+    changed
+}
+
+pub fn monitor_binding(mut s: State,i: u64,changed: bool) {
+    if s.monitor.stream.stages.is_empty() || !s.monitor.stream.stages[0].active || i >= s.live_bindings.len() { return }
+    let link = s.live_bindings[i]
+    let to = find_node(s.nodes,link.target.node)
+    let from_node = find_node(s.nodes,link.source.node)
+    if to == ROOT || from_node == ROOT || s.nodes[to].cell >= s.preview.graph.frame.cells.len() { return }
+    heme.runtime.Tap.binding(mut s.monitor.stream,s.nodes[from_node].cell,s.nodes[to].cell,changed,i,"")
+}
+
+priv fn root_changed(s: State) -> bool {
+    if s.monitor.stream.stages.is_empty() || !s.monitor.stream.stages[0].active { return true }
+    let i: u64 = 0
+    for node in s.nodes {
+        if node.cell == ROOT || node.unavailable { continue }
+        if i >= s.monitor.stream.stages[0].nodes.len() { return true }
+        let old = s.monitor.stream.stages[0].nodes[i]
+        if old.id != node.id || old.kind != node.kind || old.cell != node.cell { return true }
+        i += 1
+    }
+    i != s.monitor.stream.stages[0].nodes.len()
+}
+
+pub fn clear_live_selection(mut s: State) {
+    if s.monitor.selected.is_none() { return }
+    s.monitor.selected = .None
+    s.monitor.filtered = false
+    s.monitor.probe = heme.runtime.Probe {}
+}

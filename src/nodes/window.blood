@@ -16,13 +16,3 @@ pub fn Window.new(id: u64, width: u32, height: u32) -> Window {
 pub fn Window.present(mut window: Window, frame: u64) {
     window.presented.emit(frame)
 }
-
-pub fn register(mut registry: heme.core.Registry) {
-    registry.register(heme.core.NodeType {
-        name: "Window"
-        ports: [
-            heme.core.Port { name: "present", kind: .Input, value_type: "Frame" },
-            heme.core.Port { name: "presented", kind: .Output, value_type: "Frame" }
-        ]
-    })
-}

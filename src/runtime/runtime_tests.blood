@@ -1,7 +1,7 @@
 namespace heme
 
 test "runtime advances every registered timer at its own interval" {
-    let frame = runtime.Frame {
+    let frame = runtime.Frame { sdk: heme.sdk.host(),
         delta: 0.125
         cells: [clock_state(0.25, 1), runtime.Cell {}, clock_state(0.5, 3), runtime.Cell {}]
         texels: []
@@ -27,7 +27,7 @@ test "runtime settles connections regardless of registration order" {
     let source = runtime.Cell {}
     source.integers[0] = 42
     source.revision = 1
-    let frame = runtime.Frame { delta: 0.0, cells: [source, runtime.Cell {}, runtime.Cell {}], texels: [], pixels: [] }
+    let frame = runtime.Frame { sdk: heme.sdk.host(), delta: 0.0, cells: [source, runtime.Cell {}, runtime.Cell {}], texels: [], pixels: [] }
     let reactions = [
         runtime.Job { source: 1, context: 2, invoke: forward_value },
         runtime.Job { source: 0, context: 1, invoke: forward_value }

@@ -1,0 +1,126 @@
+namespace heme.editor
+
+pub const MODULE_UI_ABI: u64 = heme.modules.UI_ABI
+@derive(Copy)
+pub struct ModuleUI {
+    pub register: fn(mut Catalog) -> bool
+    pub global_settings: Option<fn(str,bool,bool,mut ui.View<Msg>,Styles)> = .None
+}
+
+pub fn publish_module_ui(address: u64, size: u64, abi: u64, exports: ModuleUI) -> u32 needs { std.Unsafe } {
+    if address == 0 || abi != MODULE_UI_ABI || size != std.mem.size_of<ModuleUI>() { return 0 }
+    std.ffi.MutPtr.from_raw<ModuleUI>(address).write(exports)
+    1
+}
+
+pub fn choose_module() -> Option<str> needs { FileHost } {
+    let bytes = [0u8; 4096]
+    let length = FileHost.open_module(mut bytes)
+    if length == 0 { return .None }
+    .Some(std.text.from_utf8_slice(bytes[0..length]) ?? return .None)
+}
+pub fn open_module(mut state: State) needs { FileHost, heme.modules.Native, std.Unsafe, std.sys.Fs } {
+    if choose_module() is .Some(path) { load_module(mut state, path) }
+}
+
+priv fn register_archive(mut catalog: Catalog, mut requirement: ModuleRequirement, path: str) -> ModuleStatus
+    needs { heme.modules.Native, std.Unsafe, std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .Missing }
+    let resolved = match heme.modules.resolve(path, "macos-arm64") { .Ok(value) => value.clone(), .Err(error) => return .Failed(error.clone()) }
+    if heme.modules.requirement_error(requirement.key,requirement.module_version,resolved.id,resolved.module_version) is .Some(error) { return .Failed(error.clone()) }
+    requirement.targets = resolved.targets.clone()
+    let registry = match heme.modules.load(resolved.image) { .Ok(value) => value.clone(), .Err(error) => return .Failed(error.clone()) }
+    requirement.module_version = resolved.module_version.clone()
+    requirement.key = resolved.id.clone()
+    requirement.label = if registry.label.is_empty() { std.path.file_name(path) ?? path.clone() } else { registry.label.clone() }
+    requirement.category = module_category(registry)
+    if (registry.types.any { node => !node.plain && node.construct.is_none() }) {
+        return .Failed("Missing constructors.")
+    }
+    requirement.types = [node.id.clone() for node in registry.types]
+    let provider = Provider { key: requirement.key.clone(), name: requirement.label.clone(), category: requirement.category.clone(), registry: registry.clone(), path: path.clone() }
+    if heme.modules.load_table(resolved.image, MODULE_UI_ABI, std.mem.size_of<ModuleUI>()) is .Ok(table) {
+        provider.controls = .Some(std.ffi.Ptr.from_raw<ModuleUI>(table).read())
+        heme.modules.Native.release(table)
+    }
+    if !catalog.install(provider,false) { return .Failed("Conflicting module ID or node types.") }
+    .Loaded
+}
+
+pub fn refresh_project_modules(mut state: State) needs { heme.modules.Native, std.Unsafe, std.sys.Fs } {
+    state.catalog = state.base_catalog.clone()
+    state.globals.statuses.clear()
+    for i in 0..state.globals.modules.len() {
+        let path = state.globals.modules[i].path.clone()
+        let status = register_archive(mut state.catalog, mut state.globals.modules[i], path)
+        state.globals.statuses.push(status)
+    }
+    state.project.statuses.clear()
+    for i in 0..state.project.modules.len() {
+        let path = module_path(state.project, state.project.modules[i])
+        let shared = false
+        for j in 0..state.globals.modules.len() {
+            let global = state.globals.modules[j]
+            if global.path != path { continue }
+            if state.globals.statuses[j] is .Loaded {
+                let local = state.project.modules[i]
+                if heme.modules.requirement_error(local.key,local.module_version,global.key,global.module_version) is .Some(error) {
+                    state.project.statuses.push(.Failed(error.clone()))
+                    shared = true
+                    break
+                }
+                state.project.modules[i].module_version = global.module_version.clone()
+                state.project.modules[i].key = global.key.clone()
+                state.project.modules[i].label = global.label.clone()
+                state.project.modules[i].category = global.category.clone()
+                state.project.modules[i].targets = global.targets.clone()
+                state.project.modules[i].types = global.types.clone()
+            }
+            state.project.statuses.push(state.globals.statuses[j].clone())
+            shared = true
+            break
+        }
+        if shared { continue }
+        let status = register_archive(mut state.catalog, mut state.project.modules[i], path)
+        state.project.statuses.push(status)
+    }
+    let disabled = state.project.disabled_modules.clone()
+    configure_modules(mut state,disabled,true)
+}
+
+pub fn reload_project_modules(mut state: State) needs { heme.modules.Native, std.Unsafe, std.sys.Fs } {
+    let selected = state.selected
+    let selection = state.selection.clone()
+    let scope = state.scope
+    let camera = state.camera
+    let locations = state.locations.clone()
+    let data = snapshot_project(state)
+    state.undo.clear(); state.redo.clear(); state.history_group = ""
+    unload_editor_scene(mut state)
+    refresh_project_modules(mut state)
+    data.modules = state.project.modules.clone()
+    let _ = restore_project(mut state, data,true)
+    state.selected = if find_node(state.nodes, selected) != ROOT { selected } else { 0 }
+    state.selection = [id for id in selection if find_node(state.nodes, id) != ROOT]
+    if state.selection.is_empty() { state.selection = [state.selected] }
+    let index = find_node(state.nodes, scope)
+    state.scope = if index != ROOT && state.nodes[index].composite { scope } else { 0 }
+    state.camera = camera
+    state.locations = [location for location in locations if find_node(state.nodes, location.scope) != ROOT]
+    state.refresh_inputs()
+    state.project.dirty = true
+}
+pub fn load_module(mut state: State, path: str) needs { heme.modules.Native, std.Unsafe, std.sys.Fs } {
+    for requirement in state.project.modules { if module_path(state.project, requirement) == path { reload_project_modules(mut state); return } }
+    let id: u64 = 1
+    for requirement in state.project.modules { id = std.num.max(id, requirement.id+1) }
+    let stored = if state.project.path.is_some() { std.path.relative(project_directory(state.project), path) } else { path.clone() }
+    state.project.modules.push(ModuleRequirement { id, path: stored })
+    reload_project_modules(mut state)
+    state.project_settings = true
+}
+pub fn module_available(project: Project, owner: Option<u64>) -> bool {
+    let id = owner ?? return true
+    for index in 0..project.modules.len() { if project.modules[index].id == id { return !project.disabled_modules.contains(project.modules[index].key) && project.statuses.get_view(index) is .Some(status) && status is .Loaded } }
+    false
+}

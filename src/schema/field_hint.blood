@@ -1,0 +1,77 @@
+namespace heme.schema
+
+pub fn visibility(field: std.meta.Field) -> str fails { std.meta.Refused } {
+    let value = std.meta.attr_str(field.attrs,"hidden","")?
+    if value == "" || value == "inspector" || value == "editor" || value == "both" { return value }
+    fail std.meta.Refused { field: field.name.clone(),reason: "hidden must be inspector, editor or both" }
+}
+
+priv fn decimal(field: std.meta.Field,key: str) -> f64 fails { std.meta.Refused } {
+    let text = std.meta.attr_str(field.attrs,key,"")?
+    let n = std.num.parse_f64(text) ?? fail std.meta.Refused { field: field.name.clone(),reason: "$key must be numeric" }
+    if std.f64.is_finite(n) { return n }
+    fail std.meta.Refused { field: field.name.clone(),reason: "$key must be a finite number" }
+}
+
+pub fn field_hint(s: std.meta.Schema,field: std.meta.Field,index: u64) -> Hint fails { std.meta.Refused } {
+    let a = field.attrs
+    let key = std.meta.attr_str(a,"key",field.name)?
+    let h = Hint { display: presentation(a,field.name)?, key: key.clone(),label: std.meta.attr_str(a,"label",key)?,group: std.meta.attr_str(a,"group","")?,
+        readonly: std.meta.attr_bool(a,"readonly")?,integer: std.meta.attr_bool(a,"integer")? }
+    h.role = std.meta.attr_str(a,"role","")?
+    h.hidden = visibility(field)?
+    let span = std.meta.attr_int(a,"span",1)?
+    if span < 1 { fail std.meta.Refused { field: field.name.clone(),reason: "span must be positive" } }
+    h.span = span.to_u64()
+    h.nullable = std.meta.attr_bool(a,"nullable")?
+    h.monitor = std.meta.attr_bool(a,"monitor")?
+    let slot = std.meta.attr_int(a,"slot",index.to_i64())?
+    let choices = std.meta.attr_str(a,"choices","")?
+    if !choices.is_empty() {
+        for label in choices.split("|") { h.choices.push(label.clone()) }
+        h.integer = true
+        h.min = .Some(0.0)
+        h.max = .Some((h.choices.len()-1).to_f64())
+    }
+    match s.types[field.ty.id] {
+        .Bool => h.type_id = BOOL_VALUE,
+        .Str => h.type_id = TEXT_VALUE,
+        .Scalar { kind } => {
+            h.type_id = NUMBER_VALUE
+            if !(kind is .F64) && !(kind is .F32) && !(kind is .F16) { h.integer = true }
+        },
+        .Named { def, args } => {
+            if !choices.is_empty() { h.type_id = NUMBER_VALUE }
+            else if args.is_empty() { h.type_id = s.defs[def.id].path.clone() }
+        },
+        _ => {}
+    }
+    h.type_id = std.meta.attr_str(a,"type_id",h.type_id)?
+    if h.type_id != NUMBER_VALUE { h.integer = std.meta.attr_bool(a,"integer")? }
+    let custom = std.meta.attr_bool(a,"custom")? || (s.types[field.ty.id] is .Named { .. } && choices.is_empty())
+    if h.type_id.is_empty() || (!custom && h.type_id != NUMBER_VALUE && h.type_id != BOOL_VALUE && h.type_id != TEXT_VALUE) {
+        fail std.meta.Refused { field: field.name.clone(),reason: "provide type_id and custom accessors or skip this field" }
+    }
+    if slot < 0 || (!custom && slot >= 16) { fail std.meta.Refused { field: field.name.clone(),reason: "invalid cell slot" } }
+    h.custom = custom
+    h.slot = slot.to_u64()
+    if h.type_id == TEXT_VALUE && !custom {
+        if std.meta.has_attr(a,"slot")? && slot != 0 { fail std.meta.Refused { field: field.name.clone(),reason: "text uses the owning cell" } }
+        h.slot = 0
+    }
+    if !h.choices.is_empty() && (std.meta.has_attr(a,"min")? || std.meta.has_attr(a,"max")? ||
+        std.meta.has_attr(a,"minimum")? || std.meta.has_attr(a,"maximum")?) {
+        fail std.meta.Refused { field: field.name.clone(),reason: "choices already define the numeric bounds" }
+    }
+    if std.meta.has_attr(a,"min")? { h.min = .Some(std.meta.attr_int(a,"min",0)?.to_f64()) }
+    if std.meta.has_attr(a,"max")? { h.max = .Some(std.meta.attr_int(a,"max",0)?.to_f64()) }
+    if std.meta.has_attr(a,"minimum")? { h.min = .Some(decimal(field,"minimum")?) }
+    if std.meta.has_attr(a,"maximum")? { h.max = .Some(decimal(field,"maximum")?) }
+    if std.meta.has_attr(a,"step")? { h.step = decimal(field,"step")? }
+    if h.min is .Some(lo) && h.max is .Some(hi) && lo > hi { fail std.meta.Refused { field: field.name.clone(),reason: "min exceeds max" } }
+    if h.type_id != NUMBER_VALUE && (h.min.is_some() || h.max.is_some() || h.integer || std.meta.has_attr(a,"step")?) {
+        fail std.meta.Refused { field: field.name.clone(),reason: "numeric hints require a number" }
+    }
+    if h.step <= 0.0 { fail std.meta.Refused { field: field.name.clone(),reason: "step must be positive" } }
+    h
+}

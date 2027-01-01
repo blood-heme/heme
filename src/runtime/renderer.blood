@@ -7,6 +7,25 @@ pub struct Renderer2D {
     pub rendered: Output<u64>
 }
 
+pub fn Renderer2D.window(renderer: Renderer2D, frame: runtime.Frame) -> Window {
+    if renderer.cell == schema.ROOT { return Window.from_cell(schema.ROOT) }
+    Window.from_cell(frame.cells[renderer.cell].integers[1])
+}
+
+pub fn Renderer2D.background(renderer: Renderer2D, frame: runtime.Frame) -> u32 {
+    frame.cells[renderer.cell].integers[0].to_u32()
+}
+
+pub fn Renderer2D.set_background(renderer: Renderer2D, mut frame: runtime.Frame, rgba: u32) {
+    frame.cells[renderer.cell].integers[0] = rgba.to_u64()
+    frame.cells[renderer.cell].revision += 1
+}
+
+pub fn Renderer2D.from_cell(cell: u64, frame: runtime.Frame) -> Renderer2D {
+    Renderer2D { cell, render: Input { context: cell, invoke: render_frame },
+        rendered: Output { cell: if cell == schema.ROOT { schema.ROOT } else { frame.cells[cell].integers[3] } } }
+}
+
 pub fn Renderer2D.new(window: Window) -> Renderer2D needs { runtime.Session } {
     let rendered = Output.new<u64>()
     let state = runtime.Cell {}
@@ -19,27 +38,150 @@ pub fn Renderer2D.new(window: Window) -> Renderer2D needs { runtime.Session } {
 }
 
 priv fn render_frame(_source: u64, target: u64, mut frame: runtime.Frame) -> bool {
+    if frame.defer_draws {
+        if !frame.draws.contains(target) { frame.draws.push(target) }
+        return publish_frame(frame.cells[target].integers[3],mut frame)
+    }
+    draw_window(target,mut frame,true)
+}
+
+pub fn preview_window(_source: u64,target: u64,mut frame: runtime.Frame) -> bool {
+    draw_window(target,mut frame,false)
+}
+
+priv fn draw_window(target: u64,mut frame: runtime.Frame,publish: bool) -> bool {
+    if frame.mirrors.is_empty() { return draw_attached(target,mut frame,publish) }
+    let slots = frame.samplers.len()
+    let attached = scene.attach_mirrors(target,mut frame)
+    let result = draw_attached(target,mut frame,publish)
+    scene.detach_mirrors(target,attached,slots,mut frame)
+    result
+}
+
+priv fn draw_attached(target: u64,mut frame: runtime.Frame,publish: bool) -> bool {
     let state = frame.cells[target]
-    if state.integers[2] == std.u64.MAX { return false }
-    let window = frame.cells[state.integers[1]]
-    let sprite_data = frame.cells[state.integers[2]]
-    let image = frame.cells[state.integers[4]]
-    let scale = sprite_scale(sprite_data, image)
-    let sprite = nodes.sprite2d.Sprite2D.new(0, types.Vector2 {
-        x: sprite_data.numbers[0], y: sprite_data.numbers[1]
-    }, scale)
-    let renderer = nodes.renderer2d.Renderer2D.new(0, state.integers[0].to_u32())
-    renderer.render(window.integers[0].to_u32(), window.integers[1].to_u32(), sprite,
-        types.Texture { width: image.integers[0].to_u32(), height: image.integers[1].to_u32() },
-        frame.texels, mut frame.pixels)
-    let output = frame.cells[state.integers[3]]
+    let source = state.integers[3]
+    let linked = frame.presentations.any { pair => pair.0 == source }
+    if state.integers[ASSET_SLOT] != 0 { capture_texture(target,state,mut frame) }
+    else if frame.outputs.is_empty() {
+        let cell = if frame.target_window == schema.ROOT { state.integers[1] } else { frame.target_window }
+        if linked {
+            if !frame.presentations.contains((source,cell)) { return false }
+        } else if cell != state.integers[1] { return false }
+        if cell >= frame.cells.len() { return false }
+        let width = frame.cells[cell].integers[0]
+        let height = frame.cells[cell].integers[1]
+        draw_target(state,schema.ROOT,width,height,mut frame)
+    } else {
+        // Each destination can have a different size and rendering backend.
+        for i in 0..frame.outputs.len() {
+            let cell = frame.outputs[i].cell
+            if frame.outputs[i].source != schema.ROOT {
+                if frame.outputs[i].source != source { continue }
+                let width = frame.outputs[i].width
+                let height = frame.outputs[i].height
+                draw_target(state,i,width,height,mut frame)
+            } else {
+                if linked {
+                    if !frame.presentations.contains((source,cell)) { continue }
+                } else if cell != state.integers[1] { continue }
+                let width = frame.cells[cell].integers[0]
+                let height = frame.cells[cell].integers[1]
+                draw_target(state,i,width,height,mut frame)
+            }
+        }
+    }
+    if !publish { return false }
+    publish_frame(source,mut frame)
+}
+
+priv fn publish_frame(source: u64,mut frame: runtime.Frame) -> bool {
+    let output = frame.cells[source]
     output.integers[0] += 1
     output.revision += 1
-    frame.cells[state.integers[3]] = output
+    frame.cells[source] = output
     false
 }
 
-priv fn sprite_scale(sprite: runtime.Cell, image: runtime.Cell) -> u32 {
-    if sprite.integers[0] > 0 { return sprite.integers[0].to_u32() }
-    std.num.max(1u32, 96 / std.num.max(image.integers[0], image.integers[1]).to_u32())
+pub fn draw_target(state: runtime.Cell,destination: u64,width: u64,height: u64,mut frame: runtime.Frame) {
+    if destination != schema.ROOT {
+        frame.recording = frame.outputs[destination].recording
+        if frame.recording {
+            frame.commands = std.mem.take(mut frame.outputs[destination].data)
+            frame.commands.clear()
+        } else {
+            frame.pixels = std.mem.take(mut frame.outputs[destination].data)
+            let count = width*height
+            if frame.pixels.len() != count { frame.pixels = Vec.filled(count,0u32) }
+        }
+    }
+    let samplers = SamplerPass {}
+    let camera = state.integers[5]
+    if camera != 0 && !scene.available(camera-1,frame) { camera = 0 }
+    if frame.recording {
+        runtime.begin_pass(mut frame.commands, width.to_u32(), height.to_u32(), state.integers[0].to_u32())
+        if camera != 0 && state.integers[4] != 0 {
+            scene_view(camera,width,height,frame).record(mut frame.commands)
+        }
+        draw_objects(state.integers[4], mut frame, mut samplers)
+    }
+    else {
+        for pixel in mut frame.pixels { pixel = state.integers[0].to_u32() }
+        if state.integers[4] != 0 {
+            let view = scene_view(camera,width,height,frame)
+            software_objects(view, state.integers[4], width, height, state.integers[0].to_u32(), mut frame)
+        }
+    }
+    let renderer = nodes.renderer2d.Renderer2D.new(0, state.integers[0].to_u32())
+    let cursor = state.integers[2]
+    while cursor != std.u64.MAX {
+        let data = frame.cells[cursor]
+        if !scene.available(cursor,frame) { cursor = data.integers[3]; continue }
+        if data.integers[15] == PARTICLE_TAG {
+            draw_particles(cursor,width,height,mut frame,mut samplers)
+            cursor = data.integers[3]
+            continue
+        }
+        if data.integers[15] == NINE_TAG { draw_slice(cursor,width,height,mut frame,mut samplers); cursor = data.integers[3]; continue }
+        if data.integers[15] == TEXT_TAG { draw_text(data,width,height,mut frame); cursor = data.integers[3]; continue }
+        let list = MaterialUse.from_cell(cursor,frame).resolve(frame)
+        let image_id = list.get(0) ?? data.integers[2]
+        if image_id >= frame.cells.len() { cursor = data.integers[3]; continue }
+        let image = frame.cells[image_id]
+        if image.integers[0] > 0xffffffff || image.integers[1] > 0xffffffff { cursor = data.integers[3]; continue }
+        let position = Sprite2D { cell: cursor }.position(frame).world(frame)
+        let sprite = nodes.sprite2d.Sprite2D.new(0, types.Position { x: position.x, y: position.y, z: position.z }, sprite_scale(data, image))
+        sprite.origin = Sprite2D { cell: cursor }.origin(frame)
+        sprite.uv = Sprite2D { cell: cursor }.uv(frame)
+        sprite.surface = Sprite2D { cell: cursor }.material(frame).surface(frame)
+        let count = image.integers[0] * image.integers[1]
+        let offset = image.integers[3]
+        if !frame.recording && (offset > frame.texels.len() || count > frame.texels.len()-offset) { cursor = data.integers[3]; continue }
+        let texture = types.Texture { width: image.integers[0].to_u32(), height: image.integers[1].to_u32() }
+        if frame.recording {
+            let draw = frame.commands[3].to_u64()
+            runtime.draw_sprite(mut frame.commands, sprite, texture, offset)
+            if frame.commands[3].to_u64() != draw { samplers.include(draw,list,Sprite2D { cell: cursor }.material(frame),frame) }
+        }
+        else {
+            renderer.draw(width.to_u32(), height.to_u32(), sprite, texture,
+                frame.texels[offset..offset + count], mut frame.pixels)
+        }
+        cursor = data.integers[3]
+    }
+    let settings = RenderSettings { id: state.integers[RENDER_SETTINGS_SLOT] }
+    if settings.id != 0 { settings.process(mut frame,mut samplers) }
+    if frame.recording {
+        samplers.finish(mut frame)
+        finish_masks(mut frame)
+        if state.integers[ASSET_SLOT] == 0 && (!frame.targets.is_empty() || !frame.shared_passes.is_empty()) { append_targets(mut frame) }
+    }
+    if destination != schema.ROOT {
+        frame.outputs[destination].data = if frame.recording { std.mem.take(mut frame.commands) } else { std.mem.take(mut frame.pixels) }
+    }
+}
+
+priv fn sprite_scale(sprite: runtime.Cell, image: runtime.Cell) -> f64 {
+    if sprite.integers[0] != 0 { return sprite.numbers[4] }
+    std.num.max(1u32, 96 / std.num.max(1u32,std.num.max(image.integers[0], image.integers[1]).to_u32())).to_f64()
 }

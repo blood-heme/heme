@@ -1,0 +1,111 @@
+namespace heme.schema
+
+pub const ROOT: u64 = std.u64.MAX
+
+@derive(Copy)
+pub struct Association {
+    pub connect: fn(u64, u64, mut heme.runtime.Frame)
+    pub disconnect: fn(u64, u64, mut heme.runtime.Frame)
+}
+@derive(Copy)
+pub struct Adapter {
+    pub policy: Option<Association> = .None
+    pub copy: fn(u64,heme.runtime.Frame,u64,mut heme.runtime.Frame)
+}
+pub struct Port {
+    pub clock: bool = false
+    pub surface: bool = false
+    pub label: str = ""
+    pub name: str
+    pub input: bool
+    pub kind: str
+    pub type_label: str = ""
+    pub color: u32 = 0x8bb8b3
+    pub cell: u64
+    pub many: bool = false
+    pub exclusive: bool = false
+    pub association: Option<Association> = .None
+    pub invoke: Option<fn(u64, u64, mut heme.runtime.Frame) -> bool> = .None
+}
+pub struct Action {
+    pub label: str
+    pub field: str = ""
+    pub command: str = ""
+    pub invoke: Option<fn(u64, mut heme.runtime.Frame)> = .None
+}
+pub struct Activation { pub drivers: Vec<heme.runtime.Job> = [], pub reactions: Vec<heme.runtime.Job> = [] }
+pub struct Description {
+    pub activate: Option<fn(u64, mut heme.runtime.Frame) -> Activation> = .None
+    pub kind: str
+    pub label: str
+    pub name: str
+    pub cell: u64 = ROOT
+    pub capabilities: Map<str, u64> = Map.new()
+    pub composite: bool = false
+    pub name_label: str = "Name"
+    pub name_type: Option<Type> = .Some(text_type())
+    pub properties: Vec<Property> = []
+    pub ports: Vec<Port> = []
+    pub actions: Vec<Action> = []
+    pub extent: Option<fn(u64,heme.runtime.Frame) -> heme.types.Vector2> = .None
+    pub spatial: Option<fn(u64, heme.runtime.Frame) -> heme.types.PositionTarget> = .None
+    pub window: Option<fn(u64, heme.runtime.Frame) -> heme.Window> = .None
+    pub renderer: Option<fn(u64, heme.runtime.Frame) -> u64> = .None
+    pub preview: Option<fn(u64, u64, mut heme.runtime.Frame) -> bool> = .None
+    pub on_remove: Option<fn(u64, [Description], mut heme.runtime.Frame)> = .None
+}
+pub struct Link { pub source: u64, pub output: str, pub target: u64, pub input: str }
+pub struct Blueprint {
+    pub node: Description
+    pub cells: Vec<heme.runtime.Cell> = []
+    pub drivers: Vec<heme.runtime.Job> = []
+    pub reactions: Vec<heme.runtime.Job> = []
+    pub initialize: Option<fn(u64, mut heme.runtime.Frame)> = .None
+    pub links: Vec<Link> = []
+}
+pub struct Context {
+    pub arena: u64 = 0
+    pub selected: u64 = ROOT
+    pub nodes: Vec<Description> = []
+    pub defaults: Map<str, u64> = Map.new()
+    pub frame: heme.runtime.Frame
+}
+
+pub service Constructors { fn create(kind: str, context: Context) -> Result<Blueprint, str> }
+pub layer NoConstructors: Constructors { fn create(kind: str, _context: Context) -> Result<Blueprint, str> { .Err("Unknown node type: $kind") } }
+
+// Plain nodes need only zero-initialized cells and their descriptor.
+pub struct NodeType {
+    pub source_asset: Option<u64> = .None
+    pub editor_only: bool = false
+    // Pure frame-local cleanup. External effects belong in on_unload after commit.
+    pub finish: Option<fn(u64,mut heme.runtime.Frame)> = .None
+    pub script: Option<heme.script.Language> = .None, pub on_unload: Option<fn(mut heme.runtime.Cell)> = .None, pub adapter: Option<Adapter> = .None, pub plain: bool = false, pub id: str, pub label: str, pub category: str = "General", pub cells: u64 = 0, pub describe: fn(u64, heme.runtime.Frame) -> Description, pub construct: Option<fn(Context) -> Result<Blueprint, str>> = .None }
+pub struct Registry { pub category: str = "", pub label: str = "", pub types: Vec<NodeType> = [], pub values: Vec<Type> = [] }
+pub fn Registry.new() -> Registry { Registry {} }
+pub fn Registry.register(mut registry: Registry, node: NodeType) -> bool {
+    if registry.contains(node.id) { return false }
+    registry.types.push(node.clone())
+    true
+}
+pub fn Registry.register_type(mut registry: Registry, value: Type) -> bool {
+    for item in registry.values { if item.id == value.id { return false } }
+    registry.values.push(value.clone())
+    true
+}
+pub fn Registry.contains(registry: Registry, id: str) -> bool { registry.types.any { node => node.id == id } }
+
+pub fn Context.preferred(context: Context, capability: str) -> u64 {
+    for node in context.nodes {
+        if node.cell != context.selected { continue }
+        if node.capabilities.lookup(capability) is .Some(cell) { return cell }
+    }
+    context.defaults.lookup(capability) ?? ROOT
+}
+
+pub fn Context.frame_with(context: Context, cell: u64, data: heme.runtime.Cell) -> heme.runtime.Frame needs { heme.runtime.Session } {
+    let frame = context.frame.clone()
+    while frame.cells.len() <= cell { frame.cells.push(heme.runtime.Session.get(frame.cells.len())) }
+    frame.cells[cell] = data
+    frame
+}

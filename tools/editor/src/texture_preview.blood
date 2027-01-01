@@ -1,0 +1,53 @@
+namespace heme.editor
+
+@derive(std.Json)
+pub struct UVGesture { pub phase: str, pub u: f64, pub v: f64 }
+
+pub fn texture_preview(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let node = s.nodes[find_node(s.nodes, reference.node)]
+    let texture = field_texture(s, reference) ?? return
+    let image = s.preview.graph.frame.cells[texture.cell]
+    let width = image.integers[0].to_f32()
+    let height = image.integers[1].to_f32()
+    if width <= 0.0 || height <= 0.0 { return }
+    let scale = std.num.min(216.0f32/width, 196.0f32/height)
+    let size = ui.Size { w: width*scale, h: height*scale }
+    let uv = if related_property(s, reference, UV_VALUE) is .Some(index) { value_uv(read_field(s, FieldRef { node: node.id, part: .Value(index) }) ?? return) ?? heme.types.UVRect {} } else { heme.types.UVRect {} }
+    v.col("preview", ui.Box { w: .Fixed { pt: 216.0 }, h: .Fixed { pt: 228.0 }, align: .Center, gap: 6.0 }) { mut v =>
+        v.text("size", "${image.integers[0]} × ${image.integers[1]}", st.muted)
+        v.stack("image", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+            checker(mut v, size.w, size.h)
+            if s.value_slots.lookup("heme.texture2d.${texture.cell}") is .Some(raw) { v.image("texture", size, ui.ImageId.external(ui.ExternalSlot { raw: raw.to_u32() })) }
+            v.col("region", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: uv.u0.to_f32()*size.w, y: uv.v0.to_f32()*size.h,
+                    w: (uv.u1-uv.u0).to_f32()*size.w, h: (uv.v1-uv.v0).to_f32()*size.h }, fill: ui.Color.from_rgb(0x89c5b6, 0.12), border_w: 1.5, border_color: ink(0x9fdbc9) })
+            }
+            v.decorative()
+        }
+        v.on_drag { event => .Some(.EditorEvent { reference, name: "uv", data: heme.schema.Value.pack("heme.texture2d.gesture", UVGesture {
+            phase: match event.kind { .Start => "start", .Move => "move", .End => "end", .Cancel => "cancel" },
+            u: std.num.clamp(((event.x-event.rect.x)/event.rect.w).to_f64(), 0.0, 1.0),
+            v: std.num.clamp(((event.y-event.rect.y)/event.rect.h).to_f64(), 0.0, 1.0)
+        }) }) }
+    }
+}
+
+pub fn texture_uv_drag(mut s: State, reference: FieldRef, data: heme.schema.Value) {
+    let gesture = data.decode<UVGesture>() ?? return
+    let node = s.nodes[find_node(s.nodes, reference.node)]
+    let property = related_property(s, reference, UV_VALUE) ?? return
+    let target = FieldRef { node: node.id, part: .Value(property) }
+    if binding_source(s, target).is_some() { return }
+    let browser = texture_browser(s, reference)
+    if gesture.phase == "start" {
+        let uv = value_uv(read_field(s, target) ?? return) ?? return
+        browser.drag_u = gesture.u
+        browser.drag_v = gesture.v
+        browser.original = [uv.u0, uv.v0, uv.u1, uv.v1]
+        save_texture_browser(mut s, reference, browser)
+        return
+    }
+    let uv = if gesture.phase == "cancel" { heme.types.UVRect { u0: browser.original[0], v0: browser.original[1], u1: browser.original[2], v1: browser.original[3] } }
+        else { heme.types.UVRect { u0: std.num.min(browser.drag_u, gesture.u), v0: std.num.min(browser.drag_v, gesture.v), u1: std.num.max(browser.drag_u, gesture.u), v1: std.num.max(browser.drag_v, gesture.v) } }
+    let _ = write_field(mut s, target, uv_value(uv))
+}

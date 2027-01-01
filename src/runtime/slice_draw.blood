@@ -1,0 +1,136 @@
+namespace heme
+
+// Four grid lines per axis. Compress opposing margins together when a
+// control is smaller than its borders. A tile repeats inside a single quad.
+@derive(Copy)
+priv struct Cuts { src: [u64;4],dst: [u64;4] }
+
+priv fn cuts(length: u64,size: u64,first: f64,last: f64,scale: f64) -> Cuts {
+    let a = std.num.clamp(first,0.0,length.to_f64())
+    let b = std.num.clamp(last,0.0,length.to_f64())
+    let ratio = std.num.min(1.0,length.to_f64()/std.num.max(1.0,a+b))
+    let l = std.f64.floor(a*ratio+0.5).to_u64()
+    let r = std.num.min(length-l,std.f64.floor(b*ratio+0.5).to_u64())
+    let factor = std.num.min(scale,size.to_f64()/std.num.max(1.0,(l+r).to_f64()))
+    let x = std.f64.floor(l.to_f64()*factor+0.5).to_u64()
+    let y = std.num.min(size-x,std.f64.floor(r.to_f64()*factor+0.5).to_u64())
+    Cuts { src: [0,l,length-r,length],dst: [0,x,size-y,size] }
+}
+
+priv fn sample_axis(p: u64,size: u64,extent: u64,tile: f64) -> u64 {
+    let t = p.to_f64()+0.5
+    let uv = if tile > 0.0 { (t/tile)%1.0 } else { t/extent.to_f64() }
+    std.num.min(size-1,(uv*size.to_f64()).to_u64())
+}
+
+pub fn draw_slice(cell: u64,width: u64,height: u64,mut frame: runtime.Frame,mut pass: SamplerPass) {
+    let data = frame.cells[cell]
+    if data.integers[11] != 0 || data.integers[4] >= frame.cells.len() { return }
+    let item = NineSlice2D { cell }
+    let style = item.style(frame)
+    let sprite = item.sprite()
+    let uv = sprite.uv(frame)
+    let scale = data.numbers[4]
+    let w = std.f64.floor(style.width*scale+0.5)
+    let h = std.f64.floor(style.height*scale+0.5)
+    if !uv.valid() || !std.f64.is_finite(w) || !std.f64.is_finite(h) || w < 1.0 || h < 1.0 || w > 4294967295.0 || h > 4294967295.0 { return }
+    let pos = sprite.position(frame).world(frame)
+    let origin = sprite.origin(frame)
+    let left = std.f64.floor(pos.x-origin.x*w)
+    let top = std.f64.floor(pos.y-origin.y*h)
+    draw_patch(cell,width,height,style,uv,scale,left,top,w,h,1.0,mut frame,mut pass)
+}
+
+pub fn draw_patch(cell: u64,width: u64,height: u64,style: SliceStyle,uv: types.UVRect,scale: f64,
+    left: f64,top: f64,w: f64,h: f64,opacity: f64,mut frame: runtime.Frame,mut pass: SamplerPass) {
+    if !std.f64.is_finite(left) || !std.f64.is_finite(top) || left >= width.to_f64() || top >= height.to_f64() || left+w <= 0.0 || top+h <= 0.0 { return }
+    let skin = effective_skin(cell,frame)
+    let image = skin.0
+    let binding = skin.1
+    let list = binding.resolve(frame)
+    image = list.get(0) ?? image
+    let surface = binding.material.surface(frame)
+    if opacity < 1.0 {
+        let alpha = ((surface.tint>>24).to_f64()*opacity).to_u32()
+        surface.tint = (surface.tint & 0xffffff) | (alpha<<24)
+    }
+    let solid = image == schema.ROOT
+    let stride = SOLID_PATCH
+    let offset = 0u64
+    let crop = (0u64,0u64,1u64,1u64)
+    if !solid {
+        if image >= frame.cells.len() { return }
+        let source = frame.cells[image]
+        let sx = source.integers[0]
+        let sy = source.integers[1]
+        offset = source.integers[3]
+        if sx == 0 || sy == 0 || sx >= SOLID_PATCH.to_u64() || sy > 0xffffffff || offset > frame.texels.len() || sx*sy > frame.texels.len()-offset { return }
+        stride = sx.to_u32()
+        crop = uv.pixels(types.Texture { width: stride,height: sy.to_u32() })
+        if list.slots.is_empty() { list.slots.push(image+1) } else { list.slots[0] = image+1 }
+    }
+    let sliced = style.sliced && !solid
+    let factor = if sliced { 1.0 } else { 0.0 }
+    let border = style.border_scale*scale
+    if !std.f64.is_finite(border) || border <= 0.0 { return }
+    let xs = cuts(crop.2-crop.0,w.to_u64(),style.left*factor,style.right*factor,border)
+    let ys = cuts(crop.3-crop.1,h.to_u64(),style.top*factor,style.bottom*factor,border)
+    for row in 0..3 {
+        for col in 0..3 {
+            let center = col == 1 && row == 1
+            let mode = if !sliced { SliceMode.Stretch } else if center { style.center } else { style.edges }
+            let dw = xs.dst[col+1]-xs.dst[col]
+            let dh = ys.dst[row+1]-ys.dst[row]
+            let sw = xs.src[col+1]-xs.src[col]
+            let sh = ys.src[row+1]-ys.src[row]
+            if mode == .Hidden || dw == 0 || dh == 0 || sw == 0 || sh == 0 { continue }
+            let x = left+xs.dst[col].to_f64()
+            let y = top+ys.dst[row].to_f64()
+            let u = crop.0+xs.src[col]
+            let v = crop.1+ys.src[row]
+            let tx = if mode == .Tile && col == 1 { std.num.max(1.0,sw.to_f64()*border) } else { 0.0 }
+            let ty = if mode == .Tile && row == 1 { std.num.max(1.0,sh.to_f64()*border) } else { 0.0 }
+            if frame.recording {
+                let draw = frame.commands[3].to_u64()
+                for word in [x.to_f32().to_bits(),y.to_f32().to_bits(),1.0f32.to_bits(),offset.to_u32(),stride,u.to_u32(),v.to_u32(),
+                    dw.to_u32(),dh.to_u32(),surface.tint,surface.shader.code(),surface.strength | (surface.levels<<8) | 0x20000000] { frame.commands.push(word) }
+                frame.commands[3] += 1
+                pass.entries.push((draw,list.clone(),binding.material))
+                pass.patches.push((draw,[sw.to_u32(),sh.to_u32(),tx.to_f32().to_bits(),ty.to_f32().to_bits(),
+                    xs.dst[col].to_u32(),ys.dst[row].to_u32(),w.to_u32(),h.to_u32()]))
+            } else {
+                let x0 = std.num.clamp(x,0.0,width.to_f64()).to_u64()
+                let y0 = std.num.clamp(y,0.0,height.to_f64()).to_u64()
+                let x1 = std.num.clamp(x+dw.to_f64(),0.0,width.to_f64()).to_u64()
+                let y1 = std.num.clamp(y+dh.to_f64(),0.0,height.to_f64()).to_u64()
+                for py in y0..y1 {
+                    let sy = v+sample_axis((py.to_f64()-y).to_u64(),sh,dh,ty)
+                    for px in x0..x1 {
+                        let sx = u+sample_axis((px.to_f64()-x).to_u64(),sw,dw,tx)
+                        let color = surface.shade(if solid { 0xffffffff } else { frame.texels[offset+sy*stride.to_u64()+sx] })
+                        let at = py*width+px
+                        if at < frame.pixels.len() { frame.pixels[at] = nodes.renderer2d.blend(color,frame.pixels[at],color>>24) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn effective_skin(cell: u64,frame: runtime.Frame) -> (u64,MaterialUse) {
+    let data = frame.cells[cell]
+    let binding = MaterialUse.from_cell(cell,frame)
+    let image = data.integers[2]
+    if data.integers[10] != 0 && data.integers[10] <= frame.cells.len() {
+        let variant = frame.cells[data.integers[10]-1]
+        if variant.integers[2] != schema.ROOT { image = variant.integers[2] }
+        let other = MaterialUse.from_cell(data.integers[10]-1,frame)
+        if other.material.id != 0 { binding.material = other.material }
+        if !other.overrides.slots.is_empty() { binding.overrides = other.overrides.clone() }
+        if variant.integers[2] != schema.ROOT && binding.overrides.get(0).is_none() {
+            if binding.overrides.slots.is_empty() { binding.overrides.slots.push(image+1) }
+            else { binding.overrides.slots[0] = image+1 }
+        }
+    }
+    (image,binding)
+}

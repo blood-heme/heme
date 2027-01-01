@@ -1,0 +1,101 @@
+namespace heme.editor
+
+test "growing sessions preserve IDs jobs and published resources across capture" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let address = heme.runtime.Storage.allocate(heme.runtime.storage_size())
+        defer heme.runtime.Storage.release(address)
+        heme.runtime.initialize(address)
+        defer heme.runtime.dispose(address)
+        provide { heme.runtime.Live(address) } {
+            for i in 0..257 {
+                let timer = heme.Timer.new(0.1)
+                heme.runtime.Session.publish(i, timer.cell)
+                heme.runtime.Session.react(heme.runtime.Job { source: timer.tick.cell, context: timer.cell, invoke: observe_test_tick })
+            }
+        }
+        let graph = heme.runtime.Graph.capture(address)
+        assert graph.reactions.len() == 257
+        assert graph.frame.cells.len() == 514 && graph.drivers.len() == 257
+        assert heme.runtime.lookup(address,256) == graph.resources[256].cell
+    }
+}
+
+test "resource history restores deletion and clears redo on a new edit" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        let .Some(index) = resource_catalog(s,heme.MATERIAL_VALUE) else { assert false; return }
+        update(mut s,.CreateResource(index),mut cmds)
+        assert s.materials.len() == 1
+        update(mut s,.DeleteResource,mut cmds)
+        assert s.materials.is_empty()
+        update(mut s,.Undo,mut cmds)
+        assert s.materials.len() == 1 && s.resource_selection.is_some()
+        update(mut s,.Redo,mut cmds)
+        assert s.materials.is_empty()
+        update(mut s,.Undo,mut cmds)
+        update(mut s,.CreateResource(index),mut cmds)
+        assert s.materials.len() == 2 && s.redo.is_empty()
+    }
+}
+
+test "signal nodes drive numeric inputs and survive a project round trip" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let cmds = ui.Cmds.new<Msg>()
+            install_sample(mut s)
+            for kind in ["heme.input","example.add","heme.tone"] {
+                send(mut s,.Add(kind.clone()),mut cmds)
+                assert s.nodes[find_node(s.nodes,s.selected)].kind == kind
+            }
+            let input = s.nodes[find_node(s.nodes,6)].cell
+            heme.input_event(mut s.preview.graph.frame.cells[input],220.0,5.0,1.0,65.0)
+            assert bind_field(mut s,FieldRef { node: 6, part: .Value(0) },FieldRef { node: 7, part: .Value(0) })
+            assert bind_field(mut s,FieldRef { node: 7, part: .Value(2) },FieldRef { node: 8, part: .Value(0) })
+            let tone = s.nodes[find_node(s.nodes,8)].cell
+            assert s.preview.graph.frame.cells[tone].numbers[0] == 220.0
+            let saved = snapshot_project(s)
+            assert restore_project(mut s,saved)
+            assert s.bindings.links.len() == 2
+        }
+    }
+}
+
+priv fn observe_test_tick(_source: u64, _context: u64, mut _frame: heme.runtime.Frame) -> bool { false }
+
+test "undo coalesces name edits and navigation leaves redo available" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        let original = s.nodes[find_node(s.nodes,s.selected)].name.clone()
+        update(mut s,.Rename("A"),mut cmds)
+        update(mut s,.Rename("AB"),mut cmds)
+        assert s.undo.len() == 1
+        update(mut s,.Undo,mut cmds)
+        assert s.nodes[find_node(s.nodes,s.selected)].name == original && !s.project.dirty
+        update(mut s,.ToggleInspector,mut cmds)
+        update(mut s,.Redo,mut cmds)
+        assert s.nodes[find_node(s.nodes,s.selected)].name == "AB" && s.project.dirty
+    }
+}
+
+test "a referenced shader cannot be deleted and deleting unused shaders preserves IDs" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        let .Some(index) = resource_catalog(s,heme.SHADER_VALUE) else { assert false; return }
+        update(mut s,.CreateResource(index),mut cmds)
+        update(mut s,.CreateResource(index),mut cmds)
+        let used = ResourceRef { catalog: index, key: 5 }
+        resource_event(mut s,used,"new_material",text_value(""))
+        select_resource(mut s,used)
+        update(mut s,.DeleteResource,mut cmds)
+        let items = s.catalog.resources[index].items
+        assert items(s).len() == 6
+        select_resource(mut s,ResourceRef { catalog: index, key: 4 })
+        update(mut s,.DeleteResource,mut cmds)
+        assert items(s).len() == 5 && items(s)[4].key == 5
+        assert s.materials[0].material.shader(s.preview.graph.frame).id == 5
+    }
+}

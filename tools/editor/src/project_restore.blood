@@ -1,0 +1,141 @@
+namespace heme.editor
+
+pub fn validate_project(data: ProjectData) -> Option<str> {
+    if data.version != PROJECT_VERSION { return .Some("Unsupported project version ${data.version}.") }
+    if data.runtime != PROJECT_RUNTIME { return .Some("Unsupported project runtime ${data.runtime}.") }
+    for cell in data.cells { if cell.integers.len() != 16 || cell.numbers.len() != 16 || cell.bytes.len() != 256 { return .Some("Invalid project cell layout.") } }
+    for list in data.samplers { for id in list { if id > data.cells.len() { return .Some("Invalid sampler texture.") } } }
+    let ids = Set.new<u64>()
+    for node in data.nodes {
+        if !ids.insert(node.id) || (node.cell != ROOT && node.cell >= data.cells.len()) { return .Some("Invalid project node reference.") }
+        for port in node.ports { if port.cell != ROOT && port.cell >= data.cells.len() { return .Some("Invalid project port reference.") } }
+    }
+    if !ids.contains(0) { return .Some("Project has no root graph.") }
+    for node in data.nodes {
+        if node.id == 0 { continue }
+        let graph = node.graph
+        let valid = false
+        for _ in 0..data.nodes.len() {
+            if graph == 0 { valid = true; break }
+            let found = false
+            for owner in data.nodes { if owner.id == graph && owner.composite { graph = owner.graph; found = true; break } }
+            if !found { break }
+        }
+        if !valid { return .Some("Invalid project group membership.") }
+    }
+    .None
+}
+
+// State slots are retained even when their owning module is unavailable. Only
+// available schemas restore executable callbacks; no function addresses are saved.
+pub fn restore_project(mut s: State, saved_data: ProjectData, retired: bool = false) -> bool {
+    if validate_project(saved_data) is .Some(error) { s.report(.Error, error); return false }
+    let data = saved_data.clone()
+    if upgrade_geometry(mut data) is .Some(error) { s.report(.Error,error); return false }
+    for key in data.disabled_stdlib { if !data.disabled_modules.contains(key) { data.disabled_modules.push(key.clone()) } }
+    if !retired { unload_editor_scene(mut s) }
+    let scripts = heme.script.library(data.resources)
+    let stale = false
+    if s.inline_module is .Some(provider) && provider.key != heme.modules.script_key(scripts,compiler_kind(s.catalog)) {
+        s.inline_module = .None
+        stale = true
+    }
+    configure_modules(mut s,data.disabled_modules,stale)
+    s.hover_probe = .None
+    s.project.watches = data.watches.clone()
+    s.project.exposed = data.exposed.clone()
+    s.project.name = data.name.clone()
+    s.project.modules = data.modules.clone()
+    s.project.retained = data.nodes.clone()
+    s.project.resources = data.resources.clone()
+    s.project.inactive_bindings.clear()
+    s.project.inactive_edges.clear()
+    s.preview.graph.frame.cells = [restore_cell(cell) for cell in data.cells]
+    s.shader_picker = .None
+    s.sampler_panel = SamplerPanel {}
+    s.preview.graph.frame.samplers = data.samplers.clone()
+    s.shader_previews.clear()
+    s.resource_filter = .None
+    s.parameter_links.clear()
+    s.parameter_picker = .None
+    s.preview.graph.frame.shaders = heme.ShaderLibrary {}
+    s.edit_shader = .None
+    s.edit_script = .None
+    s.preview.graph.frame.scripts = move scripts
+    s.preview.graph.frame.glyphs = heme.GlyphCache {}
+    s.preview.graph.frame.shared_passes.clear()
+    s.preview.graph.frame.texels = data.texels.clone()
+    s.preview.graph.frame.delta = 0.0
+    s.preview.graph.resources = data.published.clone()
+    s.preview.graph.running = s.project.active != 0
+    s.preview_keys = false
+    s.preview_owner = .None
+    s.preview.graph.frame.presentations.clear()
+    s.preview.graph.frame.mirrors.clear()
+    s.preview.graph.frame.wires.clear()
+    s.preview.graph.drivers.clear(); s.preview.graph.reactions.clear(); s.preview.passes.clear()
+    s.preview.window = heme.Window.from_cell(ROOT)
+    s.preview.graph.frame.target_window = ROOT
+    s.preview.renderer = heme.Renderer2D.from_cell(ROOT,s.preview.graph.frame)
+    s.preview.image = heme.Texture2D { cell: ROOT }
+    s.nodes.clear(); s.edges.clear(); s.bindings.links.clear(); s.live_bindings.clear(); s.live_parameters.clear(); s.textures.clear(); s.materials.clear(); s.render_settings.clear(); s.fonts.clear(); s.size_edit = SizeEdit {}; s.preview.graph.frame.targets.clear()
+    clear_project_ui(mut s)
+    s.children = LiveScenes {}
+    s.next_id = 6
+    restore_interfaces(mut s,data)
+    for record in data.nodes {
+        let node = placeholder_node(record)
+        if record.id == 0 { node = node_from_schema(0, heme.schema.scene_description(s.preview.graph.frame), .None) }
+        else if (module_available(s.project, record.module) || s.base_catalog.node(record.kind).is_some()) && s.catalog.node(record.kind) is .Some(descriptor) {
+            if descriptor.script.is_some() { heme.script.prepare(record.cell,mut s.preview.graph.frame) }
+            let describe = descriptor.describe
+            let description = describe(record.cell, s.preview.graph.frame).clone()
+            if description.activate is .Some(activate) {
+                let jobs = activate(record.cell, mut s.preview.graph.frame)
+                for job in jobs.drivers { s.preview.graph.drivers.push(job) }
+                for job in jobs.reactions { s.preview.graph.reactions.push(job) }
+            }
+            if description.preview is .Some(invoke) { s.preview.passes.push(heme.runtime.Job { context: record.cell, invoke }) }
+            node = node_from_schema(record.id, description, .Some(describe))
+        }
+        node.graph = record.graph; node.name = record.name.clone(); node.x = record.x; node.y = record.y
+        s.next_id = std.num.max(s.next_id, node.id+1)
+        s.nodes.push(node)
+    }
+    for resource in data.resources { for descriptor in s.catalog.resources.clone() { if descriptor.id == resource.kind && descriptor.restore is .Some(restore) { restore(mut s, resource.data) } } }
+    select_stage(mut s,data.preview.window)
+    if !s.textures.is_empty() { s.preview.image = s.textures[0].texture }
+    for saved in data.edges {
+        let source = restore_endpoint(s, saved.source)
+        let target = restore_endpoint(s, saved.target)
+        if source is .Some(from) && target is .Some(to) {
+            if s.nodes[find_node(s.nodes, from.node)].unavailable || s.nodes[find_node(s.nodes, to.node)].unavailable { s.edges.push(Edge { source: from, target: to }) }
+            else { connect(mut s, from, to) }
+        } else { s.project.inactive_edges.push(saved.clone()) }
+    }
+    for saved in data.bindings {
+        let source = restore_field(s, saved.source)
+        let target = restore_field(s, saved.target)
+        let bound = false
+        if source is .Some(from) && target is .Some(to) { bound = bind_field(mut s, from, to,saved.explicit) }
+        if !bound { s.project.inactive_bindings.push(saved.clone()) }
+    }
+    refresh_composites(mut s)
+    s.selected = 0; s.selection = [0]; s.scope = 0
+    resolve_parameters(mut s)
+    let _ = apply_parameter_links(mut s)
+    s.preview.render(); s.refresh_inputs()
+    s.project.dirty = false
+    true
+}
+
+priv fn placeholder_node(saved: SavedNode) -> Node {
+    Node { id: saved.id, graph: saved.graph, kind: saved.kind.clone(), name: saved.name.clone(), type_label: if saved.label.is_empty() { saved.kind.clone() } else { saved.label.clone() }, cell: saved.cell,
+        composite: saved.composite, unavailable: true, name_type: .None, x: saved.x, y: saved.y,
+        ports: [Port { name: p.name.clone(), input: p.input, kind: p.kind.clone(), type_label: p.label.clone(), color: p.color, cell: p.cell, many: p.many, exclusive: p.exclusive } for p in saved.ports] }
+}
+priv fn clear_project_ui(mut s: State) {
+    s.resource_selection = .None; s.value_popup = .None; s.editor_data.clear(); s.value_slots.clear(); s.value_versions.clear(); s.value_uploads.clear(); s.next_value_slot = 4
+    s.transfer = .None; s.drop_pending = .None; s.drop_hover = .None; s.binding_menu = .None; s.target_menu = .None; s.context = .None; s.pending_source = .None
+    s.gesture = .None; s.show_color = false; s.pending.clear(); s.locations.clear(); s.camera = Camera {}; s.inputs.clear()
+}

@@ -1,0 +1,42 @@
+namespace heme
+
+// Append a directory after the fixed draw records. Each draw points to
+// its own count and ordered (width, height, atlas offset) triples.
+pub struct SamplerPass { pub patches: Vec<(u64,[u32;8])> = [], pub entries: Vec<(u64,Samplers,Material)> = [] }
+
+pub fn SamplerPass.include(mut pass: SamplerPass, draw: u64, list: Samplers, material: Material, frame: runtime.Frame) {
+    if !list.slots.is_empty() || material.shader(frame).id >= 4 { pass.entries.push((draw,list.clone(),material)) }
+}
+
+pub fn SamplerPass.finish(pass: SamplerPass, mut frame: runtime.Frame) {
+    if pass.entries.is_empty() { return }
+    let start = frame.commands.len()
+    let count = frame.commands[3].to_u64()
+    for _i in 0..count+1 { frame.commands.push(0) }
+    let patch: u64 = 0
+    for entry in pass.entries {
+        let draw = entry.0
+        let index = 4+draw*runtime.DRAW_WORDS
+        frame.commands[index+11] |= 0x80000000u32
+        if patch < pass.patches.len() && pass.patches[patch].0 == draw {
+            frame.commands[index+11] |= 0x20000000u32
+            for word in pass.patches[patch].1 { frame.commands.push(word) }
+            patch += 1
+        }
+        let offset = frame.commands.len().to_u32()
+        frame.commands[start+1+draw] = offset
+        frame.commands.push(entry.1.slots.len().to_u32())
+        for id in entry.1.slots {
+            if id == 0 || id > frame.cells.len() {
+                frame.commands.push(0); frame.commands.push(0); frame.commands.push(0)
+            } else {
+                let image = frame.cells[id-1]
+                for i in [0u64,1,3] { frame.commands.push(image.integers[i].to_u32()) }
+            }
+        }
+        append_shader(mut frame,index,entry.2)
+    }
+
+    let end = frame.commands.len().to_u32()
+    frame.commands[start] = end
+}

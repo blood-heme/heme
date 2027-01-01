@@ -1,0 +1,158 @@
+namespace heme.scene
+
+// A stable endpoint belongs to one instance. Runtime callbacks are resolved
+// through the registry, never serialized with a scene.
+@derive(std.Json)
+pub struct Socket {
+    pub owner: u64
+    pub scene: u64
+    pub node: u64
+    pub key: str
+    pub label: str
+    pub kind: str
+    pub member: Option<str> = .None
+    pub property: bool = false
+    pub value: heme.schema.Value = heme.schema.Value { type_id: "",data: "" }
+    pub read_only: bool = false
+    pub overridden: bool = false
+    pub input: bool = false
+    pub event: bool = false
+    pub proxy: u64 = heme.schema.ROOT
+    pub type_label: str = ""
+    pub color: u32 = 0x8bb8b3
+    pub provider: str = ""
+    pub many: bool = false
+    pub exclusive: bool = false
+}
+
+pub fn Socket.transient_output(socket: Socket) -> bool {
+    !socket.input && !socket.property && socket.provider.is_empty()
+}
+
+pub fn Socket.name(socket: Socket) -> str {
+    let suffix = if socket.member is .Some(key) { ".$key" } else { "" }
+    "@${socket.node}.${socket.key}$suffix"
+}
+
+pub fn install_adapters(mut frame: heme.runtime.Frame, types: [heme.schema.NodeType]) {
+    frame.adapters.clear()
+    for item in types {
+        if item.adapter is .Some(adapter) { frame.adapters.push((item.id.clone(),adapter)) }
+    }
+}
+
+pub fn adapter(frame: heme.runtime.Frame, id: str) -> Option<heme.schema.Adapter> {
+    for pair in frame.adapters { if pair.0 == id { return .Some(pair.1) } }
+    .None
+}
+
+pub fn append_interface(mut node: heme.schema.Description, frame: heme.runtime.Frame) {
+    for i in 0..frame.sockets.len() {
+        let socket = frame.sockets[i]
+        if socket.owner != node.cell || socket.scene != frame.cells[node.cell].integers[0] { continue }
+        if socket.property {
+            node.properties.push(heme.schema.Property { label: socket.label.clone(),input: heme.schema.Input { field: heme.schema.Hint { label: socket.label.clone(), key: socket.name(),
+                type_id: socket.kind.clone(), slot: i, readonly: socket.read_only }.bind(read_socket,write_socket) } })
+            continue
+        }
+        if socket.proxy >= frame.cells.len() { continue }
+        let port = heme.schema.Port { name: socket.name(),label: socket.label.clone(),input: socket.input,kind: socket.kind.clone(),
+            type_label: socket.type_label.clone(),cell: socket.proxy,color: socket.color,many: socket.many,exclusive: socket.exclusive }
+        if socket.input {
+            if socket.event { port.invoke = .Some(receive) }
+            else { port.association = .Some(heme.schema.Association { connect: link,disconnect: unlink }) }
+        } else if socket.kind != "heme.tick" && adapter(frame,socket.provider) is .Some(bridge) { port.association = bridge.policy }
+        node.ports.push(move port)
+    }
+}
+
+priv fn read_socket(_cell: u64, index: u64, frame: heme.runtime.Frame) -> heme.schema.Value { frame.sockets[index].value.clone() }
+priv fn write_socket(_cell: u64, index: u64, mut frame: heme.runtime.Frame, value: heme.schema.Value) -> bool {
+    frame.sockets[index].value = value.clone()
+    frame.sockets[index].overridden = true
+    true
+}
+
+priv fn receive(source: u64, target: u64, mut frame: heme.runtime.Frame) -> bool {
+    let revision = frame.cells[target].revision+1
+    frame.cells[target] = frame.cells[source]
+    frame.cells[target].revision = revision
+    true
+}
+
+priv fn link(source: u64, target: u64, mut frame: heme.runtime.Frame) {
+    frame.cells[target].integers[0] = source+1
+}
+priv fn unlink(_source: u64, target: u64, mut frame: heme.runtime.Frame) {
+    frame.cells[target].integers[0] = 0
+}
+
+// Copy local data while retaining the parent renderer's ordering and owner.
+pub fn mirror_object(source: u64, child: heme.runtime.Frame, destination: u64, mut parent: heme.runtime.Frame) {
+    let old = parent.cells[destination]
+    let value = child.cells[source]
+    value.integers[1] = old.integers[1]
+    value.integers[3] = old.integers[3]
+    if value.integers[6] != 0 && value.integers[6] <= child.cells.len() {
+        parent.cells[destination+1] = child.cells[value.integers[6]-1]
+        value.integers[6] = destination+2
+    }
+    parent.cells[destination] = value
+}
+
+pub fn mirror_sprite(source: u64, child: heme.runtime.Frame, destination: u64, mut parent: heme.runtime.Frame) {
+    let old = parent.cells[destination]
+    let value = child.cells[source]
+    value.integers[1] = old.integers[1]
+    value.integers[3] = old.integers[3]
+    if value.integers[15] == heme.NINE_TAG {
+        let skin = heme.effective_skin(source,child)
+        value.integers[2] = skin.0
+        value.integers[5] = skin.1.material.id
+        let slots = skin.1.overrides.slots
+        value.integers[7] = if slots.is_empty() { 0 } else { slots[0] }
+        value.integers[10] = 0
+    }
+    parent.cells[destination+1] = child.cells[value.integers[4]]
+    if value.integers[15] == heme.NINE_TAG {
+        let pos = (heme.Sprite2D { cell: source }).position(child).world(child)
+        parent.cells[destination+1].numbers[0] = pos.x
+        parent.cells[destination+1].numbers[1] = pos.y
+    }
+    parent.cells[destination+1].integers[0] = 0
+    value.integers[4] = destination+1
+    parent.cells[destination] = value
+}
+
+// Keep links intact while the owning instance is unloaded.
+pub fn available(cell: u64, frame: heme.runtime.Frame) -> bool {
+    for socket in frame.sockets {
+        if !socket.input && !socket.property && socket.proxy == cell {
+            return frame.cells[socket.owner].integers[1] == 0
+        }
+    }
+    true
+}
+
+pub fn port_socket(owner: u64,id: u64,node: u64,name: str,kind: str,p: heme.schema.Port) -> Socket {
+    let label = if p.label.is_empty() { p.name.clone() } else { p.label.clone() }
+    Socket { owner,scene: id,node,key: p.name.clone(),label: "$name.$label",
+        kind: p.kind.clone(),provider: if p.association.is_some() { kind.clone() } else { "" },input: p.input,event: p.invoke.is_some(),many: p.many,
+        exclusive: p.exclusive,type_label: p.type_label.clone(),color: p.color }
+}
+
+pub fn prepare_proxy(mut frame: heme.runtime.Frame,mut socket: Socket) {
+    if socket.property { return }
+    if socket.proxy >= frame.cells.len() || socket.proxy+1 >= frame.cells.len() {
+        socket.proxy = frame.cells.len()
+        frame.cells.push(heme.runtime.Cell {})
+        frame.cells.push(heme.runtime.Cell {})
+    }
+    let proxy = heme.runtime.Cell {}
+    if adapter(frame,socket.provider).is_some() {
+        proxy.integers[1] = heme.schema.ROOT
+        proxy.integers[3] = heme.schema.ROOT
+        proxy.integers[4] = socket.proxy+1
+    }
+    frame.cells[socket.proxy] = proxy
+}

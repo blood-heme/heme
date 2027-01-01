@@ -1,0 +1,198 @@
+namespace heme.editor
+
+test "primitive shapes and lights survive project restore and drive both render paths" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            s.preview.graph.frame.recording = true
+            add_node(mut s, heme.PRIMITIVE_NODE)
+            let shape = FieldRef { node: s.selected, part: .Value(0) }
+            assert s.nodes[find_node(s.nodes,s.selected)].ports.len() == 1
+            assert s.preview.graph.frame.commands[3] == 1
+            add_node(mut s,heme.INSTANCE_NODE)
+            connect(mut s,Endpoint { node: shape.node, port: 0 },Endpoint { node: s.selected, port: 1 })
+            for i in 0..5 {
+                let value = heme.schema.Value.pack(heme.SHAPE_VALUE,i)
+                if i != 0 { assert write_field(mut s, shape, value) }
+                s.preview.render()
+                assert s.preview.graph.frame.commands[14] == i.to_u32()+4
+            }
+            add_node(mut s, heme.LIGHT_NODE)
+            assert s.preview.graph.frame.commands[3] == 3
+            let saved = snapshot_project(s)
+            let restored = State.sprite_example(test_texture())
+            restored.preview.graph.frame.recording = true
+            assert restore_project(mut restored, saved)
+            restored.preview.render()
+            assert restored.preview.graph.frame.commands[3] == 3
+            assert read_field(restored,shape) == read_field(s,shape)
+            restored.preview.graph.frame.recording = false
+            restored.preview.render()
+            assert restored.preview.graph.frame.pixels[200*640+377] != restored.preview.graph.frame.pixels[0]
+        }
+    }
+}
+
+test "camera projections and mesh instances share geometry but keep independent transforms" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            s.preview.graph.frame.recording = true
+            add_node(mut s,heme.PRIMITIVE_NODE)
+            let source = s.selected
+            add_node(mut s,heme.INSTANCE_NODE)
+            let instance = s.selected
+            let mesh = Endpoint { node: instance, port: 1 }
+            assert s.preview.graph.frame.commands[3] == 1
+            connect(mut s,Endpoint { node: source, port: 0 },mesh)
+            assert write_field(mut s,FieldRef { node: source, part: .Value(0) },heme.schema.Value.pack(heme.SHAPE_VALUE,1u64))
+            assert write_field(mut s,FieldRef { node: instance, part: .Member { property: 0, member: 0 } },number_value(490.0))
+            add_node(mut s,heme.INSTANCE_NODE)
+            connect(mut s,Endpoint { node: source, port: 0 },Endpoint { node: s.selected, port: 1 })
+            add_node(mut s,heme.CAMERA_NODE)
+            let mode = FieldRef { node: s.selected, part: .Value(0) }
+            assert s.preview.graph.frame.commands[14] == 10
+            assert s.preview.graph.frame.commands[7] == 0
+            assert write_field(mut s,mode,heme.schema.Value.pack(heme.PROJECTION_VALUE,1u64))
+            s.preview.render()
+            let commands = s.preview.graph.frame.commands.clone()
+            assert commands[7] != 0 && commands[26] == 5 && commands[38] == 5
+            assert commands[16] != commands[28]
+            let restored = State.sprite_example(test_texture())
+            restored.preview.graph.frame.recording = true
+            assert restore_project(mut restored,snapshot_project(s))
+            assert restored.preview.graph.frame.commands == commands
+            disconnect(mut restored,mesh)
+            assert restored.preview.graph.frame.commands[3] == 3
+            restored.preview.graph.frame.recording = false
+            restored.preview.render()
+            // The front face of a perspective cube projects beyond its orthographic extent.
+            let pixels = restored.preview.graph.frame.pixels.clone()
+            assert write_field(mut restored,mode,heme.schema.Value.pack(heme.PROJECTION_VALUE,0u64))
+            restored.preview.render()
+            assert pixels != restored.preview.graph.frame.pixels
+        }
+    }
+}
+
+test "shared sampler, instance override and independent material copies survive save" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            s.preview.graph.frame.recording = true
+            add_node(mut s,heme.PRIMITIVE_NODE)
+            let source = s.selected
+            add_node(mut s,heme.INSTANCE_NODE)
+            let instance = s.selected
+            connect(mut s,Endpoint { node: source, port: 0 },Endpoint { node: instance, port: 1 })
+            let material = FieldRef { node: instance, part: .Value(4) }
+            let override_field = FieldRef { node: instance, part: .Member { property: 5, member: 0 } }
+            value_event(mut s,material,"new",text_value(""))
+            let original = s.materials[0].material
+            let image = s.preview.image
+            let resource = ResourceRef { catalog: 1, key: original.id }
+            resource_event(mut s,resource,"samplers",sampler_data(SamplerEdit { index: 0,texture: image.cell }))
+            assert original.samplers(s.preview.graph.frame).get(0) == .Some(image.cell)
+            assert s.preview.graph.frame.commands[15] & 0x80000000u32 != 0
+            let white = create_texture(mut s,"White","",heme.png.TextureData { texture: heme.types.Texture { width: 1, height: 1 }, pixels: [0xffffffffu32] }) ?? return
+            assert write_field(mut s,override_field,texture_value(white))
+            value_event(mut s,material,"copy",text_value(""))
+            let copy = s.materials[1].material
+            assert copy != original && copy.samplers(s.preview.graph.frame).get(0) == .Some(image.cell)
+            assert read_field(s,material) == .Some(heme.schema.Value.pack(heme.MATERIAL_VALUE,copy))
+            resource_event(mut s,resource,heme.SHADER_VALUE, heme.schema.Value.pack(heme.SHADER_VALUE,heme.Shader { id: 2 }))
+            assert copy.surface(s.preview.graph.frame).shader == .Unlit
+            let data = std.json.decode<ProjectData>(std.json.encode(snapshot_project(s)))?
+            let restored = State.sprite_example(test_texture())
+            assert restore_project(mut restored,data)
+            let index = 200*640+380
+            let white_pixel = restored.preview.graph.frame.pixels[index]
+            assert write_field(mut restored,override_field,texture_value(heme.Texture2D { cell: ROOT }))
+            restored.preview.render()
+            let mapped = restored.preview.graph.frame.pixels[index]
+            assert (white_pixel&255) == ((white_pixel >> 8)&255)
+            assert (mapped&255) > ((mapped >> 8)&255)
+        }
+    }
+}
+
+test "old primitive render links become instances with preserved transforms" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            s.preview.graph.frame.recording = true
+            add_node(mut s,heme.PRIMITIVE_NODE)
+            let data = snapshot_project(s)
+            let i = data.nodes.len()-1
+            let cell = data.nodes[i].cell
+            data.cells[cell].integers[1] = s.preview.renderer.cell
+            data.cells[cell].numbers[0] = 91.0
+            data.cells[cell].numbers[3] = 50.0
+            data.nodes[i].ports.push(SavedPort { name: "primitive", input: false, kind: "heme.primitive_ref", label: "Primitive", color: 0, cell })
+            data.edges.push(SavedEdge { source: SavedEndpoint { node: s.selected, port: "primitive", input: false }, target: SavedEndpoint { node: 2, port: "primitives", input: true } })
+            assert restore_project(mut s,data)
+            assert s.preview.graph.frame.commands[4] == 91.0f32.to_bits()
+            assert s.preview.graph.frame.commands[14] == 4
+            assert s.nodes.len() == data.nodes.len()+1
+        }
+    }
+}
+
+test "sampler lists grow past the inline GPU buffer, reorder, override and round trip" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        let s = State.sprite_example(test_texture())
+        s.preview.graph.frame.recording = true
+        create_resource(mut s,0)
+        let extra = s.textures[1].texture.cell
+        create_resource(mut s,1)
+        let .Some(resource) = s.resource_selection else { assert false; return }
+        let material = s.materials[0].material
+        let image = s.preview.image.cell
+        for i in 0..24 {
+            resource_event(mut s,resource,"samplers",sampler_data(SamplerEdit { index: i,texture: image }))
+        }
+        resource_event(mut s,resource,"samplers",sampler_data(SamplerEdit { index: 24,texture: extra }))
+        resource_event(mut s,resource,"samplers",sampler_data(SamplerEdit { index: 24,operation: "up" }))
+        assert material.samplers(s.preview.graph.frame).get(23) == .Some(extra)
+        resource_event(mut s,resource,"samplers",sampler_data(SamplerEdit { index: 23,operation: "remove" }))
+        assert material.samplers(s.preview.graph.frame).slots.len() == 24
+        let maps = heme.Samplers { slots: Vec.filled(4097,image+1) }
+        assert material.set_samplers(mut s.preview.graph.frame,maps)
+        assert s.preview.sprite.set_material(mut s.preview.graph.frame,material)
+        let field = FieldRef { node: 3,part: .Value(5) }
+        value_event(mut s,field,"samplers",sampler_data(SamplerEdit { index: 4096,texture: extra }))
+        let data = std.json.decode<ProjectData>(std.json.encode(snapshot_project(s)))?
+        let restored = State.sprite_example(test_texture())
+        restored.preview.graph.frame.recording = true
+        assert restore_project(mut restored,data)
+        let words = restored.preview.graph.frame.commands.clone()
+        assert words[16].to_u64() == words.len()
+        let table = words[17].to_u64()
+        assert words[table] == 4097
+        assert words[table+3] == 0 && words[table+3+4096*3] == 1
+        assert material.samplers(restored.preview.graph.frame).get(4096) == .Some(image)
+        value_event(mut restored,field,"samplers",sampler_data(SamplerEdit { index: 4096,operation: "remove" }))
+        assert restored.preview.graph.frame.commands[table+3+4096*3] == 0
+    }
+}
+
+test "Light color picker renders and edits a color without separate channel fields" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            add_node(mut s, heme.LIGHT_NODE)
+            let cmds = ui.Cmds.new<Msg>()
+            send(mut s, .OpenColor(2), mut cmds)
+            let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+            shell.core.plan_frame()
+            assert shell.core.gpu.error.is_none()
+            send(mut s, .ColorHex("#3288CC60"), mut cmds)
+            send(mut s, .ColorChannel { channel: 0, text: "72" }, mut cmds)
+            assert s.color_hex == "#4888CC60"
+            refresh_color(mut s)
+            assert s.color_hex == "#4888CC60"
+        }
+    }
+}

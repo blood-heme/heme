@@ -1,0 +1,46 @@
+namespace heme.editor
+
+pub fn dock_tab(mut v: ui.View<Msg>, key: str, label: str, active: bool, width: f32, move msg: Msg) {
+    let theme = ui.Theme.dark()
+    let tab = v.style(ui.Style { bg: .Some(if active { theme.surface } else { ink(0x101013) }),hover_bg: .Some(ink(0x242429)) })
+    let text = v.style(ui.Style { font: ui.Font.sized(13.0,ui.FACE_MEDIUM),color: .Some(if active { theme.text } else { theme.muted }) })
+    let stripe = v.style(ui.Style { bg: .Some(if active { ink(0xf34b50) } else { ink(0x101013) }) })
+    v.col(key,ui.Box { w: .Fixed { pt: width },h: .Fixed { pt: 36.0 },style: tab }) { mut v =>
+        v.rect("indicator",ui.Box { w: .Fill,h: .Fixed { pt: 2.0 },style: stripe })
+        v.row("body",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { mut v =>
+            v.text("label",label,text)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+pub fn dock_tabs(s: State, width: f32, mut v: ui.View<Msg>, st: Styles) {
+    v.row("graph-tabs",ui.Box { h: .Fixed { pt: GRAPH_TAB_HEIGHT },align: .Center,style: st.base }) { mut v =>
+        dock_tab(mut v,"toggle","Graph",s.graph_view,78.0,.ToggleGraph)
+        dock_tab(mut v,"resources","Resources",s.resource_tab,102.0,.ResourceTab(!s.resource_tab))
+        dock_tab(mut v,"activity","Activity",s.monitor.activity,84.0,.ActivityTab)
+        v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+        if s.resource_tab && wide_actions(s,width) {
+            for i in 0..s.catalog.resources.len() {
+                let descriptor = s.catalog.resources[i]
+                if descriptor.id == heme.script.LIBRARY {
+                    for j in 0..s.catalog.nodes.len() {
+                        let lang = s.catalog.nodes[j].script ?? continue
+                        let msg = Msg.ResourceEvent { reference: ResourceRef { catalog: i,key: j },name: "create",data: text_value("") }
+                        action_button(mut v,"script-$j","+ ${lang.label}",.Secondary,move msg)
+                    }
+                } else if descriptor.create.is_some() {
+                    action_button(mut v,"create-$i","+ ${descriptor.label}",.Secondary,.CreateResource(i))
+                    v.spacer("gap-$i",.Fixed { pt: 5.0 },.Fixed { pt: 1.0 })
+                }
+            }
+        }
+    }
+}
+
+pub fn wide_actions(s: State, width: f32) -> bool {
+    let count = s.catalog.resources.len()
+    for node in s.catalog.nodes { if node.script.is_some() { count += 1 } }
+    width >= 274.0+count.to_f32()*100.0
+}

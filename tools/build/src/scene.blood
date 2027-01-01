@@ -1,0 +1,161 @@
+namespace heme.build
+
+@derive(std.Json)
+struct SceneModule { path: str, key: str = "", module_version: str = "" }
+@derive(std.Json)
+struct SceneModules {
+    name: str = ""
+    modules: Vec<SceneModule> = []
+    disabled_modules: Vec<str> = []
+    disabled_stdlib: Vec<str> = [] // Legacy projects only.
+}
+@derive(std.Json)
+struct RuntimeInfo { compiler: str = "", dependencies: Vec<str> = [], types: Vec<str> }
+
+pub fn valid_namespace(id: str) -> bool {
+    if id.is_empty() || id.starts_with(".") || id.ends_with(".") { return false }
+    for part in id.split(".") {
+        if part.is_empty() { return false }
+        for index in 0..part.len() {
+            let c = part.byte(index)
+            if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (index > 0 && c >= 48 && c <= 57) { continue }
+            return false
+        }
+    }
+    true
+}
+
+pub fn scene_package(root: str, path: str, tools: Toolchain) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let text = read_text(path)?
+    let scenes = heme.scene.SetList {}
+    let project = load_scenes(path,text,mut scenes)?
+    let registry = heme.schema.Registry.new()
+    heme.register_builtins(mut registry)
+    let name = std.path.file_name(path) ?? fail .Message("Missing project filename")
+    let directory = std.path.join(parent(path)?,"build/$name")
+    let plugins = ""
+    let dependency = ""
+    let missing: Vec<str> = []
+    for node in project.nodes {
+        if !registry.contains(node.kind) { missing.push(node.kind.clone()) }
+    }
+    for source in scenes.sources {
+        for node in source.project.nodes {
+            if !registry.contains(node.kind) { missing.push(node.kind.clone()) }
+        }
+    }
+    let scripts = heme.script.library(project.resources)
+    let pending_scripts = scripts.any { item => item.kind == heme.bloodscript.KIND }
+    if !missing.is_empty() || pending_scripts {
+        let bundled = "$root/build/editor/HEMEEditor.app/Contents/Resources/Modules"
+        if !exists(bundled) {
+            bundled = "$root/build/Modules"
+            bundle_modules(root,bundled,tools)?
+        }
+        let file = ""
+        if std.sys.Env.var("HOME") is .Some(home) { file = "$home/Library/Application Support/HEME/modules.json" }
+        let .Ok(paths) = heme.modules.global_paths(file,bundled) else { fail .Message("Cannot read global modules") }
+        let local = std.json.decode<SceneModules>(text) ?? fail .Message("Invalid project module list")
+        let base = parent(path)?
+        for item in local.modules { paths.push(application_directory(base,item.path)) }
+        for candidate in paths {
+            if missing.is_empty() && !pending_scripts { break }
+            if !candidate.ends_with(".hemod") { continue }
+            let data = std.sys.Fs.read(candidate) ?? continue
+            let archive = zip.Archive.from_bytes(data) ?? continue
+            let options = zip.Options { max_inflate_bytes: 1048576 }
+            let manifest = archive.bytes("module.json",options) ?? continue
+            let bundle = std.json.decode<heme.modules.Bundle>(std.text.from_utf8(manifest) ?? continue) ?? continue
+            let id = bundle.id.clone()
+            let extra = ""
+            let compiler = false
+            let types: Vec<str> = [id.clone()]
+            if (try archive.bytes("runtime.json",options)) is .Ok(bytes) {
+                let info = std.json.decode<RuntimeInfo>(std.text.from_utf8(bytes) ?? continue) ?? continue
+                types = info.types.clone()
+                if info.compiler == "scripts" {
+                    if !pending_scripts || local.disabled_modules.contains(id) { continue }
+                    compiler = true
+                }
+                for dep in info.dependencies {
+                    if !valid_namespace(dep) { fail .Message("Invalid runtime dependency") }
+                    extra.push("Dep { name: \"$dep\", source: .Blood }, ")
+                }
+            }
+            if !compiler && !(types.any { kind => missing.contains(kind) }) { continue }
+            if local.disabled_modules.contains(id) || local.disabled_stdlib.contains(id) { fail .Message("Enable $id in project settings before exporting this scene.") }
+            if heme.modules.compatibility(bundle,"runtime") is .Some(error) { fail .Message("$candidate — $error") }
+            for requirement in local.modules {
+                if requirement.key != id && application_directory(base,requirement.path) != candidate { continue }
+                if heme.modules.requirement_error(requirement.key,requirement.module_version,id,bundle.module_version) is .Some(error) { fail .Message("$candidate — $error") }
+            }
+            if compiler {
+                pending_scripts = false
+                let folder = "$directory/runtimes/heme_scripts"
+                generate_scripts(root,folder,scripts,false)?
+                dependency.push("Dep { name: \"heme_scripts\", source: .Path { path: ${std.json.encode(folder)} }, allow_ffi: true }, ")
+                plugins.push("let inline_module = heme_scripts.register(heme.sdk.host())\nfor node in inline_module.types { let _ = registry.register(node) }\nfor value in inline_module.values { let _ = registry.register_type(value) }\n")
+                let _ = registry.register(heme.bloodscript.descriptor())
+                missing = [kind.clone() for kind in missing if kind != heme.bloodscript.KIND]
+                for item in scripts {
+                    if item.kind == heme.bloodscript.KIND { missing = [kind.clone() for kind in missing if !item.provided.contains(kind)] }
+                }
+                continue
+            }
+            if !valid_namespace(id) { fail .Message("Invalid module namespace in $candidate") }
+            let source = archive.bytes("runtime.blood",zip.Options.default()) ?? fail .Message("Missing standalone runtime in $candidate")
+            let folder = "$directory/runtimes/$id"
+            reset_directory(folder)?
+            mkdir("$folder/src")?
+            write_text("$folder/src/runtime.blood",std.text.from_utf8(source) ?? fail .Message("Invalid runtime in $candidate"))?
+            write_text("$folder/package.blood","""
+                Package {
+                    name: "$id"
+                    src: "src"
+                    deps: [${extra}Dep { name: "heme", source: .Path { path: ${std.json.encode(root)} }, allow_ffi: true }]
+                }
+                """)?
+            dependency.push("Dep { name: \"${id}\", source: .Path { path: ${std.json.encode(folder)} }, allow_ffi: true }, ")
+            plugins.push("let plugin = ${id}.register(heme.sdk.host())\nfor node in plugin.types { let _ = registry.register(node) }\nfor value in plugin.values { let _ = registry.register_type(value) }\n")
+            missing = [kind.clone() for kind in missing if !types.contains(kind)]
+        }
+        if pending_scripts && (missing.contains(heme.bloodscript.KIND) || (scripts.any { item => item.kind == heme.bloodscript.KIND && (item.provided.any { kind => missing.contains(kind) }) })) {
+            fail .Message("This scene uses inline nodes. Add and enable the optional Blood Script module before exporting.")
+        }
+        if !missing.is_empty() { fail .Message("No standalone runtime for ${missing[0]}") }
+    }
+    if !scenes.sources.is_empty() || (project.nodes.any { n => n.kind == heme.scene.INSTANCE || n.kind == heme.scene.SPAWNER }) {
+        let graph = heme.scene.instantiate(registry,project)
+        if heme.scene.instances(registry,scenes,project.nodes,graph.frame) is .Err(message) { fail .Message(message.clone()) }
+    }
+    mkdir("$directory/assets")?
+    mkdir("$directory/generated")?
+    let metadata = std.json.decode<SceneModules>(text) ?? SceneModules {}
+    write_text("$directory/player-title",if metadata.name.is_empty() { name } else { metadata.name })?
+    write_text("$directory/package.blood","""
+        Package {
+            name: "scene_player"
+            version: "0.1.0"
+            src: "generated"
+            deps: [${dependency}Dep { name: "heme", source: .Path { path: ${std.json.encode(root)} }, allow_ffi: true }]
+        }
+        """)?
+    write_text("$directory/assets/scene.json",std.json.encode(project.texels))?
+    let unicode = project.cells.any { cell => cell.integers.len() >= 16 && cell.integers[15] == heme.FONT_TAG && cell.integers[4] != 0 }
+    write_text("$directory/font-mode",if unicode { "unicode" } else { "bitmap" })?
+    project.texels.clear()
+    let .Some(program) = heme.scene.program(project) else { fail .Message("Invalid shader resources") }
+    project.resources = [r.clone() for r in project.resources if r.kind == heme.script.LIBRARY]
+    // Inline module code is already linked. Keep indices stable for Lua and
+    // legacy struct scripts without embedding inline source or editor controls.
+    for item in mut scripts {
+        if item.kind == heme.bloodscript.KIND && item.slots.is_empty() { item.source = "" }
+    }
+    program.scripts = scripts.clone()
+    for resource in mut project.resources {
+        if resource.kind == heme.script.LIBRARY { resource.data = heme.schema.Value.pack(heme.script.LIBRARY,scripts) }
+    }
+    let scene = std.json.encode(std.json.encode(project))
+    write_text("$directory/generated/main.blood",read_text("$root/modules/app/templates/scene.blood")?.replace("// __PLUGINS__",plugins).replace("__CHILDREN__",std.json.encode(std.json.encode(scenes)).replace("$","\\$")).replace("__PROGRAM__",std.json.encode(std.json.encode(program)).replace("$","\\$")).replace("__SCENE__",scene.replace("$","\\$")))?
+    directory
+}

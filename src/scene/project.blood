@@ -1,0 +1,216 @@
+namespace heme.scene
+
+// The player reads only executable project data. Layout and editor controls stay in the editor.
+@derive(std.Json)
+pub struct Node {
+    pub editor_only: bool = false, pub id: u64, pub kind: str, pub cell: u64 }
+@derive(std.Json)
+pub struct Endpoint { pub node: u64, pub port: str }
+@derive(std.Json)
+pub struct Edge { pub source: Endpoint, pub target: Endpoint }
+@derive(std.Json)
+pub struct Field { pub node: u64, pub property: str, pub member: Option<str> = .None }
+@derive(std.Json)
+pub struct Binding { pub explicit: bool = false, pub source: Field, pub target: Field }
+@derive(std.Json)
+pub struct Target { pub material: u64, pub shader: u64, pub name: str, pub component: u64 }
+@derive(std.Json)
+pub struct Link { pub source: Field, pub target: Target }
+@derive(std.Json)
+pub struct Linked { pub library: heme.ShaderLibrary, pub links: Vec<Link> }
+@derive(std.Json)
+pub struct Resource { pub kind: str, pub data: heme.schema.Value }
+@derive(std.Json)
+pub struct Cell { pub integers: Vec<u64>, pub numbers: Vec<f64>, pub bytes: Vec<u8>, pub revision: u64 }
+@derive(Copy, std.Json)
+pub struct Preview { pub window: u64 = heme.schema.ROOT }
+@derive(std.Json)
+pub struct Project {
+    pub sockets: Vec<Socket> = []
+    pub scene_links: Vec<Link> = []
+    pub version: u64
+    pub runtime: u64
+    pub nodes: Vec<Node>
+    pub cells: Vec<Cell>
+    pub preview: Preview = Preview {}
+    pub edges: Vec<Edge>
+    pub bindings: Vec<Binding>
+    pub resources: Vec<Resource>
+    pub texels: Vec<u32> = []
+    pub samplers: Vec<Vec<u64>> = []
+    pub published: Vec<heme.runtime.Resource> = []
+}
+
+@derive(std.Json)
+pub struct Program {
+    pub scripts: Vec<heme.script.Asset> = []
+    pub sockets: Vec<Socket> = []
+    pub window: u64
+    pub nodes: Vec<Node>
+    pub bindings: Vec<Binding>
+    pub samplers: Vec<Vec<u64>>
+    pub shaders: heme.ShaderLibrary = heme.ShaderLibrary {}
+    pub links: Vec<Link> = []
+}
+
+pub fn program(project: Project) -> Option<Program> {
+    let result = Program { scripts: heme.script.library(project.resources), sockets: project.sockets.clone(),links: project.scene_links.clone(), window: project.preview.window, nodes: project.nodes.clone(), bindings: project.bindings.clone(), samplers: project.samplers.clone() }
+    for resource in project.resources {
+        if resource.data.type_id == "heme.shader.library" { result.shaders = resource.data.decode<heme.ShaderLibrary>()? }
+        if resource.data.type_id == "heme.shader.linked" {
+            let saved = resource.data.decode<Linked>()?
+            result.shaders = saved.library.clone()
+            result.links = saved.links.clone()
+        }
+    }
+    .Some(move result)
+}
+
+pub fn description(nodes: [Node], id: u64, registry: heme.schema.Registry, frame: heme.runtime.Frame) -> Option<heme.schema.Description> {
+    for node in nodes {
+        if node.id != id { continue }
+        let ops = registry.ops(node.kind)?
+        let describe = ops.describe
+        return .Some(describe(node.cell,frame).clone())
+    }
+    .None
+}
+
+priv fn port(project: Project, endpoint: Endpoint, input: bool, registry: heme.schema.Registry, frame: heme.runtime.Frame) -> Option<heme.schema.Port> {
+    let node = description(project.nodes,endpoint.node,registry,frame)?
+    let name = heme.migrated_port(node.kind,endpoint.port,input)
+    for p in node.ports { if p.name == name && p.input == input { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn project_frame(registry: heme.schema.Registry,project: Project,shared_scripts: [heme.script.Asset]) -> heme.runtime.Frame {
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), delta: 0.0, cells: [], texels: [], pixels: [] }
+    frame.scripts = if shared_scripts.is_empty() { heme.script.library(project.resources) } else { [item.clone() for item in shared_scripts] }
+    frame.sockets = project.sockets.clone()
+    install_adapters(mut frame,registry.types)
+    for saved in project.cells {
+        let cell = heme.runtime.Cell { revision: saved.revision }
+        for i in 0..16 { cell.integers[i] = saved.integers[i]; cell.numbers[i] = saved.numbers[i] }
+        for i in 0..256 { cell.bytes[i] = saved.bytes[i] }
+        frame.cells.push(cell)
+    }
+    // An editor may have saved the last live delivery in an output proxy.
+    // A fresh player must wait for the child to produce a new value.
+    for socket in project.sockets {
+        if socket.transient_output() && socket.proxy < frame.cells.len() {
+            frame.cells[socket.proxy] = heme.runtime.Cell {}
+        }
+    }
+    frame
+}
+
+pub fn instantiate(registry: heme.schema.Registry, project: Project, shared_scripts: [heme.script.Asset] = [], sources: [Source] = []) -> heme.runtime.Graph {
+    let drivers: Vec<heme.runtime.Job> = []
+    let reactions: Vec<heme.runtime.Job> = []
+    let frame = project_frame(registry,project,shared_scripts)
+    if !sources.is_empty() {
+        for edge in project.edges {
+            recover_endpoint(mut frame,registry,project.nodes,sources,edge.source,false)
+            recover_endpoint(mut frame,registry,project.nodes,sources,edge.target,true)
+        }
+    }
+    // Deleted nodes leave stable cell IDs behind. Never play orphaned voices.
+    for i in 0..frame.cells.len() {
+        if frame.cells[i].integers[15] == heme.TONE_TAG && !(project.nodes.any { n => n.cell == i }) { frame.cells[i] = heme.runtime.Cell {} }
+    }
+    for node in project.nodes {
+        let kind = registry.ops(node.kind) ?? continue
+        if kind.script.is_some() { heme.script.prepare(node.cell,mut frame) }
+        let describe = kind.describe
+        let desc = describe(node.cell,frame)
+        if desc.activate is .Some(activate) {
+            let jobs = activate(node.cell,mut frame)
+            for driver in jobs.drivers { drivers.push(driver) }
+            for reaction in jobs.reactions { reactions.push(reaction) }
+        }
+    }
+    let graph = heme.runtime.Graph { frame: move frame, drivers, reactions, resources: project.published.clone(), running: true }
+    for edge in project.edges {
+        let output = port(project,edge.source,false,registry,graph.frame) ?? continue
+        let input = port(project,edge.target,true,registry,graph.frame) ?? continue
+        let _ = output.connect(input,mut graph)
+    }
+    graph
+}
+
+pub fn start(registry: heme.schema.Registry, project: Project, graph: heme.runtime.Graph) needs { heme.runtime.Session } {
+    for driver in graph.drivers { heme.runtime.Session.drive(driver) }
+    for reaction in graph.reactions { heme.runtime.Session.react(reaction) }
+    for cell in graph.frame.cells { let _ = heme.runtime.Session.create(cell) }
+    publish_stages(project.nodes,registry,graph.frame,0)
+    for r in project.published { if r.key != heme.PRIMARY_WINDOW { heme.runtime.Session.publish(r.key,r.cell) } }
+}
+
+pub fn field(program: Program, ref: Field, registry: heme.schema.Registry, frame: heme.runtime.Frame) -> Option<(u64,heme.schema.Field)> {
+    let node = description(program.nodes,ref.node,registry,frame)?
+    for p in node.properties {
+        if p.input.field.key != ref.property { continue }
+        if ref.member is .Some(key) {
+            for m in p.input.members { if m.key == key { return .Some((node.cell,m.clone())) } }
+            return .None
+        }
+        return .Some((node.cell,p.input.field.clone()))
+    }
+    .None
+}
+
+pub fn publish_stages(nodes: [Node],registry: heme.schema.Registry,frame: heme.runtime.Frame,offset: u64) needs { heme.runtime.Session } {
+    for node in nodes {
+        if node.cell == heme.schema.ROOT { continue }
+        let desc = description(nodes,node.id,registry,frame) ?? continue
+        if desc.window is .Some(access) && access(node.cell,frame).cell == node.cell {
+            heme.runtime.Session.publish(heme.PRIMARY_WINDOW,offset+node.cell)
+        }
+    }
+}
+
+pub fn strip_observers(mut scene: Project) {
+    let ids = [node.id for node in scene.nodes if node.editor_only]
+    if ids.is_empty() { return }
+    scene.nodes = [n.clone() for n in scene.nodes if !n.editor_only]
+    scene.edges = [e.clone() for e in scene.edges if !ids.contains(e.source.node) && !ids.contains(e.target.node)]
+    scene.bindings = [b.clone() for b in scene.bindings if !ids.contains(b.source.node) && !ids.contains(b.target.node)]
+    scene.scene_links = [b.clone() for b in scene.scene_links if !ids.contains(b.source.node)]
+}
+
+// Older saves can contain wires whose cached ports were lost while a module
+// was unavailable. Resolve only missing endpoints, before activation/wiring.
+priv fn recover_endpoint(mut frame: heme.runtime.Frame,registry: heme.schema.Registry,nodes: [Node],sources: [Source],end: Endpoint,input: bool) {
+    if !end.port.starts_with("@") { return }
+    for owner in nodes {
+        if owner.id != end.node || owner.cell >= frame.cells.len() { continue }
+        let id = target(owner.kind,frame.cells[owner.cell]) ?? return
+        for socket in frame.sockets {
+            if socket.owner == owner.cell && socket.scene == id && socket.input == input && socket.name() == end.port { return }
+        }
+        for source in sources {
+            if source.id != id { continue }
+            for node in source.project.nodes {
+                if node.editor_only || node.cell >= source.project.cells.len() || !end.port.starts_with("@${node.id}.") { continue }
+                let ops = registry.ops(node.kind) ?? return
+                let child = project_frame(registry,source.project,frame.scripts)
+                if ops.script.is_some() { heme.script.prepare(node.cell,mut child) }
+                let describe = ops.describe
+                let description = describe(node.cell,child)
+                for p in description.ports {
+                    if p.input != input || "@${node.id}.${p.name}" != end.port { continue }
+                    if !p.many {
+                        for wire in source.project.edges {
+                            let used = if input { wire.target.clone() } else { wire.source.clone() }
+                            if used.node == node.id && used.port == p.name { return }
+                        }
+                    }
+                    let socket = port_socket(owner.cell,id,node.id,description.name,node.kind,p)
+                    prepare_proxy(mut frame,mut socket)
+                    frame.sockets.push(socket)
+                    return
+                }
+            }
+        }
+    }
+}

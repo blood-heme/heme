@@ -1,0 +1,97 @@
+namespace heme.schema
+
+pub const BOOL_VALUE: str = "heme.bool"
+pub const TEXTURE2D_VALUE: str = "heme.texture2d"
+pub const UV_VALUE: str = "heme.uv_rect"
+
+@derive(std.Json, Eq)
+pub struct TextureValue { pub cell: u64 }
+@derive(std.Json)
+pub struct UVData { pub u0: f64, pub v0: f64, pub u1: f64, pub v1: f64 }
+
+pub fn bool_value(value: bool) -> Value { Value.pack(BOOL_VALUE, value) }
+pub fn texture_value(texture: heme.Texture2D) -> Value { Value.pack(TEXTURE2D_VALUE, TextureValue { cell: texture.cell }) }
+pub fn uv_value(uv: heme.types.UVRect) -> Value { Value.pack(UV_VALUE, UVData { u0: uv.u0, v0: uv.v0, u1: uv.u1, v1: uv.v1 }) }
+pub fn value_uv(value: Value) -> Option<heme.types.UVRect> { let data = value.decode<UVData>()?; .Some(heme.types.UVRect { u0: data.u0, v0: data.v0, u1: data.u1, v1: data.v1 }) }
+
+pub struct Field {
+    pub display: Presentation = Presentation {}
+    pub group: str = ""
+    pub hidden: str = ""
+    pub role: str = ""
+    pub version: Option<fn(u64,u64,heme.runtime.Frame) -> u64> = .None
+    pub nullable: bool = false
+    pub text_choices: Option<fn(u64,u64,heme.runtime.Frame) -> Vec<(str,str)>> = .None
+    pub choices: Vec<str> = []
+    pub monitor: bool = false
+    pub key: str = ""
+    pub label: str
+    pub type_id: str
+    pub min: Option<f64> = .None
+    pub max: Option<f64> = .None
+    pub step: f64 = 1.0
+    pub read_only: bool = false
+    pub integer: bool = false
+    pub span: u64 = 1
+    pub context: u64 = 0
+    pub read: fn(u64, u64, heme.runtime.Frame) -> Value
+    pub write: fn(u64, u64, mut heme.runtime.Frame, Value) -> bool
+    pub accepts: Option<fn(u64, u64, heme.runtime.Frame, Value) -> bool> = .None
+    pub from_node: Option<fn(Description, heme.runtime.Frame) -> Option<Value>> = .None
+}
+
+pub struct Input {
+    pub field: Field
+    pub members: Vec<Field> = []
+    pub columns: u64 = 1
+    pub inline_members: bool = true
+    pub related: Vec<str> = []
+}
+pub struct Property { pub label: str, pub input: Input }
+
+pub fn Input.value_type(input: Input) -> str { input.field.type_id.clone() }
+pub fn Input.components(input: Input) -> Vec<Field> {
+    if input.field.type_id == NUMBER_VALUE { return [input.field.clone()] }
+    [field.clone() for field in input.members if field.type_id == NUMBER_VALUE]
+}
+pub fn Input.target(input: Input) -> Option<Field> {
+    for field in input.members { if field.key == "target" { return .Some(field.clone()) } }
+    .None
+}
+pub fn Field.current_text(field: Field, cell: u64, frame: heme.runtime.Frame) -> str {
+    let read = field.read
+    let value = read(cell, field.context, frame)
+    if value.number() is .Some(number) { return if field.integer { "${number.to_i64()}" } else { "$number" } }
+    value.text() ?? value.data.clone()
+}
+
+pub fn Field.accepts_value(field: Field, cell: u64, frame: heme.runtime.Frame, value: Value, types: [Type] = []) -> bool {
+    if value.type_id == field.type_id { return accepts_effective(field,cell,frame,value) }
+    let converted = value.for_type(field.type_id,types) ?? return false
+    accepts_effective(field,cell,frame,converted)
+}
+
+priv fn accepts_effective(field: Field, cell: u64, frame: heme.runtime.Frame, value: Value) -> bool {
+    if field.read_only { return false }
+    if value.number() is .Some(number) && !std.f64.is_finite(number) { return false }
+    if field.accepts is .Some(accepts) { return accepts(cell, field.context, frame, value) }
+    true
+}
+pub fn Field.set(field: Field, cell: u64, mut frame: heme.runtime.Frame, value: Value, types: [Type] = [], explicit: bool = false) -> bool {
+    let effective = value.for_type(field.type_id,types,explicit) ?? return false
+    if !accepts_effective(field,cell,frame,effective) { return false }
+    if field.type_id != ANY_VALUE && effective.number() is .Some(number) {
+        let bounded = number
+        if field.min is .Some(minimum) { bounded = std.num.max(bounded, minimum) }
+        if field.max is .Some(maximum) { bounded = std.num.min(bounded, maximum) }
+        effective = number_value(if field.integer { bounded.to_i64().to_f64() } else { bounded })
+    }
+    let read = field.read
+    if read(cell, field.context, frame) == effective { return false }
+    let write = field.write
+    write(cell, field.context, mut frame, effective)
+}
+
+pub fn Field.hidden_in(field: Field,surface: str) -> bool {
+    field.hidden == "both" || field.hidden == surface
+}

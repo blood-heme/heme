@@ -1,0 +1,55 @@
+namespace heme.editor
+
+test "render settings preserve ordered shared materials and resolve before GPU effects" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let renderer = find_cell(s.nodes,s.preview.renderer.cell)
+            let reference = FieldRef { node: renderer, part: .Value(1) }
+            let .Some(index) = resource_catalog(s,heme.SETTINGS_VALUE) else { assert false; return }
+            assert s.catalog.resources[index].id == heme.SETTINGS_VALUE
+            create_resource(mut s,index)
+            let .Some(selected) = s.resource_selection else { assert false; return }
+            let settings = heme.RenderSettings { id: selected.key }
+            let .Some(value) = resource_value(s,selected) else { assert false; return }
+            assert write_field(mut s,reference,value)
+            assert !heme.Renderer2D.capabilities(s.preview.graph.frame).custom_shaders
+            let .Some(red) = heme.Material.create(mut s.preview.graph.frame,0xff0000ff) else { assert false; return }
+            let .Some(invert) = heme.Material.create(mut s.preview.graph.frame,0xffffffff) else { assert false; return }
+            invert.set_surface(mut s.preview.graph.frame,heme.types.Surface { shader: .Invert })
+            for material in [red,invert] {
+                s.materials.push(MaterialResource { material,name: "Effect" })
+                resource_event(mut s,selected,"add",heme.schema.Value.pack(heme.MATERIAL_VALUE,material))
+            }
+            let pixel = s.preview.graph.frame.pixels[0]
+            assert (pixel & 0x00ffff00u32) == 0x00ffff00u32
+            resource_event(mut s,selected,"up",number_value(1.0))
+            assert (s.preview.graph.frame.pixels[0] & 0x00ffff00u32) == 0
+            assert settings.effects(s.preview.graph.frame) == [invert,red]
+            resource_event(mut s,selected,"copy",text_value(""))
+            let .Some(copy) = s.resource_selection else { assert false; return }
+            resource_event(mut s,copy,"remove",number_value(0.0))
+            assert settings.effects(s.preview.graph.frame) == [invert,red]
+            s.preview.graph.frame.recording = true
+            resource_event(mut s,selected,"samples",number_value(4.0))
+            let restored = State.sprite_example(test_texture())
+            restored.preview.graph.frame.recording = true
+            assert restore_project(mut restored,snapshot_project(s))
+            assert restored.render_settings.len() == 2
+            assert restored.preview.renderer.settings(restored.preview.graph.frame) == settings
+            select_resource(mut restored,selected)
+            delete_resource(mut restored)
+            assert restored.render_settings.len() == 2
+            let .Some(uses) = restored.catalog.resources[index].referenced else { assert false; return }
+            assert uses(snapshot_project(restored),settings.id)
+            let assets = shared_assets(restored,snapshot_project(restored))
+            assert (assets.cells.any { item => item.index == settings.id-1 && item.slots == [invert.id,red.id] })
+            assert settings.effects(restored.preview.graph.frame) == [invert,red]
+            restored.preview.render()
+            let commands = restored.preview.graph.frame.commands
+            assert commands[3] == 4
+            assert commands[19] == 2 && commands[20] == 0
+            assert commands[38] == 2 && commands[49] == 0xff0000ff
+        }
+    }
+}

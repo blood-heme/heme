@@ -1,0 +1,100 @@
+namespace heme.editor
+
+// Field IDs remain the serializable source of truth. These records are valid
+// until the connection changes or the editor reinstalls the node descriptors.
+pub struct LiveBinding {
+    pub cache: Option<heme.schema.BindingState> = .None
+    pub source: FieldRef
+    pub target: FieldRef
+    pub read: Option<heme.scene.SourceField>
+    pub write: Option<heme.scene.Sink>
+    pub conversion: heme.schema.ConversionOp
+    pub kind: str
+    pub interface_change: bool
+    pub validate: Option<fn(heme.schema.Value) -> bool> = .None
+}
+
+priv fn accessor(s: State,ref: FieldRef) -> Option<heme.scene.SourceField> {
+    let field = extension_field(s,ref)?
+    .Some(heme.scene.reader(s.nodes[find_node(s.nodes,ref.node)].cell,field))
+}
+
+pub fn resolve_binding(mut s: State,source: FieldRef,target: FieldRef,from: str,kind: str,conversion: heme.schema.ConversionOp) {
+    s.live_bindings = [b.clone() for b in s.live_bindings if !fields_overlap(b.target,target)]
+    if monitored(s,target) { return }
+    let field = extension_field(s,target)
+    let write: Option<heme.scene.Sink> = .None
+    let interface_change = false
+    if field is .Some(f) {
+        write = .Some(heme.scene.sink(s.nodes[find_node(s.nodes,target.node)].cell,f))
+        interface_change = f.type_id == heme.scene.VALUE && f.key == "Scene"
+    }
+    let validator = s.catalog.value_type(if kind == heme.schema.ANY_VALUE { from } else { kind })
+    let link = LiveBinding { source,target,read: accessor(s,source),write,conversion,kind: kind.clone(),interface_change,
+        validate: if validator is .Some(info) { info.validate } else { .None } }
+    s.live_bindings.push(link)
+}
+
+priv fn target_changed(s: State,i: u64,mut cache: heme.schema.BindingState) -> bool {
+    let link = s.live_bindings[i]
+    if link.write is .Some(target) { return target.field.poll(mut cache.target,s.preview.graph.frame) }
+    cache.target.update(read_field(s,link.target) ?? return false)
+}
+
+pub fn run_binding(mut s: State,i: u64) -> Option<bool> {
+    let cache = std.mem.take(mut s.live_bindings[i].cache) ?? heme.schema.BindingState {}
+    let link = s.live_bindings[i]
+    let rebuild = link.interface_change
+    let fresh = false
+    if link.read is .Some(source) {
+        fresh = source.convert(mut cache,s.preview.graph.frame,link.conversion,link.kind)
+    } else if read_field(s,link.source) is .Some(value) && cache.source.update(value) {
+        cache.result = link.conversion.apply(value,link.kind)
+        fresh = true
+    }
+    let drift = target_changed(s,i,mut cache)
+    if !fresh && !drift {
+        s.live_bindings[i].cache = .Some(cache)
+        return .None
+    }
+    let applied = commit_binding(mut s,i,cache.result)
+    if applied && rebuild { return .Some(true) }
+    if applied { target_changed(s,i,mut cache) }
+    s.live_bindings[i].cache = .Some(cache)
+    .Some(applied)
+}
+
+priv fn commit_binding(mut s: State,i: u64,result: Option<heme.schema.Value>) -> bool {
+    let link = s.live_bindings[i]
+    let destination = link.target
+    let rebuild = link.interface_change
+    let effective = result ?? return false
+    if link.validate is .Some(validate) && !validate(effective) { return false }
+    if link.write is .Some(target) {
+        if !target.set(link.kind,effective,mut s.preview.graph.frame) { return false }
+        if rebuild { refresh_interface(mut s) }
+        else { sync_field_input(mut s,destination) }
+        return true
+    }
+    if !(destination.part is .Name) { return false }
+    let name = effective.text() ?? return false
+    let index = find_node(s.nodes,destination.node)
+    if index == ROOT || name == s.nodes[index].name { return false }
+    s.nodes[index].name = name.clone()
+    refresh_composites(mut s)
+    true
+}
+
+pub struct LiveParameter { pub cache: heme.schema.BindingState = heme.schema.BindingState {}, pub target: ParameterTarget, pub op: heme.scene.Parameter }
+
+pub fn resolve_parameters(mut s: State) {
+    let result: Vec<LiveParameter> = []
+    for link in s.parameter_links {
+        let ref = restore_field(s,link.source) ?? continue
+        let source = accessor(s,ref) ?? continue
+        let field = extension_field(s,ref) ?? continue
+        let conversion = heme.schema.resolve_conversion(field.type_id,NUMBER_VALUE,s.catalog.types) ?? continue
+        result.push(LiveParameter { target: link.target.clone(),op: heme.scene.Parameter { source,conversion } })
+    }
+    s.live_parameters = move result
+}

@@ -1,0 +1,25 @@
+namespace heme.types
+
+@repr(C)
+@derive(Copy, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.uv_rect", label: "UVRect", columns: 2, editor: "heme.control.vector")
+pub struct UVRect {
+    @heme.schema.ValueType(label: "U min",min: 0,max: 1,step: "0.01")
+    pub u0: f64 = 0.0
+    @heme.schema.ValueType(label: "V min",min: 0,max: 1,step: "0.01")
+    pub v0: f64 = 0.0
+    @heme.schema.ValueType(label: "U max",min: 0,max: 1,step: "0.01")
+    pub u1: f64 = 1.0
+    @heme.schema.ValueType(label: "V max",min: 0,max: 1,step: "0.01")
+    pub v1: f64 = 1.0
+}
+
+pub fn UVRect.valid(uv: UVRect) -> bool {
+    std.f64.is_finite(uv.u0) && std.f64.is_finite(uv.v0) && std.f64.is_finite(uv.u1) && std.f64.is_finite(uv.v1)
+        && uv.u0 >= 0.0 && uv.v0 >= 0.0 && uv.u1 <= 1.0 && uv.v1 <= 1.0 && uv.u0 < uv.u1 && uv.v0 < uv.v1
+}
+
+pub fn UVRect.pixels(uv: UVRect, texture: Texture) -> (u64, u64, u64, u64) {
+    (std.f64.floor(uv.u0*texture.width.to_f64()).to_u64(), std.f64.floor(uv.v0*texture.height.to_f64()).to_u64(),
+        std.f64.ceil(uv.u1*texture.width.to_f64()).to_u64(), std.f64.ceil(uv.v1*texture.height.to_f64()).to_u64())
+}

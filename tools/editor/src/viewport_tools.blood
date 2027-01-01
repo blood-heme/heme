@@ -1,0 +1,121 @@
+namespace heme.editor
+
+// All callbacks are editor-only. A provider owns the background, an overlay
+// draws on the live scene. Coordinates are local UI points.
+@derive(Copy)
+pub enum ViewportLayer { Overlay, Provider }
+pub enum ToolSurface {
+    Reuse, Clear,
+    External { source: ui.ExternalSource,handle: u64,premultiplied: bool = true },
+    Pixels { bytes: Vec<u8>,width: u64,height: u64,order: ui.PixelOrder = .Rgba8 }
+}
+pub struct ViewportTool {
+    pub id: str
+    pub label: str
+    pub layer: ViewportLayer = .Overlay
+    pub supports: fn(State,Node) -> bool
+    pub draw: fn(State,Viewport,mut ui.View<Msg>,Styles)
+    pub input: fn(State,Viewport,ui.Input) -> ToolReply
+    pub open: Option<fn(State) -> str> = .None
+    pub close: Option<fn(str)> = .None
+    pub texture: Option<fn(State,Viewport) -> ToolSurface> = .None
+}
+@derive(Copy)
+pub struct Viewport {
+    pub size: ui.Size
+    pub pixels: heme.types.Texture
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+pub struct ToolEdit { pub field: FieldRef, pub value: heme.schema.Value }
+pub struct ToolReply {
+    pub capture: bool = false
+    pub data: Option<str> = .None
+    pub edits: Vec<ToolEdit> = []
+    pub handled: bool = false
+}
+pub struct ToolSession {
+    pub id: str = ""
+    pub node: u64 = ROOT
+    pub data: str = ""
+    pub captured: bool = false
+    pub focused: bool = false
+    pub before: Option<Revision> = .None
+    pub originals: Vec<ToolEdit> = []
+}
+
+pub fn Catalog.register_tool(mut catalog: Catalog,tool: ViewportTool) -> bool {
+    if tool.id.is_empty() || tool.label.is_empty() || (catalog.tools.any { t => t.id == tool.id }) { return false }
+    catalog.tools.push(tool.clone())
+    true
+}
+
+pub fn tool_field(s: State,node: Node,role: str,writable: bool = true) -> Option<FieldRef> {
+    for i in 0..node.properties.len() {
+        let field = node.properties[i].input.field
+        if field.role != role || field.hidden_in("editor") { continue }
+        let reference = FieldRef { node: node.id,part: .Value(i) }
+        if writable && (field.read_only || binding_source(s,reference).is_some()) { continue }
+        return .Some(reference)
+    }
+    .None
+}
+
+pub fn supports_tool(s: State,tool: ViewportTool) -> bool {
+    if s.monitor.selected.is_some() || s.resource_selection.is_some() || s.project.active == 0 { return false }
+    let index = find_node(s.nodes,s.selected)
+    if index == ROOT || s.nodes[index].unavailable { return false }
+    let supports = tool.supports
+    supports(s,s.nodes[index])
+}
+
+pub fn active_tool(s: State) -> Option<ViewportTool> {
+    if s.tooling.node != s.selected || s.tooling.id.is_empty() { return .None }
+    for tool in s.catalog.tools {
+        if tool.id == s.tooling.id && supports_tool(s,tool) { return .Some(tool.clone()) }
+    }
+    .None
+}
+
+pub fn close_tool(mut s: State) {
+    if s.tooling.id.is_empty() { return }
+    finish_tool_edit(mut s,false)
+    for tool in s.catalog.tools {
+        if tool.id == s.tooling.id && tool.close is .Some(close) { close(s.tooling.data) }
+    }
+    s.tooling = ToolSession {}
+}
+
+pub fn viewport_mode(mut s: State,edit: bool) {
+    if edit && !s.edit_viewport {
+        let owner = s.preview_owner
+        dispatch_preview_input(mut s,owner,-1.0,-1.0,0.0,-1.0)
+        s.preview_keys = false
+        s.preview_owner = .None
+    }
+    s.edit_viewport = edit
+    sync_tool(mut s)
+}
+
+pub fn choose_tool(mut s: State,id: str) {
+    s.preferred_tool = id.clone()
+    viewport_mode(mut s,true)
+}
+
+// Keep an explicit provider preference across selections. Fall back to an
+// overlay when the new selection cannot use the preferred viewport.
+pub fn sync_tool(mut s: State) {
+    if !s.edit_viewport { close_tool(mut s); return }
+    let choice = ROOT
+    for i in 0..s.catalog.tools.len() {
+        let tool = s.catalog.tools[i]
+        if !supports_tool(s,tool) { continue }
+        if tool.id == s.preferred_tool { choice = i; break }
+        if choice == ROOT && tool.layer is .Overlay { choice = i }
+    }
+    if choice == ROOT { close_tool(mut s); return }
+    if s.tooling.node == s.selected && s.tooling.id == s.catalog.tools[choice].id { return }
+    close_tool(mut s)
+    s.tooling = ToolSession { id: s.catalog.tools[choice].id.clone(),node: s.selected }
+    if s.catalog.tools[choice].open is .Some(open) { s.tooling.data = open(s).clone() }
+}

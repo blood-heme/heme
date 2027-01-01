@@ -1,0 +1,25 @@
+namespace heme
+
+pub fn Texture2D.source(texture: Texture2D, frame: runtime.Frame) -> str {
+    let cell = frame.cells[texture.cell]
+    let bytes: Vec<u8> = [cell.bytes[i] for i in 0..cell.integers[2]]
+    std.text.from_utf8(bytes) ?? ""
+}
+pub fn Texture2D.set_source(texture: Texture2D, mut frame: runtime.Frame, path: str) -> bool {
+    if path.len() > 256 { return false }
+    frame.cells[texture.cell].integers[2] = path.len()
+    for i in 0..path.len() { frame.cells[texture.cell].bytes[i] = path.byte(i) }
+    true
+}
+@derive(schema.Inspect)
+priv struct TextureProperties {
+    @schema.Inspect(label: "Source",readonly: true)
+    pub source: str
+}
+
+pub fn Texture2D.describe(texture: Texture2D) -> schema.Description {
+    schema.Description { kind: "heme.texture2d.resource", label: "Texture2D", name: "Texture", cell: texture.cell,
+        properties: schema.properties<TextureProperties>([schema.Accessor { key: "source",get: .Some(read_texture_source) }]),
+        actions: [schema.Action { label: "Replace…", command: "replace" }] }
+}
+priv fn read_texture_source(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { schema.text_value(Texture2D { cell }.source(frame)) }

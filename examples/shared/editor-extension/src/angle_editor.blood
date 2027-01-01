@@ -1,0 +1,53 @@
+namespace heme.sample_extension
+
+pub fn draw_angle(s: heme.editor.State, reference: heme.editor.FieldRef, mut v: ui.View<heme.editor.Msg>, st: heme.editor.Styles) {
+    let angle = (heme.editor.read_field(s, reference) ?? return).decode<heme.dial.Angle>() ?? return
+    let text = s.editor_data.lookup(reference) ?? "${angle.degrees}"
+    v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !heme.editor.bound_input(s, reference, "value", "Angle degrees", 26.0, mut v, st) {
+            let style = heme.editor.field_style(s, reference, mut v, st)
+            v.field("value", "Angle degrees", text, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style }) { move text => .EditorEvent { reference, name: "text", data: heme.editor.text_value(text) } }
+            heme.editor.field_input_drag(s, reference, mut v)
+            v.text("unit", "°", st.muted)
+        }
+        heme.editor.binding_handle(s, reference, mut v, st)
+        v.button_box("presets", "…", .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, st.button,
+            .OpenValuePopup { reference, anchor: ui.Rect.zero() })
+        v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
+    }
+}
+
+pub fn angle_event(mut s: heme.editor.State, reference: heme.editor.FieldRef, name: str, data: heme.schema.Value) {
+    let degrees: f64 = 0.0
+    if name == "text" {
+        let text = data.text() ?? return
+        s.editor_data.insert(reference, text.clone())
+        degrees = std.num.parse_f64(text) ?? return
+    } else if name == "set" { degrees = data.number() ?? return }
+    else { return }
+    if !std.f64.is_finite(degrees) { return }
+    let _ = heme.editor.write_field(mut s, reference, heme.dial.angle_value(degrees))
+    let _ = s.editor_data.remove(reference)
+    if name == "set" { s.value_popup = .None }
+}
+
+pub fn draw_angle_popup(s: heme.editor.State, reference: heme.editor.FieldRef, mut v: ui.View<heme.editor.Msg>, st: heme.editor.Styles) {
+    let popup = s.value_popup ?? return
+    let left = std.num.clamp(popup.anchor.x-180.0, 6.0f32, std.num.max(6.0f32, v.width()-246.0))
+    let top = std.num.clamp(popup.anchor.y+popup.anchor.h+6.0, 6.0f32, std.num.max(6.0f32, v.height()-70.0))
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.rect("angle-dismiss", ui.Box { w: .Fill, h: .Fill, style: backdrop })
+    v.on_click(.CloseValuePopup)
+    let position = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("angle-position", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: position }) { mut v =>
+        let style = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(heme.editor.ink(0x202024)), border_w: 1.0,
+            border: .Some(heme.editor.ink(0x414149)), radius: 9.0, fade_enter: true, pad: ui.Insets.all(8.0) })
+        v.row("angle-popup", ui.Box { w: .Fixed { pt: 240.0 }, gap: 6.0, style }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
+            for degrees in [0u64, 90, 180, 270] {
+                v.button_box("choice-$degrees", "$degrees°", .Fill, .Fixed { pt: 26.0 }, st.button,
+                    .EditorEvent { reference, name: "set", data: heme.editor.number_value(degrees.to_f64()) })
+            }
+        }
+    }
+}

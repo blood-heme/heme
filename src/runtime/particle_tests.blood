@@ -1,0 +1,44 @@
+namespace heme
+
+test "particles use sprite assets, simulate once, expire and rearm on a rising edge" {
+    let renderer = runtime.Cell {}
+    renderer.integers[2] = schema.ROOT
+    let texture = runtime.Cell {}
+    texture.integers[0] = 1
+    texture.integers[1] = 1
+    let frame = runtime.Frame { sdk: sdk.host(),delta: 0.0,cells: [renderer,texture],texels: [0xffffffff],pixels: [0u32 for _i in 0..256] }
+    let pass = Renderer2D.from_cell(0,frame)
+    let style = ParticleSettings { count: 3.0,rate: 0.0,trigger: 1.0,lifetime: 0.5,speed: 0.0 }
+    let emitter = ParticleEmitter2D.create(mut frame,pass,style) ?? ParticleEmitter2D { cell: schema.ROOT }
+    assert emitter.cell == 2
+    let mat = Material.create(mut frame,0xff4080ff) ?? Material {}
+    assert emitter.set_material(mut frame,mat)
+    assert emitter.set_texture(mut frame,.Some(Texture2D { cell: 1 }))
+    assert emitter.sprite().set_position(mut frame,types.Position { x: 8.0,y: 8.0 })
+    emitter.advance(mut frame,0.1)
+    emitter.advance(mut frame,0.1)
+    assert emitter.live_count(frame) == 3
+    let samplers = SamplerPass {}
+    draw_particles(emitter.cell,16,16,mut frame,mut samplers)
+    assert frame.pixels[136] != 0
+    frame.recording = true
+    runtime.begin_pass(mut frame.commands,16,16,0)
+    draw_particles(emitter.cell,16,16,mut frame,mut samplers)
+    assert frame.commands[3] == 3
+    assert frame.commands[8] == 1
+    assert (frame.commands[13] & 0xffffff) == 0x4080ff
+    emitter.advance(mut frame,0.5)
+    assert emitter.live_count(frame) == 0
+    style.trigger = 0.0
+    style.rate = 4.0
+    assert emitter.set_settings(mut frame,style)
+    emitter.advance(mut frame,0.125)
+    emitter.advance(mut frame,0.125)
+    assert emitter.live_count(frame) == 1
+    style.trigger = 1.0
+    assert emitter.set_settings(mut frame,style)
+    emitter.advance(mut frame,0.0)
+    assert emitter.live_count(frame) == 4
+    emitter.clear(mut frame)
+    assert emitter.live_count(frame) == 0
+}

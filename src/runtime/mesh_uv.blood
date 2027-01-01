@@ -1,0 +1,29 @@
+namespace heme
+
+// Map the hit in unrotated object space, so the texture moves with the mesh.
+pub fn mesh_uv(kind: u64, x: f64, y: f64, z: f64) -> types.Vector2 {
+    let turn = 0.15915494309189535
+    let radius = std.f64.sqrt(x*x+z*z)
+    let longitude = if radius < 0.000001 { 0.5 } else { 0.5+std.f64.atan2(x,z)*turn }
+    if kind == 4 { return types.Vector2 { x: longitude, y: 0.5+std.f64.atan2(y,radius)*turn*2.0 } }
+    if kind == 8 { return types.Vector2 { x: longitude, y: 0.5+std.f64.atan2(y,radius-0.71)*turn } }
+    if kind == 5 {
+        let ax = std.f64.abs(x)
+        let az = std.f64.abs(z)
+        if std.f64.abs(y) >= std.num.max(ax,az) { return types.Vector2 { x: 0.5+x/1.4, y: 0.5+z/1.4 } }
+        let u = if ax > az { if x >= 0.0 { -z } else { z } } else if z >= 0.0 { x } else { -x }
+        return types.Vector2 { x: 0.5+u/1.4, y: 0.5+y/1.4 }
+    }
+    if y >= 0.799 { return types.Vector2 { x: 0.5+x/1.62, y: 0.5+z/1.62 } }
+    types.Vector2 { x: longitude, y: (y+1.0)/1.8 }
+}
+
+pub fn sample_color(image: runtime.Cell, texels: [u32], uv: types.Vector2, light: u32) -> u32 {
+    let w = image.integers[0]
+    let h = image.integers[1]
+    let offset = image.integers[3]
+    if w == 0 || h == 0 || offset >= texels.len() || h > (texels.len()-offset)/w { return light }
+    let x = std.num.min(w-1,(std.num.clamp(uv.x,0.0,1.0)*w.to_f64()).to_u64())
+    let y = std.num.min(h-1,(std.num.clamp(uv.y,0.0,1.0)*h.to_f64()).to_u64())
+    types.Surface { tint: light }.shade(texels[offset+y*w+x])
+}

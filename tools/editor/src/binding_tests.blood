@@ -1,0 +1,180 @@
+namespace heme.editor
+
+test "typed field bindings follow chains and reject cycles without losing the previous link" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        let rate = FieldRef { node: 5, part: .Value(0) }
+        let scale = FieldRef { node: 3, part: .Value(1) }
+        let x = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
+        assert bind_field(mut s, rate, scale)
+        assert bind_field(mut s, scale, x)
+        assert read_field(s, scale) == .Some(number_value(60.0))
+        assert read_field(s, x) == .Some(number_value(60.0))
+        assert run_binding(mut s,0).is_none()
+        assert run_binding(mut s,1).is_none()
+        assert !bind_field(mut s, x, rate)
+        assert s.bindings.links.len() == 2
+        select_node(mut s, 5)
+        send(mut s, .Value { index: 0, text: "6" }, mut cmds)
+        assert read_field(s, x) == .Some(number_value(6.0))
+        select_node(mut s, 3)
+        send(mut s, .Value { index: 1, text: "4" }, mut cmds)
+        assert s.bindings.links.len() == 1
+        assert read_field(s, x) == .Some(number_value(4.0))
+        let position = FieldRef { node: 3, part: .Value(0) }
+        assert !bind_field(mut s, x, position)
+        assert !bind_field(mut s, position, position)
+    }
+    }
+}
+
+test "whole vectors colors positions references and text share the same binding graph" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        add_node(mut s, WINDOW_NODE)
+        let window = s.selected
+        let size = FieldRef { node: window, part: .Value(0) }
+        assert bind_field(mut s, FieldRef { node: 1, part: .Value(0) }, size)
+        assert write_field(mut s, FieldRef { node: 1, part: .Value(0) }, heme.schema.vector2_value(heme.types.Vector2 { x: 480.0, y: 240.0 }))
+        apply_field_bindings(mut s)
+        assert read_field(s, size) == .Some(heme.schema.vector2_value(heme.types.Vector2 { x: 480.0, y: 240.0 }))
+        add_node(mut s, RENDERER_NODE)
+        let renderer = s.selected
+        let color = FieldRef { node: renderer, part: .Value(0) }
+        assert bind_field(mut s, FieldRef { node: 2, part: .Value(0) }, color)
+        assert write_field(mut s, FieldRef { node: 2, part: .Value(0) }, color_value(0x80402010))
+        apply_field_bindings(mut s)
+        assert read_field(s, color) == .Some(color_value(0x80402010))
+        add_node(mut s, SPRITE_NODE)
+        let sprite = s.selected
+        let position = FieldRef { node: sprite, part: .Value(0) }
+        assert bind_field(mut s, FieldRef { node: 3, part: .Value(0) }, position)
+        assert write_field(mut s, FieldRef { node: 3, part: .Member { property: 0, member: 0 } }, number_value(90.0))
+        apply_field_bindings(mut s)
+        assert read_field(s, position) == read_field(s, FieldRef { node: 3, part: .Value(0) })
+        let target = FieldRef { node: sprite, part: .Member { property: 0, member: 2 } }
+        assert bind_field(mut s, FieldRef { node: 3, part: .Member { property: 0, member: 2 } }, target)
+        assert s.bindings.links.len() == 3
+        assert bind_field(mut s, FieldRef { node: 3, part: .Name }, FieldRef { node: sprite, part: .Name })
+        assert write_field(mut s, FieldRef { node: 3, part: .Name }, text_value("Linked Sprite"))
+        apply_field_bindings(mut s)
+        assert s.nodes[find_node(s.nodes, sprite)].name == "Linked Sprite"
+        select_node(mut s, 3)
+        remove_selection(mut s)
+        assert s.bindings.links.len() == 2
+    }
+    }
+}
+
+test "Scene drags and command graph drags assign a target without selecting the source" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        add_node(mut s, SPRITE_NODE)
+        let destination = s.selected
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        let source = shown_rect(scene, ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-3"))
+        let target = FieldRef { node: destination, part: .Member { property: 0, member: 2 } }
+        let rect = shown_rect(scene, field_id(s, target))
+        let point = ui.canvas.Pt.new(rect.x+rect.w/2.0, rect.y+rect.h/2.0)
+        route_test_input(mut scene, mut s, .Down { x: source.x+25.0, y: source.y+12.0 })
+        assert s.selected == destination
+        route_test_input(mut scene, mut s, .Move { x: point.x, y: point.y })
+        apply_drop(mut s, scene)
+        assert s.drop_hover == .Some(target)
+        route_test_input(mut scene, mut s, .Up { x: point.x, y: point.y })
+        apply_drop(mut s, scene)
+        assert s.selected == destination
+        assert read_field(s, target) == .Some(target_value(.Some(s.preview.sprite.position_target(s.preview.graph.frame))))
+        set_target(mut s, 0, .None)
+        let bounds = ui.Rect { x: 204.0, y: 90.0, w: 760.0, h: 440.0 }
+        let node = s.nodes[find_node(s.nodes, 3)]
+        let card = graph_node_rect(s, node)
+        let start = s.camera.screen(ui.canvas.Pt.new(card.x+30.0, card.y+8.0))
+        graph_input(mut s, ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: start.x, y: start.y, rect: bounds, mods: ui.Mods { cmd: true }, time_ns: 0 })
+        assert s.selected == destination && s.gesture is .Reference
+        graph_input(mut s, ui.InputEvent { kind: .Move, x: point.x-bounds.x, y: point.y-bounds.y, rect: bounds, mods: ui.Mods { cmd: true }, time_ns: 0 })
+        graph_input(mut s, ui.InputEvent { kind: .Up { button: .Left }, x: point.x-bounds.x, y: point.y-bounds.y, rect: bounds, mods: ui.Mods { cmd: true }, time_ns: 0 })
+        apply_drop(mut s, scene)
+        assert read_field(s, target) == .Some(target_value(.Some(s.preview.sprite.position_target(s.preview.graph.frame))))
+        let scale = FieldRef { node: destination, part: .Value(1) }
+        drop_on_field(mut s, .Node(3), scale, point)
+        let .Some(menu) = s.binding_menu else { assert false; return }
+        assert menu.choices.len() == 9
+        for i in 0..2 {
+            assert menu.choices.contains(FieldRef { node: 3,part: .Member { property: 6,member: i } })
+        }
+        let rate = FieldRef { node: 5, part: .Value(0) }
+        drop_on_field(mut s, .Field(rate), scale, point)
+        assert binding_source(s, scale) == .Some(rate)
+    }
+    }
+}
+
+test "field handle drags link values and the source chooser dismisses without changing links" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        let property = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-3").child("property-0")
+        let source_rect = shown_rect(scene, property.child("members").child("row-0").child("member-0").child("input").child("binding"))
+        let source = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
+        let target = FieldRef { node: 3, part: .Member { property: 0, member: 1 } }
+        let rect = shown_rect(scene, field_id(s, target))
+        route_test_input(mut scene, mut s, .Down { x: source_rect.x+9.0, y: source_rect.y+10.0 })
+        route_test_input(mut scene, mut s, .Move { x: rect.x+12.0, y: rect.y+12.0 })
+        route_test_input(mut scene, mut s, .Up { x: rect.x+12.0, y: rect.y+12.0 })
+        apply_drop(mut s, scene)
+        assert binding_source(s, target) == .Some(source)
+        assert read_field(s, target) == read_field(s, source)
+        show_bindings(mut s, target, .None, ui.canvas.Pt.new(700.0, 100.0))
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
+        route_test_input(mut scene, mut s, .Down { x: 40.0, y: 80.0 })
+        route_test_input(mut scene, mut s, .Up { x: 40.0, y: 80.0 })
+        assert s.binding_menu.is_none() && s.bindings.links.len() == 1
+    }
+    }
+}
+
+test "native vector fields bind both ways with color and survive reload without a module" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let s = State.sprite_example(test_texture())
+        provide { BuiltinConstructors } { add_node(mut s,VECTOR3_VALUE) }
+        let old = s.selected
+        let xyz = FieldRef { node: old,part: .Value(0) }
+        assert write_field(mut s,xyz,heme.schema.vector3_value(heme.types.Vector3 { x: 3.0,y: 4.0 }))
+        assert read_field(s,FieldRef { node: old,part: .Value(1) }) == .Some(number_value(5.0))
+        provide { BuiltinConstructors } { add_node(mut s,VECTOR4_VALUE) }
+        let vector = FieldRef { node: s.selected,part: .Value(0) }
+        let alpha = FieldRef { node: s.selected,part: .Member { property: 0,member: 3 } }
+        let color = FieldRef { node: 2,part: .Value(0) }
+        assert !can_bind_field(s,xyz,color)
+        assert write_field(mut s,vector,heme.schema.vector4_value(heme.types.Vector4 { x: 1.0,y: 0.5 }))
+        assert write_field(mut s,alpha,number_value(1.0))
+        assert can_bind_field(s,vector,color) && bind_field(mut s,vector,color)
+        assert read_field(s,color) == .Some(color_value(0xff0080ff))
+        let saved = snapshot_project(s)
+        saved.nodes[find_node(s.nodes,old)].module = .Some(99)
+        assert restore_project(mut s,saved)
+        assert !s.nodes[find_node(s.nodes,old)].unavailable
+        assert binding_source(s,color) == .Some(vector)
+        assert write_field(mut s,alpha,number_value(0.0))
+        apply_field_bindings(mut s)
+        assert read_field(s,color) == .Some(color_value(0x000080ff))
+        unbind_field(mut s,color)
+        assert bind_field(mut s,color,vector)
+        assert write_field(mut s,color,color_value(0xff0000ff))
+        apply_field_bindings(mut s)
+        assert read_field(s,alpha) == .Some(number_value(1.0))
+    }
+}

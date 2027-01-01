@@ -1,89 +1,303 @@
-const canvas = document.querySelector('#surface');
-const context = canvas.getContext('2d', { alpha: false });
+const allocations = new Map();
+const surface = document.querySelector('#surface');
+
 const status = document.querySelector('#status');
 const pauseButton = document.querySelector('#pause');
 const restartButton = document.querySelector('#restart');
-
-let runRequested = false;
+const fullscreenButton = document.querySelector('#fullscreen');
 
 try {
   const embedded = document.querySelector('#heme-wasm');
   const bytes = embedded
     ? Uint8Array.from(atob(embedded.textContent.trim()), character => character.charCodeAt(0))
     : await loadModule();
-  const { instance } = await WebAssembly.instantiate(bytes, { env: { heme_host_run: () => { runRequested = true; } } });
+  if (!WebAssembly.Suspending || !WebAssembly.promising)
+    throw new Error('This player requires WebAssembly JS Promise Integration (JSPI).');
+  const anchor = document.createComment("HEME windows");
+  surface.replaceWith(anchor);
+  const stages = new Map();
+  let paused = false, stop = 0, last = 0, ticks = 0, active = 0, wake;
+  const { instance } = await WebAssembly.instantiate(bytes, { env: {
+    heme_metal_shape: new WebAssembly.Suspending(shapeFont),
+    heme_next_frame: new WebAssembly.Suspending(nextFrame),
+    heme_surface: new WebAssembly.Suspending(configure),
+    heme_control: control, heme_present: present, heme_sound: sound,
+    heme_host_alloc: size => {
+      const ptr = BigInt(engine.blood_alloc(Number(size), 16) >>> 0);
+      allocations.set(ptr, Number(size));
+      return ptr;
+    },
+    heme_host_free: ptr => { engine.blood_free(Number(ptr), allocations.get(ptr)); allocations.delete(ptr); },
+    heme_host_run() {} } });
   const engine = instance.exports;
+  // Only embedded binary data reaches FontFace. Never interpret project text as CSS or a URL.
+  const faces = new Map();
+  let nextFace = 0;
+  async function shapeFont(ptr,words,textPtr,len,px,out,count) {
+    try {
+      if (words<5 || words>4194306 || !len || len>4096 || !px || px>256) return 0n;
+      const header=new Uint32Array(engine.memory.buffer,ptr,2);
+      const n=header[1];
+      if (header[0]!==0x48454632 || n<12 || n>(words-2)*4) return 0n;
+      const bytes=new Uint8Array(engine.memory.buffer,ptr+8,n);
+      const text=new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(engine.memory.buffer,textPtr,len));
+      let entry=faces.get(ptr);
+      if (!entry || entry.bytes.length!==n || !bytes.every((v,i)=>entry.bytes[i]===v)) {
+        const data=bytes.slice();
+        const family='HemeEmbedded'+(++nextFace);
+        const face=await new FontFace(family,data).load();
+        if (entry) document.fonts.delete(entry.face);
+        else if (faces.size>=4) {
+          const key=faces.keys().next().value;
+          document.fonts.delete(faces.get(key).face);
+          faces.delete(key);
+        }
+        document.fonts.add(face);
+        entry={face,bytes:data,family};
+        faces.set(ptr,entry);
+      }
+      const canvas=document.createElement('canvas');
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      const font=px+'px '+entry.family+', sans-serif';
+      ctx.font=font;
+      const pad=Math.ceil(px/4), w=Math.ceil(ctx.measureText(text).width)+pad*2, h=px+pad*2;
+      if (!Number.isSafeInteger(w) || w<1 || w>32768 || w*h>4194304) return 0n;
+      if (count) {
+        if (count*4<w*h) return 0n;
+        canvas.width=w; canvas.height=h;
+        ctx.font=font;
+        ctx.textAlign='left';
+        ctx.fillText(text,pad,px);
+        const pixels=ctx.getImageData(0,0,w,h).data;
+        const mask=new Uint8Array(engine.memory.buffer,out,w*h);
+        for(let i=0;i<mask.length;i++) mask[i]=pixels[i*4+3];
+      }
+      return (BigInt(h)<<32n)|BigInt(w);
+    } catch { return 0n; }
+  }
   engine.__wasm_call_ctors?.();
   const state = engine.blood_alloc(engine.heme_state_size(), engine.heme_state_align()) >>> 0;
   if (!state) throw new Error('Could not allocate runtime');
   const handle = BigInt(state);
-  engine.heme_init(handle);
-  canvas.width = engine.heme_window_width(handle);
-  canvas.height = engine.heme_window_height(handle);
-  const pathAddress = engine.blood_alloc(256, 16) >>> 0;
-  if (!pathAddress) throw new Error('Could not allocate asset path');
-  const pathLength = engine.heme_asset_path(handle, pathAddress, 256);
-  const assetPath = new TextDecoder().decode(new Uint8Array(engine.memory.buffer, pathAddress, pathLength));
-  engine.blood_free(pathAddress, 256);
-  const assetTag = document.querySelector('#heme-assets');
-  const bundled = assetTag ? JSON.parse(assetTag.textContent)[assetPath] : null;
-  const png = bundled
-    ? Uint8Array.from(atob(bundled), character => character.charCodeAt(0))
-    : new Uint8Array(await loadBytes('./' + assetPath));
-  const pngAddress = engine.blood_alloc(png.length, 16) >>> 0;
-  if (!pngAddress) throw new Error('Could not allocate PNG buffer');
-  new Uint8Array(engine.memory.buffer, pngAddress, png.length).set(png);
-  const texelCount = Number(engine.heme_image_size(pngAddress, png.length));
-  if (!texelCount) throw new Error('Invalid PNG asset');
-  const texels = engine.blood_alloc(texelCount * 4, 16) >>> 0;
-  const pixelCount = canvas.width * canvas.height;
-  const pixels = engine.blood_alloc(pixelCount * 4, 16) >>> 0;
-  if (!state || !texels || !pixels) throw new Error('Could not allocate demo buffers');
-  const loadSprite = () => {
-    if (!engine.heme_load_sprite(handle, pngAddress, png.length, texels, texelCount)) {
-      throw new Error('Could not decode ' + assetPath);
+  const voices = new Map();
+  const effects = new Set();
+  function stopEffects() {
+    for (const source of effects) source.stop();
+    effects.clear();
+  }
+  let audio;
+  function unlock() {
+    if (!window.AudioContext) return;
+    audio ??= new AudioContext();
+    audio.resume();
+  }
+  const play = WebAssembly.promising(engine.heme_live);
+  let atlas;
+  document.addEventListener('pointerdown', unlock);
+  const specialKeys = { Tab:9, Enter:13, Escape:27, Backspace:127, ArrowUp:63232, ArrowDown:63233, ArrowLeft:63234, ArrowRight:63235 };
+  document.addEventListener('keydown', event => {
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLButtonElement) return;
+    unlock();
+    const code = event.key.length === 1 ? event.key.codePointAt(0) : specialKeys[event.key];
+    if (!paused && code !== undefined && stages.has(active)) {
+      stages.get(active).keys.push(code);
+      stages.get(active).held.set(event.code,code>=65 && code<=90 ? code+32 : code);
+      if (event.key !== 'Tab') event.preventDefault();
     }
-  };
-  loadSprite();
-  let paused = false;
-  let previous = performance.now();
-  let lastStatus = 0;
-  const toggle = () => {
-    paused = !paused;
-    engine.heme_pause(handle, Number(paused));
-    pauseButton.textContent = paused ? 'Resume' : 'Pause';
-  };
-  const restart = () => {
-    engine.heme_init(handle);
-    loadSprite();
+  });
+  document.addEventListener('keyup', event => {
+    for (const s of stages.values()) s.held.delete(event.code);
+  });
+  window.addEventListener('blur', () => {
+    for (const s of stages.values()) { s.held.clear(); s.keys.length = s.buttons.length = 0; s.input[2] = 0; }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    for (const s of stages.values()) s.input[4] = Number(document.fullscreenElement === s.canvas);
+  });
+  addEventListener('pagehide', event => { if (!event.persisted) { stop = -1; wake?.(); } });
+  for (const button of [pauseButton,restartButton,fullscreenButton]) button.disabled = false;
+  pauseButton.onclick = toggle;
+  restartButton.onclick = restart;
+  fullscreenButton.onclick = () => toggleFull(stages.get(active) ?? stages.values().next().value);
+  do {
+    stop = last = ticks = 0;
     paused = false;
     pauseButton.textContent = 'Pause';
-    previous = performance.now();
-  };
-  pauseButton.disabled = restartButton.disabled = false;
-  pauseButton.addEventListener('click', toggle);
-  restartButton.addEventListener('click', restart);
-  document.addEventListener('keydown', event => {
-    if (event.repeat) return;
-    if (event.code === 'Space' && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); toggle(); }
-    if (event.code === 'KeyR') restart();
-  });
-  // Host timing and presentation only: the timer, animation and pixels are Blood.
-  function frame(now) {
-    const delta = Math.min((now - previous) / 1000, 0.25);
-    previous = now;
-    if (engine.heme_frame(handle, delta, texels, texelCount, pixels, pixelCount)) {
-      // Refresh after every call: the module may grow its memory.
-      const rgba = new Uint8ClampedArray(engine.memory.buffer, pixels, pixelCount * 4);
-      context.putImageData(new ImageData(rgba, canvas.width, canvas.height), 0, 0);
-    }
-    if (now - lastStatus > 250) {
-      status.textContent = `${paused ? 'Paused' : 'Running'} · ${engine.heme_frame_count(handle)} frames presented`;
-      lastStatus = now;
-    }
-    requestAnimationFrame(frame);
+    engine.heme_prepare(handle);
+    const texels = await loadAtlas();
+    const result = await play(handle,texels,atlas.length);
+    for (const i of stages.keys()) close(i);
+    sound(0,-1,0);
+    stopEffects();
+    engine.blood_free(texels,atlas.byteLength);
+    engine.heme_dispose(handle);
+    if (!result) throw new Error('Scene initialization failed');
+  } while (stop === -2);
+  engine.blood_free(state,engine.heme_state_size());
+
+  async function loadAtlas() {
+    const pathAddress = engine.blood_alloc(256, 16) >>> 0;
+    if (!pathAddress) throw new Error('Could not allocate asset path');
+    const pathLength = engine.heme_asset_path(handle, pathAddress, 256);
+    const assetPath = new TextDecoder().decode(new Uint8Array(engine.memory.buffer, pathAddress, pathLength));
+    engine.blood_free(pathAddress, 256);
+    const assetTag = document.querySelector('#heme-assets');
+    const bundled = assetTag ? JSON.parse(assetTag.textContent)[assetPath] : null;
+    const png = bundled
+      ? Uint8Array.from(atob(bundled), character => character.charCodeAt(0))
+      : new Uint8Array(await loadBytes('./' + assetPath));
+    const pngAddress = engine.blood_alloc(png.length, 16) >>> 0;
+    if (!pngAddress) throw new Error('Could not allocate PNG buffer');
+    new Uint8Array(engine.memory.buffer, pngAddress, png.length).set(png);
+    const texelCount = Number(engine.heme_image_size(pngAddress, png.length));
+    if (!texelCount) throw new Error('Invalid PNG asset');
+    const texels = engine.blood_alloc(texelCount*4,16) >>> 0;
+    if (!state || !texels) throw new Error('Could not allocate demo buffers');
+    const loadSprite = () => {
+      if (!engine.heme_load_sprite(handle, pngAddress, png.length, texels, texelCount)) {
+        throw new Error('Could not decode ' + assetPath);
+      }
+    };
+    loadSprite();
+    atlas = new Uint32Array(engine.memory.buffer,texels,texelCount).slice();
+    engine.blood_free(pngAddress,png.length);
+    return texels;
   }
-  if (runRequested) requestAnimationFrame(frame);
+  function toggle() {
+    paused = !paused;
+    pauseButton.textContent = paused ? 'Resume' : 'Pause';
+    if (paused) { sound(0,-1,0); stopEffects(); }
+  }
+  function restart() { stop = -2; wake?.(); }
+  async function nextFrame() {
+    do {
+      fullscreenButton.hidden = !stages.size;
+      const mode = [...stages.values()].map(s => s.draw ? 'WebGPU' : 'CPU').join(' + ') || 'Headless';
+      status.textContent = (paused ? 'Paused' : 'Running') + ' · ' + ticks + ' ticks · ' + mode;
+      if (stop) return stop;
+      const now = await new Promise(resolve => { wake = resolve; requestAnimationFrame(resolve); });
+      wake = null;
+      if (stop) return stop;
+      const delta = last ? Math.min((now-last)/1000,0.25) : 1/60;
+      last = now;
+      if (!paused) { ticks++; return delta; }
+    } while (true);
+  }
+  function toggleFull(s) {
+    if (!s) return;
+    (document.fullscreenElement ? document.exitFullscreen() : s.canvas.requestFullscreen()).catch(console.warn);
+  }
+  function close(i) {
+    const s = stages.get(i);
+    if (!s) return;
+    stages.delete(i);
+    if (active === i) active = stages.keys().next().value ?? 0;
+    s.draw?.dispose();
+    s.canvas.remove();
+  }
+  function configure(i,w,h,full) {
+    const s = stages.get(i);
+    if (!w || !h) { close(i); return 0; }
+    if (!s || s.canvas.width !== w || s.canvas.height !== h || s.failed) {
+      close(i);
+      return open(i,w,h,full,s?.failed);
+    }
+    if (s.full !== full && s.input[4] < 0 && !!full !== (document.fullscreenElement === s.canvas)) toggleFull(s);
+    s.full = full;
+    return Number(!!s.draw);
+  }
+  async function open(i,w,h,full,cpu) {
+    const canvas = surface.cloneNode(false);
+    canvas.id = i ? 'surface-' + i : 'surface';
+    canvas.width = w;
+    canvas.height = h;
+    const following = [...stages.keys()].filter(index => index > i).sort((a,b) => a-b)[0];
+    (stages.get(following)?.canvas ?? anchor).before(canvas);
+    const s = {canvas, held:new Map(), keys:[], buttons:[], input:[0,0,0,-1,-1], full:0};
+    if (!stages.size) active = i;
+    stages.set(i,s);
+    if (!cpu && new URLSearchParams(location.search).get('renderer') !== 'cpu') {
+      try {
+        s.draw = await webGPU(canvas,engine.heme_draw_capacity(),atlas,() => { s.failed = true; });
+      } catch (error) { console.warn(error); s.failed = true; }
+      if (s.failed) { close(i); return open(i,w,h,full,true); }
+    }
+    if (!s.draw) s.ctx = canvas.getContext('2d');
+    canvas.ondblclick = () => toggleFull(s);
+    canvas.tabIndex = 0;
+    canvas.onpointerdown = canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = e => {
+      if (!e.isPrimary) return;
+      const r = canvas.getBoundingClientRect();
+      const scale = Math.min(canvas.clientWidth/w,canvas.clientHeight/h);
+      if (!scale) return;
+      const x = (e.clientX-r.left-r.width/2)/scale+w/2;
+      const y = (e.clientY-r.top-r.height/2)/scale+h/2;
+      if (e.type === 'pointerdown') {
+        if (x<0 || x>w || y<0 || y>h) return;
+        if (e.button !== 0 || paused) return;
+        active = i;
+        canvas.focus();
+        canvas.setPointerCapture(e.pointerId);
+      }
+      s.input[0] = Math.max(0,Math.min(x,w));
+      s.input[1] = Math.max(0,Math.min(y,h));
+      if (e.type !== 'pointermove') s.buttons.push([s.input[0],s.input[1],e.type === 'pointerdown' ? 1 : 0]);
+    };
+    return Number(!!s.draw);
+  }
+  function control(i,field) {
+    const s = stages.get(i);
+    if (!s) return -1;
+    if (field === 4) { const value = s.input[4]; s.input[4] = -1; return value; }
+    if (active !== i) return -1;
+    if (field >= 5) return Number(field === 5 ? s.held.size > 0 : [...s.held.values()].includes(field-5));
+    if (field === 3) return s.keys.shift() ?? -1;
+    if (s.buttons.length) {
+      const edge = s.buttons[0];
+      if (field === 2) s.input[2] = s.buttons.shift()[2];
+      return edge[field];
+    }
+    return s.input[field];
+  }
+  function present(i,ptr,count) {
+    const s = stages.get(i);
+    if (!s) return;
+    if (s.draw) {
+      try { s.draw(new Uint32Array(engine.memory.buffer,ptr,count)); }
+      catch (error) { console.warn(error); s.failed = true; }
+    } else if (count === s.canvas.width*s.canvas.height) {
+      const pixels = new Uint8ClampedArray(engine.memory.buffer,ptr,count*4);
+      s.ctx.putImageData(new ImageData(pixels,s.canvas.width),0,0);
+    }
+  }
+  function sound(i,hz,gain,ptr,length) {
+    if (!audio) return;
+    if (length) {
+      const buffer = audio.createBuffer(1,length,24000);
+      buffer.copyToChannel(new Float32Array(engine.memory.buffer,ptr,length),0);
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      effects.add(source);
+      source.onended = () => { effects.delete(source); source.disconnect(); };
+      source.start();
+      return;
+    }
+    if (hz < 0) {
+      for (const [id,v] of voices) if (id >= i) { v.osc.stop(); voices.delete(id); }
+      return;
+    }
+    let voice = voices.get(i);
+    if (!voice) {
+      voice = { osc: audio.createOscillator(), volume: audio.createGain() };
+      voice.osc.connect(voice.volume).connect(audio.destination);
+      voice.volume.gain.value = 0;
+      voice.osc.start();
+      voices.set(i,voice);
+    }
+    voice.osc.frequency.value = hz;
+    voice.volume.gain.setTargetAtTime(hz ? gain*0.15 : 0,audio.currentTime,0.005);
+  }
 } catch (error) {
   status.textContent = `Could not start: ${error.message}`;
   console.error(error);

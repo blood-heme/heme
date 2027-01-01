@@ -1,0 +1,85 @@
+namespace heme.gui
+
+priv fn test_graph() -> heme.runtime.Graph {
+    let renderer = heme.runtime.Cell {}
+    renderer.integers[2] = heme.schema.ROOT
+    renderer.integers[1] = 1
+    renderer.integers[3] = 2
+    let window = heme.runtime.Cell {}
+    window.integers[0] = 160
+    window.integers[1] = 100
+    heme.runtime.Graph { running: true,drivers: [],reactions: [],frame: heme.runtime.Frame { sdk: heme.sdk.host(),
+        cells: [renderer,window,heme.runtime.Cell {}],delta: 0.0,texels: [],pixels: Vec.filled(16000,0u32) } }
+}
+
+test "direct GUI controls inherit canvas space and capture clicks without a textured skin" {
+    let g = test_graph()
+    let renderer = heme.Renderer2D.from_cell(0,g.frame)
+    let .Some(canvas) = Canvas.create(mut g,renderer) else { assert false; return }
+    let .Some(panel) = Panel.create(mut g,renderer) else { assert false; return }
+    let .Some(button) = Button.create(mut g,renderer) else { assert false; return }
+    let .Some(control) = Control.create(mut g,renderer) else { assert false; return }
+    assert panel.control.set_parent(mut g.frame,.Some(canvas.control))
+    assert button.control.set_parent(mut g.frame,.Some(panel.control))
+    assert !panel.control.set_parent(mut g.frame,.Some(button.control))
+    panel.control.place(mut g.frame,10.0,5.0)
+    button.control.place(mut g.frame,0.0,0.0,0.5,0.5)
+    assert button.control.surface().sprite().position(g.frame).world(g.frame).x == 90.0
+    assert !button.control.surface().style(g.frame).sliced
+    let .Some(hot) = heme.Material.create(mut g.frame,0xff00ff00) else { assert false; return }
+    assert button.set_skin(mut g.frame,.Pressed,.None,heme.MaterialUse { material: hot })
+    heme.surface_input(mut g.frame,1,100.0,45.0,1.0,-1.0)
+    let _ = g.advance(0.016)
+    assert button.held(g.frame) && button.focused(g.frame)
+    assert g.frame.cells[button.pressed().cell].revision == 1
+    let other = test_graph()
+    heme.scene.mirror_sprite(button.control.cell,g.frame,0,mut other.frame)
+    assert other.frame.cells[0].integers[5] == hot.id && other.frame.cells[0].integers[10] == 0
+    assert other.frame.cells[1].numbers[0] == 90.0
+    renderer.draw(mut g.frame)
+    assert g.frame.pixels[45*160+100] == 0xff00ff00
+    heme.surface_input(mut g.frame,1,20.0,20.0,0.0,-1.0)
+    let _ = g.advance(0.016)
+    assert !button.clicked(g.frame) && !button.held(g.frame)
+    button.control.set_background(mut g.frame,false)
+    heme.surface_input(mut g.frame,1,100.0,45.0,1.0,-1.0)
+    heme.surface_input(mut g.frame,1,100.0,45.0,0.0,-1.0)
+    let _ = g.advance(0.016)
+    assert button.clicked(g.frame) && g.frame.cells[button.click().cell].revision == 1
+    let _ = g.advance(0.016)
+    assert !button.clicked(g.frame)
+    heme.surface_input(mut g.frame,1,-1.0,-1.0,-1.0,13.0)
+    let _ = g.advance(0.016)
+    assert button.clicked(g.frame)
+    panel.control.set_enabled(mut g.frame,false)
+    let _ = g.advance(0.016)
+    assert !button.control.enabled(g.frame) && !button.focused(g.frame)
+    assert control.visible(g.frame)
+}
+
+test "nine slice preserves corners tiles edges and omits hidden centers" {
+    let g = test_graph()
+    let renderer = heme.Renderer2D.from_cell(0,g.frame)
+    let texture = heme.Texture2D { cell: g.frame.cells.len() }
+    g.frame.cells.push(heme.runtime.Cell {})
+    texture.set_pixels(mut g.frame,heme.types.Texture { width: 4,height: 3 },
+        [0xff000001,0xff000002,0xff000003,0xff000004,0xff000005,0xff000006,0xff000007,0xff000008,0xff000009,0xff00000a,0xff00000b,0xff00000c])
+    let style = heme.SliceStyle { left: 1.0,right: 1.0,top: 1.0,bottom: 1.0,width: 11.0,height: 8.0,edges: .Tile,center: .Hidden }
+    let .Some(n) = heme.NineSlice2D.create(mut g.frame,renderer,.Some(texture),style) else { assert false; return }
+    renderer.draw(mut g.frame)
+    assert g.frame.pixels[0] == 0xff000001 && g.frame.pixels[10] == 0xff000004
+    assert g.frame.pixels[3] == 0xff000002 && g.frame.pixels[7*160+10] == 0xff00000c
+    assert g.frame.pixels[161] == 0
+    g.frame.recording = true
+    renderer.draw(mut g.frame)
+    assert g.frame.commands[3] == 8
+    style.sliced = false
+    assert n.set_style(mut g.frame,style)
+    renderer.draw(mut g.frame)
+    assert g.frame.commands[3] == 1
+    style.sliced = true
+    style.width = 1.0
+    assert n.set_style(mut g.frame,style)
+    renderer.draw(mut g.frame)
+    assert g.frame.commands[3] <= 3
+}

@@ -1,0 +1,59 @@
+namespace heme.editor
+
+// Discovery keeps descriptors even when a project masks their registrations.
+pub struct Provider {
+    pub key: str
+    pub name: str
+    pub category: str
+    pub path: str
+    pub registry: heme.schema.Registry
+    pub controls: Option<ModuleUI> = .None
+}
+
+pub fn module_category(registry: heme.schema.Registry) -> str {
+    if !registry.category.trim().is_empty() { return registry.category.trim().clone() }
+    let groups = node_categories(registry.types)
+    if groups.len() == 1 { return groups[0].label.clone() }
+    "General"
+}
+
+priv fn activate_provider(mut catalog: Catalog, provider: Provider) {
+    catalog.register_nodes(provider.registry)
+    if provider.controls is .Some(ui_module) {
+        let register = ui_module.register
+        let _ = register(mut catalog)
+    }
+}
+
+pub fn Catalog.install(mut catalog: Catalog, provider: Provider, active: bool = true) -> bool {
+    if provider.key.is_empty() || (catalog.providers.any { p => p.key == provider.key }) { return false }
+    if (provider.registry.types.any { node => catalog.node(node.id).is_some() || (catalog.providers.any { p => p.registry.contains(node.id) }) }) { return false }
+    catalog.providers.push(provider.clone())
+    if active { activate_provider(mut catalog,provider) }
+    true
+}
+
+pub fn configure_modules(mut s: State, disabled: Vec<str>, refresh: bool = false) {
+    if !refresh && disabled == s.project.disabled_modules { return }
+    close_tool(mut s)
+    let providers = s.catalog.providers.clone()
+    let catalog = s.base_catalog.clone()
+    catalog.providers = providers.clone()
+    for provider in providers {
+        if !disabled.contains(provider.key) { activate_provider(mut catalog,provider) }
+    }
+    if compiler_kind(catalog).is_empty() { s.inline_module = .None }
+    if s.inline_module is .Some(provider) { activate_inline(mut catalog,provider) }
+    s.catalog = move catalog
+    s.project.disabled_modules = disabled.clone()
+}
+
+pub fn toggle_module(mut s: State, id: str) {
+    if !(s.catalog.providers.any { provider => provider.key == id }) { return }
+    checkpoint(mut s)
+    let data = snapshot_project(s)
+    if data.disabled_modules.contains(id) {
+        data.disabled_modules = [item.clone() for item in data.disabled_modules if item != id]
+    } else { data.disabled_modules.push(id.clone()) }
+    if restore_project(mut s,data) { s.project.dirty = true }
+}

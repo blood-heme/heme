@@ -1,0 +1,128 @@
+namespace heme.editor
+
+pub fn graph_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st: Styles) {
+    let anchor = ui.canvas.Pt.new(width*0.5, (height-56.0)*0.5)
+    v.col("graph-panel", ui.Box { h: .Fixed { pt: height }, gap: 4.0 }) { mut v =>
+        v.row("breadcrumbs", ui.Box { h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center }) { mut v =>
+            button(mut v, "root", "Scene", st.button, .OpenGraph { id: 0, width, height: height-56.0 })
+            for id in scope_path(s) {
+                v.text("separator-$id", "/", st.muted)
+                button(mut v, "scope-$id", s.nodes[find_node(s.nodes, id)].name, st.button, .OpenGraph { id, width, height: height-56.0 })
+            }
+        }
+        v.row("camera", ui.Box { gap: 4.0, h: .Fixed { pt: 24.0 } }) { mut v =>
+            button(mut v, "out", "−", st.button, .Zoom { factor: 0.8, anchor })
+            button(mut v, "reset", "${(s.camera.zoom*100.0).to_u32()}%", st.button, .Zoom { factor: 1.0/s.camera.zoom, anchor })
+            button(mut v, "in", "+", st.button, .Zoom { factor: 1.25, anchor })
+            button(mut v, "fit", "Fit", st.button, .Fit { width, height: height-56.0 })
+        }
+        graph_canvas(s, mut v, width, height-56.0)
+    }
+}
+
+priv fn graph_canvas(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
+    let clip = v.style(ui.Style { bg: .Some(ink(0x111113)), clip_children: true })
+    v.stack("graph", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: clip }) { mut v =>
+        v.canvas("wires", ui.Size { w: width, h: height }) { mut ctx, _time =>
+            let grid = ui.canvas.StrokeStyle { ink: ink(0x202024), width: 1.0 }
+            let step = 40.0 * s.camera.zoom
+            let ox = s.camera.x - std.f32.floor(s.camera.x/step)*step
+            let oy = s.camera.y - std.f32.floor(s.camera.y/step)*step
+            for i in 0..(width/step+1.0).to_u64() { let x = ox+i.to_f32()*step; ctx.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, height), grid) }
+            for i in 0..(height/step+1.0).to_u64() { let y = oy+i.to_f32()*step; ctx.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(width, y), grid) }
+            let property = Port { name: "", input: false, kind: "", color: 0xb49af9, cell: ROOT }
+            for link in s.bindings.links {
+                if property_point(s,link.source,false) is .Some(a) && property_point(s,link.target,true) is .Some(b) {
+                    paint_wire(mut ctx,s,a,b,property,1.6,false)
+                }
+            }
+            if s.gesture is .Property { start,cursor } && property_point(s,start.field,start.input) is .Some(origin) {
+                if start.input { paint_wire(mut ctx,s,cursor,origin,property,2.5,false) }
+                else { paint_wire(mut ctx,s,origin,cursor,property,2.5,false) }
+            }
+            for edge in s.edges {
+                if display_edge(s, edge) is .Some(points) { paint_wire(mut ctx, s, points.0, points.1, port_at(s, edge.source), 1.5, implicit_link(s, edge)) }
+            }
+            if s.gesture is .Wire { slot, start, cursor, .. } && slot >= slot_edges(s,start).len() {
+                let target = if hit_port(s, cursor) is .Some(end) && compatible(s, start, end) { slot_point(s,end,slot_edges(s,end).len()) } else { cursor }
+                let origin = slot_point(s, start, slot)
+                if port_at(s, start).input { paint_wire(mut ctx, s, target, origin, port_at(s, start), 2.5, false) }
+                else { paint_wire(mut ctx, s, origin, target, port_at(s, start), 2.5, false) }
+            }
+        }
+        v.decorative()
+        v.stack("cards", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            paint_boundaries(s, mut v)
+            for expanded in [false,true] {
+                for node in s.nodes {
+                    if (s.reveal_properties == .Some(node.id)) != expanded || !graph_visible(s,node) { continue }
+                    v.stack("card-${node.id}",ui.Box { w: .Fill,h: .Fill }) { mut v => paint_card(s,node,mut v) }
+                }
+            }
+            if s.gesture is .Box { start, cursor } {
+                let box = selection_box(s.camera.screen(start), s.camera.screen(cursor))
+                v.stack("marquee", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: box, fill: ui.Color.from_rgb(0xef4444, 0.12), border_w: 1.0, border_color: ink(0xf87171) })
+                }
+            }
+        }
+        v.decorative()
+
+    }
+    v.on_input { move event =>
+        match event.kind {
+            .Down { .. } => .Send(.GraphInput(move event)),
+            .Up { .. } => .Send(.GraphInput(move event)),
+            .Move => .Send(.GraphInput(move event)),
+            .Cancel => .Send(.GraphInput(move event)),
+            .Wheel { .. } => .Send(.GraphInput(move event)),
+            _ => .Pass
+        }
+    }
+}
+
+priv fn paint_wire(mut ctx: ui.canvas.Ctx, s: State, from: ui.canvas.Pt, to: ui.canvas.Pt, port: Port, width: f32, implicit: bool) {
+    let bend = std.num.max(36.0f32, std.f32.abs(to.x-from.x)*0.4)
+    ctx.cubic_bezier(s.camera.screen(from), s.camera.screen(ui.canvas.Pt.new(from.x+bend, from.y)),
+        s.camera.screen(ui.canvas.Pt.new(to.x-bend, to.y)), s.camera.screen(to), ui.canvas.StrokeStyle { ink: ink(port.color), width, dash_period: if implicit { 12.0 } else { 0.0 }, dash_duty: if implicit { 0.55 } else { 1.0 } })
+}
+
+priv fn paint_card(s: State, node: Node, mut v: ui.View<Msg>) {
+    let point = s.camera.screen(ui.canvas.Pt.new(node.x, node.y))
+    let zoom = s.camera.zoom
+    let width = card_width(node)*zoom
+    let height = card_height(s,node)*zoom
+    if point.x+width < 0.0 || point.y+height < 0.0 { return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: point.x, y: point.y, w: width, h: height }, radius: 7.0*zoom, fill: ink(0x1c1c20), border_w: 1.0, border_color: ink(if s.selection.contains(node.id) { 0xf87171 } else { 0x46464e }) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: point.x+1.0, y: point.y+1.0, w: width-2.0, h: TITLE_HEIGHT*zoom-1.0 }, radius: 6.0*zoom, fill: ink(if s.selection.contains(node.id) { 0x442125 } else { 0x2c2c31 }) })
+    let font = ui.Font { face: ui.FACE_MEDIUM, explicit_face: true, size_pt: 12.0*zoom }
+    let _ = v.paint_text(if node.unavailable { "${node.name} [missing]" } else { node.name.clone() }, ui.PaintText { at: ui.Rect { x: point.x+7.0*zoom, y: point.y+5.0*zoom, w: width-30.0*zoom, h: 16.0*zoom }, color: ink(0xf4f4f5), font })
+    let _ = v.paint_text("×", ui.PaintText { at: ui.Rect { x: point.x+width-19.0*zoom, y: point.y+5.0*zoom, w: 16.0*zoom, h: 16.0*zoom }, color: ink(0xd4d4d8), font })
+    paint_properties(s,node,mut v)
+    for i in 0..node.ports.len() {
+        let port = node.ports[i]
+        let endpoint = Endpoint { node: node.id, port: i }
+        let area = port_rect(s,node,i)
+        let slots = slot_edges(s,endpoint)
+        for slot in 0..slots.len()+1 {
+            let row = ui.Rect { y: area.y+slot.to_f32()*PORT_HEIGHT, h: PORT_HEIGHT, ..area }
+            let occupied = slot < slots.len()
+            let sorting = s.gesture is .Wire { start, slot: source, moved: true, .. } && start == endpoint && source < slots.len()
+            let at = s.camera.screen(ui.canvas.Pt.new(row.x, row.y))
+            let active = s.pending_source is .Some(start) && start == endpoint
+            let valid = sorting || !occupied && s.gesture is .Wire { start, .. } && compatible(s, start, endpoint)
+            let drop = s.gesture is .Wire { cursor, .. } && valid && contains(row, cursor)
+            if active || valid { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.x, y: at.y, w: row.w*zoom, h: row.h*zoom }, fill: ink(if active || drop { 0x3b5154 } else { 0x243d3f }) }) }
+            let hint_width = if port.many && !occupied { 76.0f32 } else { 55.0f32 }
+            let hint = if occupied { "≡" } else if port.input && passive_port(s,endpoint) {
+                compact_inspection(inspect_probe(s,.Port(endpoint)).summary,12)
+            } else { port_hint(port) }
+            let label = if occupied {
+                let node_name = s.nodes[find_node(s.nodes,slots[slot].source.node)].name.clone()
+                "● $slot  $node_name"
+            } else if port.many && port.input { "○ + ${port.title()}" } else if port.input { "○ ${port.title()}" } else { "${port.title()} ●" }
+            let _ = v.paint_text(label, ui.PaintText { at: ui.Rect { x: at.x+(if port.input { 6.0 } else { 57.0 })*zoom, y: at.y+4.0*zoom, w: (row.w-(if occupied { 30.0 } else { hint_width+8.0 }))*zoom, h: 16.0*zoom }, color: ink(port.color), font: ui.Font { align: if port.input { .Left } else { .Right }, ..font } })
+            let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect { x: at.x+(if port.input { row.w-hint_width-6.0 } else { 6.0 })*zoom, y: at.y+5.0*zoom, w: hint_width*zoom, h: 14.0*zoom }, color: ink(0xa1a1aa), font: ui.Font { face: ui.FACE_REGULAR, explicit_face: true, size_pt: 9.0*zoom, align: if port.input { .Right } else { .Left } } })
+        }
+    }
+}

@@ -1,0 +1,139 @@
+namespace heme.editor
+
+// Runtime indices are one-based in the debugger. Group by both parent
+// instance and owner cell, so two copies of a spawner stay independent.
+pub struct Branches {
+    pub first: Vec<Map<u64,u64>> = []
+    pub next: Vec<u64> = []
+    pub live: u64 = 0
+}
+
+pub fn scene_branches(s: State) -> Branches {
+    let count = s.children.list.len()
+    let tree = Branches { next: Vec.filled(count,ROOT) }
+    tree.first.reserve(count+1)
+    for _ in 0..count+1 { tree.first.push(Map.new<u64,u64>()) }
+    let i = count
+    while i > 0 {
+        i -= 1
+        let item = s.children.list[i]
+        let parent = if item.parent is .Some(p) { p+1 } else { 0u64 }
+        if parent > i || (!item.loaded && item.group.is_some()) { continue }
+        if item.loaded { tree.live += 1 }
+        tree.next[i] = tree.first[parent].lookup(item.owner) ?? ROOT
+        tree.first[parent].insert(item.owner,i)
+    }
+    tree
+}
+
+pub fn scene_marker(mut v: ui.View<Msg>,key: str,instance: bool) {
+    let style = v.style(ui.Style { radius: if instance { 4.0 } else { 1.0 },
+        bg: .Some(ink(if instance { 0x60dcc0 } else { 0xeab569 })) })
+    v.rect(key,ui.Box { w: .Fixed { pt: 8.0 },h: .Fixed { pt: 8.0 },style })
+}
+
+pub fn scene_legend(mut v: ui.View<Msg>,st: Styles,width: f32) {
+    let lines = if width < 178.0 { 2u64 } else { 1u64 }
+    for line in 0..lines {
+        v.row("legend-$line",ui.Box { h: .Fixed { pt: 18.0 },align: .Center,gap: 5.0 }) { mut v =>
+            if line == 0 {
+                scene_marker(mut v,"fixture",false)
+                v.text("fixtures","Stage Fixture",st.muted)
+            }
+            if lines == 1 { v.spacer("space",.Fill,.Fixed { pt: 1.0 }) }
+            if line+1 == lines {
+                scene_marker(mut v,"live",true)
+                v.text("instances","Instance",st.muted)
+            }
+        }
+    }
+}
+
+pub fn instance_rows(s: State,tree: Branches,parent: u64,owner: u64,depth: u64,mut v: ui.View<Msg>,st: Styles) {
+    if owner == ROOT { return }
+    let cursor = tree.first[parent].lookup(owner) ?? return
+    let indent = std.num.min(depth,5u64).to_f32()*10.0
+    while cursor != ROOT {
+        let index = cursor+1
+        let item = s.children.list[cursor]
+        cursor = tree.next[cursor]
+        if !item.loaded {
+            v.row("idle-$index",ui.Box { h: .Fixed { pt: 21.0 },align: .Center }) { mut v =>
+                v.spacer("pad",.Fixed { pt: indent+12.0 },.Fixed { pt: 1.0 })
+                v.text("off","○  Unloaded",st.muted)
+            }
+            continue
+        }
+        let open = !s.monitor.folded.contains(index)
+        let prefix = if open { "▾" } else { "▸" }
+        let suffix = if item.ticket == 0 { "" } else { " #${item.ticket}" }
+        let name = scene_name(s,item.id)
+        let style = v.style(ui.Style { radius: 4.0,bg: .Some(ink(0x1c302e)),hover_bg: .Some(ink(0x25413b)) })
+        v.row("stage-$index",ui.Box { align: .Center,h: .Fixed { pt: 26.0 },gap: 5.0,style }) { mut v =>
+            v.spacer("pad",.Fixed { pt: indent },.Fixed { pt: 1.0 })
+            v.text("fold",prefix,st.text)
+            scene_marker(mut v,"dot",true)
+            v.text_box("title","$name$suffix",.Fill,.Fixed { pt: 18.0 },st.text)
+            v.text("id","@$index ",st.muted)
+        }
+        v.on_click(.FoldRuntime(index))
+        v.describe_click_label("Instance $name$suffix @$index")
+        if !open { continue }
+        for node in item.program.nodes {
+            if node.cell == ROOT || node.editor_only { continue }
+            live_row(s,LiveNode { index,ticket: item.ticket,scene: item.id,node: node.id },indent,mut v,st)
+            instance_rows(s,tree,index,node.cell,depth+1,mut v,st)
+        }
+    }
+}
+
+priv fn live_row(s: State,key: LiveNode,indent: f32,mut v: ui.View<Msg>,st: Styles) {
+    let selected = s.monitor.selected == .Some(key)
+    let style = v.style(ui.Style { radius: 4.0,bg: if selected { .Some(ink(0x442125)) } else { .None },hover_bg: .Some(ink(0x303036)) })
+    v.row("live-${key.index}-${key.node}",ui.Box { h: .Fixed { pt: 24.0 },align: .Center,style }) { mut v =>
+        v.spacer("pad",.Fixed { pt: indent+22.0 },.Fixed { pt: 1.0 })
+        scene_marker(mut v,"dot",true)
+        v.spacer("gap",.Fixed { pt: 6.0 },.Fixed { pt: 1.0 })
+        v.text_box("label",live_name(s,key),.Fill,.Fixed { pt: 18.0 },st.text)
+    }
+    v.on_click(.LiveSelect(key))
+}
+
+pub fn runtime_inspector(s: State,key: LiveNode,mut v: ui.View<Msg>,st: Styles) {
+    let .Some(node) = live_description(s,key) else { v.text("gone","Instance unloaded",st.muted); return }
+    heading(mut v,"title",live_name(s,key))
+    v.text("type","${node.label} · read only",st.muted)
+    v.text("scene","${scene_name(s,key.scene)} @${key.index} · cell ${node.cell}",st.muted)
+    if key.index > 0 {
+        let item = s.children.list[key.index-1]
+        let parent = if item.parent is .Some(p) { p+1 } else { 0u64 }
+        v.text("owner","Parent @$parent · owner cell ${item.owner}",st.muted)
+        if item.group.is_some() { v.text("ticket","Spawn #${item.ticket}",st.text) }
+    }
+    if key.index == 0 { runtime_fields(s,node,s.preview.graph.frame,mut v,st) }
+    else { runtime_fields(s,node,s.children.list[key.index-1].graph.frame,mut v,st) }
+}
+
+priv fn runtime_fields(s: State,node: heme.schema.Description,frame: heme.runtime.Frame,mut v: ui.View<Msg>,st: Styles) {
+    for i in 0..node.properties.len() {
+        let field = node.properties[i].input.field
+        if field.hidden_in("inspector") { continue }
+        let read = field.read
+        let value = read(node.cell,field.context,frame)
+        let detail = if s.catalog.value_type(value.type_id) is .Some(info) && info.describe is .Some(describe) {
+            describe(s,value).clone()
+        } else { (value.text() ?? value.data).clone() }
+        v.text("label-$i",field.label,st.muted)
+        v.text_box("field-$i",compact_inspection(detail,96),.Fill,.Fixed { pt: 20.0 },st.text)
+    }
+    if !node.ports.is_empty() { heading(mut v,"ports","Live I/O") }
+    for i in 0..node.ports.len() {
+        let p = node.ports[i]
+        let name = if p.label.is_empty() { p.name.clone() } else { p.label.clone() }
+        let way = if p.input { "In" } else { "Out" }
+        v.text("port-$i","$way · $name",st.text)
+        if p.cell < frame.cells.len() {
+            v.text("rev-$i","${p.type_label} · cell ${p.cell} · rev ${frame.cells[p.cell].revision}",st.muted)
+        }
+    }
+}

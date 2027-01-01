@@ -8,9 +8,14 @@ pub fn host_state_size() -> u32 { heme.runtime.storage_size().to_u32() }
 @export("heme_state_align")
 pub fn host_state_align() -> u32 { 16 }
 
+@export("heme_dispose")
+pub fn host_dispose(address: u64) {
+    provide { std.Unsafe, HostMemory, SceneStorage } { heme.runtime.dispose(address) }
+}
+
 @export("heme_init")
 pub fn host_init(address: u64) {
-    provide { std.Unsafe } {
+    provide { std.Unsafe, HostMemory, SceneStorage } {
         heme.runtime.initialize(address)
         provide { heme.runtime.Live(address), heme.app.Hosted(address), heme.app.Platform } { main() }
     }
@@ -46,6 +51,16 @@ pub fn host_frame_count(address: u64) -> u64 {
     provide { std.Unsafe } { heme.app.frame_count(address) }
 }
 
+@export("heme_window_count")
+pub fn host_window_count(address: u64) -> u32 {
+    provide { std.Unsafe } { heme.app.stages(address,std.u64.MAX) }
+}
+
+@export("heme_select_window")
+pub fn host_select_window(address: u64, index: u32) -> u32 {
+    provide { std.Unsafe } { if heme.app.stages(address,index.to_u64()) > index { 1 } else { 0 } }
+}
+
 @export("heme_window_width")
 pub fn host_window_width(address: u64) -> u32 {
     provide { std.Unsafe } { heme.app.window_dimension(address, 0) }
@@ -60,5 +75,82 @@ pub fn host_window_height(address: u64) -> u32 {
 pub fn host_running(address: u64) -> u32 {
     provide { std.Unsafe } {
         if heme.runtime.read<heme.runtime.Header>(address).running { 1 } else { 0 }
+    }
+}
+
+@export("heme_window_fullscreen")
+pub fn host_window_fullscreen(address: u64) -> u32 {
+    provide { std.Unsafe } { heme.app.window_dimension(address, 3) }
+}
+
+@export("heme_set_window_fullscreen")
+pub fn host_set_window_fullscreen(address: u64, enabled: u32) {
+    provide { std.Unsafe } { heme.app.set_window_fullscreen(address, enabled != 0) }
+}
+
+@export("heme_draw_capacity")
+pub fn host_draw_capacity() -> u32 { heme.runtime.draw_capacity().to_u32() }
+
+@export("heme_record")
+pub fn host_record(address: u64, delta: f64, mut words: [u32]) -> u32 {
+    if words.len() < heme.runtime.draw_capacity() { return 0 }
+    words[0] = 0
+    provide { std.Unsafe } { if heme.runtime.record(address, delta, mut words) { 1 } else { words[0] } }
+}
+
+
+pub extern service HostMemory {
+    fn allocate(bytes: u64) -> u64 = "heme_host_alloc"
+    fn release(address: u64) = "heme_host_free"
+}
+
+pub layer SceneStorage: heme.runtime.Storage needs { HostMemory } {
+    fn allocate(bytes: u64) -> u64 { HostMemory.allocate(bytes) }
+    fn release(address: u64) { HostMemory.release(address) }
+}
+
+@export("heme_input")
+pub fn host_input(address: u64, x: f64, y: f64, pressed: f64, key: f64) {
+    provide { std.Unsafe } {
+        for i in 0..heme.runtime.read<heme.runtime.Header>(address).cells {
+            let data = heme.runtime.read_cell(address,i)
+            if data.integers[15] != heme.INPUT_TAG { continue }
+            heme.input_event(mut data,x,y,pressed,key)
+            heme.runtime.write_cell(address,i,data)
+        }
+    }
+}
+
+@export("heme_tone")
+pub fn host_tone(address: u64, index: u32, component: u32) -> f64 {
+    provide { std.Unsafe } {
+        let header = heme.runtime.read<heme.runtime.Header>(address)
+        if index.to_u64() >= header.cells { return -1.0 }
+        let data = heme.runtime.read_cell(address,index.to_u64())
+        if header.paused || data.integers[15] != heme.TONE_TAG || component > 1 { return 0.0 }
+        std.num.clamp(data.numbers[component.to_u64()],0.0,if component == 0 { 20000.0 } else { 1.0 })
+    }
+}
+
+@export("heme_window_loaded")
+pub fn host_window_loaded(address: u64) -> u32 {
+    provide { std.Unsafe } { if heme.app.window_loaded(address) { 1 } else { 0 } }
+}
+
+// The primary simulation decides scene lifetimes. Each presentation session
+// keeps its own input, rendering and fullscreen state.
+@export("heme_follow_scenes")
+pub fn host_follow_scenes(address: u64, primary: u64) {
+    provide { std.Unsafe } {
+        let header = heme.runtime.read<heme.runtime.Header>(address)
+        let source = heme.runtime.read<heme.runtime.Header>(primary)
+        if header.cells != source.cells { return }
+        for i in 0..header.resources {
+            let item = heme.runtime.read<heme.runtime.Resource>(header.resource_data.base+i*std.mem.size_of<heme.runtime.Resource>())
+            if item.key != heme.scene.INSTANCE_MARKER { continue }
+            let marker = heme.runtime.read_cell(address,item.cell)
+            marker.integers[0] = 1 + heme.runtime.read_cell(primary,item.cell).revision
+            heme.runtime.write_cell(address,item.cell,marker)
+        }
     }
 }

@@ -1,0 +1,93 @@
+namespace heme.editor
+
+@derive(Copy, Eq)
+pub enum DragPayload { Node(u64), Field(FieldRef), Resource(ResourceRef) }
+
+@derive(Copy)
+pub struct Transfer {
+    pub candidate: Option<u64> = .None
+    pub entered: u64 = 0
+    pub source: DragPayload
+    pub press: ui.canvas.Pt
+    pub point: ui.canvas.Pt
+    pub mods: ui.Mods
+    pub moved: bool = false
+}
+
+@derive(Copy)
+pub struct FieldDrop { pub source: DragPayload, pub point: ui.canvas.Pt }
+
+pub struct BindingMenu { pub destinations: Vec<FieldRef> = [], pub target: FieldRef, pub choices: Vec<FieldRef>, pub point: ui.canvas.Pt }
+
+pub fn cancel_transfer(mut s: State) { s.transfer = .None; s.drop_pending = .None; s.drop_hover = .None }
+
+pub fn transfer_input(mut s: State, source: DragPayload, move event: ui.InputEvent) {
+    let point = ui.canvas.Pt.new(event.rect.x+event.x, event.rect.y+event.y)
+    match event.kind {
+        .Down { button: .Left, .. } => { s.transfer = .Some(Transfer { source, press: point, point, mods: event.mods }) },
+        .Move => move_transfer(mut s, point),
+        .Up { button: .Left } => finish_transfer(mut s, point),
+        .Cancel => { s.transfer = .None; s.drop_hover = .None },
+        _ => ()
+    }
+}
+
+pub fn move_transfer(mut s: State, point: ui.canvas.Pt) {
+    if s.transfer is .Some(value) {
+        let dx = point.x-value.press.x
+        let dy = point.y-value.press.y
+        s.transfer = .Some(Transfer { point, moved: value.moved || dx*dx+dy*dy > 16.0, ..value })
+    }
+}
+
+pub fn finish_transfer(mut s: State, point: ui.canvas.Pt) {
+    let .Some(value) = std.mem.take(mut s.transfer) else { return }
+    if value.moved { s.drop_pending = .Some(FieldDrop { source: value.source, point }) }
+    else if value.source is .Node(id) { select_with(mut s, id, value.mods, false) }
+    else if value.source is .Resource(reference) { select_resource(mut s, reference) }
+    s.drop_hover = .None
+}
+
+pub fn value_drag(mut s: State, reference: FieldRef, event: ui.DragEvent) {
+    let point = ui.canvas.Pt.new(event.x, event.y)
+    match event.kind {
+        .Start => { s.transfer = .Some(Transfer { source: .Field(reference), press: ui.canvas.Pt.new(event.start_x, event.start_y), point, mods: ui.Mods {} }); move_transfer(mut s, point) },
+        .Move => move_transfer(mut s, point),
+        .End => { move_transfer(mut s, point); finish_transfer(mut s, point) },
+        .Cancel => { s.transfer = .None; s.drop_hover = .None }
+    }
+}
+
+pub fn show_bindings(mut s: State, target: FieldRef, only_node: Option<u64>, point: ui.canvas.Pt) {
+    s.binding_menu = .Some(BindingMenu { target, choices: compatible_fields(s, target, only_node,true), point })
+    s.context = .None
+    s.show_color = false
+    s.target_menu = .None
+}
+
+pub fn drop_on_field(mut s: State, source: DragPayload, target: FieldRef, point: ui.canvas.Pt) {
+    if !can_drop_field(s, source, target) { return }
+    s.project.dirty = true
+    match source {
+        .Field(reference) => { let _ = bind_field(mut s, reference, target) },
+        .Resource(reference) => {
+            let value = resource_value(s, reference) ?? return
+            unbind_field(mut s, target)
+            let _ = write_field(mut s, target, value)
+            s.resource_selection = .None
+            s.preview.render()
+        },
+        .Node(id) => {
+            if offered_node_value(s, id, target) is .Some(value) {
+                unbind_field(mut s, target)
+                let _ = write_field(mut s, target, value)
+                s.preview.render()
+                s.report(.Notice, "Assigned ${s.nodes[find_node(s.nodes, id)].name} to ${field_name(s, target)}.")
+                return
+            }
+            let choices = compatible_fields(s, target, .Some(id))
+            if choices.len() == 1 { let _ = bind_field(mut s, choices[0], target) }
+            else { show_bindings(mut s, target, .Some(id), point) }
+        }
+    }
+}

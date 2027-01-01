@@ -1,0 +1,155 @@
+namespace heme
+
+pub const PARTICLE_NODE: str = "heme.particle_emitter2d"
+pub const PARTICLE_TAG: u64 = 0x48454d4550415254
+
+@derive(Copy,schema.Inspect)
+pub struct ParticleSettings {
+    @schema.Inspect(label: "Burst count",group: "Emission",slot: 7,min: 0,integer: true)
+    pub count: f64 = 24.0
+    @schema.Inspect(label: "Particles / second",group: "Emission",slot: 8,min: 0)
+    pub rate: f64 = 12.0
+    @schema.Inspect(label: "Lifetime (s)",group: "Emission",slot: 9,minimum: "0.01",step: "0.05")
+    pub lifetime: f64 = 0.65
+    @schema.Inspect(label: "Speed",group: "Motion",slot: 10,min: 0)
+    pub speed: f64 = 180.0
+    @schema.Inspect(label: "Gravity Y",group: "Motion",slot: 11)
+    pub gravity: f64 = 0.0
+    @schema.Inspect(label: "Drag",group: "Motion",slot: 12,min: 0,step: "0.1")
+    pub drag: f64 = 1.5
+    @schema.Inspect(label: "Start size",group: "Appearance",slot: 13,min: 0)
+    pub size: f64 = 8.0
+    @schema.Inspect(label: "End size",group: "Appearance",slot: 14,min: 0)
+    pub finish: f64 = 1.0
+    @schema.Inspect(label: "Burst trigger",group: "Emission",slot: 15)
+    pub trigger: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct ParticleEmitter2D { pub cell: u64 }
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f64, pub y: f64, pub vx: f64, pub vy: f64
+    pub age: f64 = 0.0, pub life: f64, pub size: f64
+}
+
+// Simulation state belongs to the living frame, never to project cells.
+pub struct ParticleCloud {
+    pub owner: u64
+    pub items: Vec<Particle> = []
+    pub remainder: f64 = 0.0
+    pub triggered: bool = false
+    pub sequence: u64 = 0
+}
+
+pub fn particle_cloud(cell: u64,mut frame: runtime.Frame) -> u64 {
+    for i in 0..frame.clouds.len() { if frame.clouds[i].owner == cell { return i } }
+    frame.clouds.push(ParticleCloud { owner: cell })
+    frame.clouds.len()-1
+}
+
+pub fn ParticleEmitter2D.sprite(e: ParticleEmitter2D) -> Sprite2D { Sprite2D { cell: e.cell } }
+pub fn ParticleEmitter2D.renderable(e: ParticleEmitter2D) -> Renderable { e.sprite().renderable() }
+pub fn ParticleEmitter2D.set_texture(e: ParticleEmitter2D,mut frame: runtime.Frame,image: Option<Texture2D>) -> bool {
+    NineSlice2D { cell: e.cell }.set_texture(mut frame,image)
+}
+pub fn ParticleEmitter2D.set_material(e: ParticleEmitter2D,mut frame: runtime.Frame,m: Material) -> bool {
+    e.sprite().set_material(mut frame,m)
+}
+
+pub fn ParticleEmitter2D.settings(e: ParticleEmitter2D,frame: runtime.Frame) -> ParticleSettings {
+    let d = frame.cells[e.cell]
+    ParticleSettings { count: d.numbers[7],rate: d.numbers[8],lifetime: d.numbers[9],speed: d.numbers[10],
+        gravity: d.numbers[11],drag: d.numbers[12],size: d.numbers[13],finish: d.numbers[14],trigger: d.numbers[15] }
+}
+
+pub fn particle_cell(cell: u64,s: ParticleSettings) -> runtime.Cell {
+    let d = slice_cell(cell,schema.ROOT)
+    d.integers[15] = PARTICLE_TAG
+    d.numbers[5] = 0.5
+    d.numbers[6] = 0.5
+    let values = [s.count,s.rate,s.lifetime,s.speed,s.gravity,s.drag,s.size,s.finish,s.trigger]
+    for i in 0..values.len() { d.numbers[7+i] = values[i] }
+    d
+}
+
+pub fn ParticleEmitter2D.set_settings(e: ParticleEmitter2D,mut frame: runtime.Frame,s: ParticleSettings) -> bool {
+    let d = particle_cell(e.cell,s)
+    for i in 7..16 { if !std.f64.is_finite(d.numbers[i]) { return false } }
+    if s.count < 0.0 || s.rate < 0.0 || s.lifetime <= 0.0 || s.drag < 0.0 || s.size < 0.0 || s.finish < 0.0 || s.speed < 0.0 { return false }
+    for i in 7..16 { frame.cells[e.cell].numbers[i] = d.numbers[i] }
+    frame.cells[e.cell].revision += 1
+    true
+}
+
+pub fn ParticleEmitter2D.live_count(e: ParticleEmitter2D,frame: runtime.Frame) -> u64 {
+    for cloud in frame.clouds { if cloud.owner == e.cell { return cloud.items.len() } }
+    0
+}
+
+pub fn ParticleEmitter2D.create(mut frame: runtime.Frame,renderer: Renderer2D,s: ParticleSettings = ParticleSettings {}) -> Option<ParticleEmitter2D> {
+    let cell = frame.cells.len()
+    if renderer.cell >= cell { return .None }
+    frame.cells.push(particle_cell(cell,s))
+    frame.cells.push(runtime.Cell {})
+    let emitter = ParticleEmitter2D { cell }
+    emitter.renderable().attach(renderer,mut frame)
+    .Some(emitter)
+}
+
+pub fn ParticleEmitter2D.clear(e: ParticleEmitter2D,mut frame: runtime.Frame) {
+    let i = particle_cloud(e.cell,mut frame)
+    frame.clouds[i] = ParticleCloud { owner: e.cell }
+}
+
+pub fn ParticleEmitter2D.burst(e: ParticleEmitter2D,mut frame: runtime.Frame) {
+    let amount = e.settings(frame).count
+    e.emit(mut frame,amount)
+}
+
+pub fn ParticleEmitter2D.emit(e: ParticleEmitter2D,mut frame: runtime.Frame,count: f64) {
+    let s = e.settings(frame)
+    if !std.f64.is_finite(count) || count < 1.0 || !std.f64.is_finite(s.lifetime) || s.lifetime <= 0.0 { return }
+    let pos = e.sprite().position(frame).world(frame)
+    let i = particle_cloud(e.cell,mut frame)
+    // Bound allocation from untrusted scene values and repeatable graph events.
+    let available = 65536-std.num.min(65536u64,frame.clouds[i].items.len())
+    let amount = std.num.min(count,available.to_f64()).to_u64()
+    for _n in 0..amount {
+        frame.clouds[i].sequence += 1
+        let n = frame.clouds[i].sequence.to_f64()+e.cell.to_f64()*131.0
+        let angle = n*2.39996323
+        let speed = s.speed*(0.32+0.68*(std.f64.abs(std.f64.sin(n*12.9898)*43758.5453)%1.0))
+        frame.clouds[i].items.push(Particle { x: pos.x,y: pos.y,vx: speed*std.f64.cos(angle),vy: speed*std.f64.sin(angle),
+            life: s.lifetime,size: 0.5+0.5*(std.f64.abs(std.f64.sin(n*7.457)*21917.241)%1.0) })
+    }
+}
+
+pub fn ParticleEmitter2D.advance(e: ParticleEmitter2D,mut frame: runtime.Frame,dt: f64) {
+    if !std.f64.is_finite(dt) || dt < 0.0 { return }
+    let s = e.settings(frame)
+    let i = particle_cloud(e.cell,mut frame)
+    let damping = 1.0/(1.0+std.num.max(0.0,s.drag)*dt)
+    let kept = 0u64
+    for j in 0..frame.clouds[i].items.len() {
+        let p = frame.clouds[i].items[j]
+        p.age += dt
+        if p.age >= p.life { continue }
+        p.vx *= damping
+        p.vy = (p.vy+s.gravity*dt)*damping
+        p.x += p.vx*dt
+        p.y += p.vy*dt
+        frame.clouds[i].items[kept] = p
+        kept += 1
+    }
+    while frame.clouds[i].items.len() > kept { let _ = frame.clouds[i].items.pop() ?? return }
+    let fire = s.trigger > 0.0 && !frame.clouds[i].triggered
+    frame.clouds[i].triggered = s.trigger > 0.0
+    let total = frame.clouds[i].remainder+std.num.max(0.0,s.rate)*dt
+    if std.f64.is_finite(total) {
+        frame.clouds[i].remainder = total%1.0
+        if total >= 1.0 { e.emit(mut frame,std.f64.floor(total)) }
+    }
+    if fire { e.burst(mut frame) }
+}

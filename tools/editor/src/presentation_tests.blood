@@ -1,0 +1,21 @@
+namespace heme.editor
+
+test "display precision rounds without altering stored values" {
+    assert display_number(1.25,1) == "1.3"
+    assert display_number(-0.01,3) == "-0.010"
+    assert display_number(42.0,0) == "42"
+}
+
+test "every declared editor resolves and modules can reuse controls without registering another view" {
+    let catalog = builtin_catalog()
+    for contract in catalog.types {
+        assert !contract.id.is_empty()
+        if contract.display.editor.is_empty() { continue }
+        assert catalog.value_type(contract.id).is_some()
+    }
+    assert catalog.value_type(heme.PROJECTION_VALUE) is .Some(projection) && projection.label == "Projection"
+    let kind = heme.schema.Type { id: "example.mode",label: "Mode",
+        display: heme.schema.Presentation { editor: "heme.control.choice",options: ["A","B"] } }
+    catalog.types.push(kind)
+    assert catalog.value_type("example.mode").is_some()
+}

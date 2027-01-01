@@ -1,0 +1,42 @@
+namespace heme.editor
+
+pub struct Revision {
+    pub library: heme.scene.Library
+    pub data: ProjectData
+    pub include_texels: bool
+    pub dirty: bool
+    pub selection: Vec<u64>
+    pub locations: Vec<GraphLocation>
+    pub selected: u64
+    pub scope: u64
+    pub camera: Camera
+    pub resource: Option<ResourceRef>
+}
+
+pub fn revision(s: State, include_texels: bool = true) -> Revision {
+    Revision { library: s.project.library.clone(), dirty: s.project.dirty, selection: s.selection.clone(), locations: s.locations.clone(), include_texels, data: snapshot_project(s,include_texels), selected: s.selected, scope: s.scope, camera: s.camera, resource: s.resource_selection }
+}
+
+pub fn checkpoint(mut s: State, include_texels: bool = true) {
+    s.history_group = ""
+    let before = revision(s,include_texels)
+    s.undo.push(move before)
+    s.redo.clear()
+}
+
+pub fn travel(mut s: State, redo: bool) {
+    s.history_group = ""
+    let entry = if redo { s.redo.pop() ?? return } else { s.undo.pop() ?? return }
+    let current = revision(s,entry.include_texels)
+    if !entry.include_texels { entry.data.texels = s.preview.graph.frame.texels.clone() }
+    if !restore_project(mut s, entry.data) { return }
+    if redo { s.undo.push(move current) } else { s.redo.push(move current) }
+    s.project.library = entry.library.clone()
+    s.scope = entry.scope
+    s.camera = entry.camera
+    s.locations = entry.locations.clone()
+    s.selection = entry.selection.clone()
+    inspect_node(mut s,entry.selected)
+    s.resource_selection = entry.resource
+    s.project.dirty = entry.dirty
+}

@@ -1,0 +1,150 @@
+namespace heme.editor
+
+pub fn picker_ink(rgba: u32) -> ui.Color {
+    ui.Color.srgb((rgba & 255).to_u8(), ((rgba >> 8) & 255).to_u8(), ((rgba >> 16) & 255).to_u8(), (rgba >> 24).to_f32()/255.0)
+}
+
+pub fn color_picker(s: State, mut v: ui.View<Msg>, st: Styles) {
+    let width: f32 = 252.0
+    let height: f32 = 122.0
+    let hue = Picker { hue: s.picker.hue, saturation: 1.0, value: 1.0 }.rgba()
+    v.row("color-value", ui.Box { gap: 6.0 }) { mut v =>
+        v.stack("swatch", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 26.0 } }) { mut v =>
+            checker(mut v, 28.0, 26.0)
+            let swatch = v.style(ui.Style { bg: .Some(picker_ink(s.picker.rgba())) })
+            v.rect("rgba", ui.Box { w: .Fill, h: .Fill, style: swatch })
+        }
+        let reference = FieldRef { node: s.selected, part: .Value(s.color_property) }
+        if !bound_input(s, reference, "hex", "Color #RRGGBBAA", 26.0, mut v, st) {
+            let style = field_style(s, reference, mut v, st)
+            v.field("hex", "Color #RRGGBBAA", s.color_hex, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style }) { move text => .ColorHex(move text) }
+            field_input_drag(s, reference, mut v)
+        }
+        binding_handle(s, reference, mut v, st)
+    }
+    let saturation = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0xffffff), to: picker_ink(hue) }) })
+    let value = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0, 0.0), to: ink(0), vertical: true }) })
+    v.stack("sv", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
+        v.rect("saturation", ui.Box { w: .Fill, h: .Fill, style: saturation })
+        v.rect("value", ui.Box { w: .Fill, h: .Fill, style: value })
+        v.col("cursor", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.picker.saturation*(width-6.0), y: (1.0-s.picker.value)*(height-6.0), w: 6.0, h: 6.0 }, fill: ui.Color.from_rgb(0, 0.0), border_w: 1.0, border_color: ink(0xffffff) })
+        }
+        v.decorative()
+    }
+    v.describe_click_label("Saturation and brightness")
+    v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.ColorSV { saturation: (ev.x-ev.rect.x)/width, value: 1.0-(ev.y-ev.rect.y)/height }) } }
+    v.stack("hue", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 16.0 } }) { mut v =>
+        v.row("spectrum", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let colors = [0xff0000u32, 0xffff00u32, 0x00ff00u32, 0x00ffffu32, 0x0000ffu32, 0xff00ffu32, 0xff0000u32]
+            for i in 0..6 {
+                let gradient = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(colors[i]), to: ink(colors[i+1]) }) })
+                v.rect("hue-$i", ui.Box { w: .Fixed { pt: width/6.0 }, h: .Fill, style: gradient })
+            }
+        }
+        v.col("cursor", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.picker.hue*(width-3.0), y: 0.0, w: 3.0, h: 16.0 }, fill: ui.Color.from_rgb(0, 0.0), border_w: 1.0, border_color: ink(0xffffff) })
+        }
+        v.decorative()
+    }
+    v.describe_click_label("Hue")
+    v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.ColorHue((ev.x-ev.rect.x)/width)) } }
+    v.row("alpha-label", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("label", "Alpha", st.muted)
+        v.text("percent", "${(s.picker.alpha*100.0+0.5).to_u32()}%", st.muted)
+    }
+    v.stack("alpha", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 16.0 } }) { mut v =>
+        checker(mut v, width, 16.0)
+        let opaque = s.picker
+        opaque.alpha = 1.0
+        let rgba = opaque.rgba()
+        let transparent = ui.Color.srgb((rgba&255).to_u8(), ((rgba>>8)&255).to_u8(), ((rgba>>16)&255).to_u8(), 0.0)
+        let gradient = v.style(ui.Style { gradient: .Some(ui.Gradient { from: transparent, to: picker_ink(rgba) }) })
+        v.rect("gradient", ui.Box { w: .Fill, h: .Fill, style: gradient })
+        v.col("cursor", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.picker.alpha*(width-3.0), y: 0.0, w: 3.0, h: 16.0 }, fill: ui.Color.from_rgb(0, 0.0), border_w: 1.0, border_color: ink(0xffffff) })
+        }
+        v.decorative()
+    }
+    v.describe_click_label("Alpha")
+    v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.ColorAlpha((ev.x-ev.rect.x)/width)) } }
+    v.row("channels", ui.Box { gap: 4.0 }) { mut v =>
+        let labels = ["R", "G", "B", "A"]
+        for i in 0..4 {
+            v.col("channel-$i", ui.Box { w: .Fixed { pt: 60.0 }, gap: 3.0 }) { mut v =>
+                let reference = FieldRef { node: s.selected, part: .Channel { property: s.color_property, channel: i.to_u32() } }
+                let bindable = canonical_field(s, reference).part is .Member { .. }
+                v.row("label", ui.Box { align: .Center, gap: 3.0 }) { mut v =>
+                    v.text("name", labels[i], st.muted)
+                    if bindable { drag_field_label(reference, mut v) }
+                    v.text("type", "Number", st.muted)
+                }
+                v.row("input", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+                    if !bindable || !bound_input(s, reference, "value", labels[i], 25.0, mut v, st) {
+                        let style = if bindable { field_style(s, reference, mut v, st) } else { st.field }
+                        v.field("value", labels[i], s.color_inputs[i], ui.FieldSpec { h: .Fixed { pt: 25.0 }, style }) { move text => .ColorChannel { channel: i.to_u32(), text: move text } }
+                        if bindable { field_input_drag(s, reference, mut v) }
+                    }
+                    if bindable { binding_handle(s, reference, mut v, st) }
+                }
+            }
+        }
+    }
+}
+
+priv fn checker(mut v: ui.View<Msg>, width: f32, height: f32) {
+    v.col("checker", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
+        for y in 0..(height/8.0+1.0).to_u64() {
+            for x in 0..(width/8.0+1.0).to_u64() {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x.to_f32()*8.0, y: y.to_f32()*8.0, w: std.num.min(8.0f32, width-x.to_f32()*8.0), h: std.num.min(8.0f32, height-y.to_f32()*8.0) }, fill: ink(if (x+y)%2 == 0 { 0x444a53 } else { 0x292f38 }) })
+            }
+        }
+    }
+    v.decorative()
+}
+
+pub fn color_control(s: State, rgba: u32, index: u64, mut v: ui.View<Msg>, st: Styles) {
+    let style = drop_style(s, FieldRef { node: s.selected, part: .Value(index) }, mut v, st.button)
+    v.row("color", ui.Box { gap: 8.0, align: .Center, style }) { mut v =>
+        v.stack("swatch", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 22.0 } }) { mut v =>
+            checker(mut v, 28.0, 22.0)
+            let fill = v.style(ui.Style { bg: .Some(picker_ink(rgba)) })
+            v.rect("fill", ui.Box { w: .Fill, h: .Fill, style: fill })
+        }
+        v.text("hex", color_hex(rgba), st.text)
+    }
+    v.on_click(.OpenColor(index))
+    v.describe_click_label("Open color picker")
+    v.on_input { move event =>
+        if event.kind is .Down { button: .Left, .. } { .Send(.OpenColorAt { index, anchor: event.rect }) }
+        else { .Pass }
+    }
+}
+
+pub fn color_popup(s: State, mut v: ui.View<Msg>, st: Styles) {
+    let node = s.nodes[find_node(s.nodes, s.selected)]
+    let title = node.properties[s.color_property].label.clone()
+    let width: f32 = 276.0
+    let height: f32 = 352.0
+    let anchor = s.color_anchor
+    let left = std.num.clamp(if anchor.x > 0.0 { anchor.x+anchor.w-width } else { v.width()-width-12.0 }, 6.0f32, std.num.max(6.0f32, v.width()-width-6.0))
+    let preferred_y = if anchor.y+anchor.h+height+6.0 <= v.height() { anchor.y+anchor.h+6.0 } else { anchor.y-height-6.0 }
+    let top = std.num.clamp(preferred_y, 6.0f32, std.num.max(6.0f32, v.height()-height-6.0))
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.rect("color-dismiss", ui.Box { w: .Fill, h: .Fill, style: backdrop })
+    v.on_click(.CloseColor)
+    let position = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("color-position", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: position }) { mut v =>
+        let surface = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(0x202024)), border_w: 1.0,
+            border: .Some(ink(0x414149)), radius: 9.0, fade_enter: true, pad: ui.Insets.all(11.0), shadow_blur: 12.0, shadow_alpha: 0.3, shadow_dy: 4.0 })
+        v.col("color-popup", ui.Box { w: .Fixed { pt: width }, gap: 8.0, style: surface }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .CloseColor)
+            v.row("heading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("title", title, st.text)
+                v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+                button(mut v, "close", "×", st.button, .CloseColor)
+            }
+            color_picker(s, mut v, st)
+        }
+    }
+}

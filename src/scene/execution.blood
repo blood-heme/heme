@@ -1,0 +1,124 @@
+namespace heme.scene
+
+// Editor and live players borrow ordinary Blood vectors. Only the legacy
+// single-step ABI needs stored instructions across separate FFI calls.
+priv struct Block { base: u64 = 0, count: u64 = 0 }
+pub struct Memory {
+    priv flows: Block = Block {}
+    priv parameters: Block = Block {}
+    priv routes: Block = Block {}
+}
+
+pub service Execution {
+    fn flow(memory: Memory,code: Code,i: u64) -> Flow
+    fn parameter(memory: Memory,code: Code,i: u64) -> Parameter
+    fn route(memory: Memory,code: Code,i: u64) -> Route
+}
+
+pub layer Inline: Execution {
+    fn flow(_memory: Memory,code: Code,i: u64) -> Flow { code.flows[i] }
+    fn parameter(_memory: Memory,code: Code,i: u64) -> Parameter { code.parameters[i] }
+    fn route(_memory: Memory,code: Code,i: u64) -> Route { code.routes[i] }
+}
+
+pub layer Stored: Execution needs { std.Unsafe } {
+    fn flow(memory: Memory,_code: Code,i: u64) -> Flow { instruction<Flow>(memory.flows,i) }
+    fn parameter(memory: Memory,_code: Code,i: u64) -> Parameter { instruction<Parameter>(memory.parameters,i) }
+    fn route(memory: Memory,_code: Code,i: u64) -> Route { instruction<Route>(memory.routes,i) }
+}
+
+priv fn instruction<T: std.Copy>(block: Block,i: u64) -> T needs { std.Unsafe } {
+    assert i < block.count
+    heme.runtime.read<T>(block.base+i*std.mem.size_of<T>())
+}
+
+priv fn store<T: std.Copy>(items: [T],mut allocations: Vec<u64>) -> Block needs { std.Unsafe,heme.runtime.Storage } {
+    if items.is_empty() { return Block {} }
+    let base = heme.runtime.Storage.allocate(items.len()*std.mem.size_of<T>())
+    assert base != 0
+    allocations.push(base)
+    for i in 0..items.len() { heme.runtime.write(base+i*std.mem.size_of<T>(),items[i]) }
+    Block { base,count: items.len() }
+}
+
+priv fn store_code(code: Code,mut allocations: Vec<u64>) -> Memory needs { std.Unsafe,heme.runtime.Storage } {
+    let flows = store(code.flows,mut allocations)
+    let parameters = store(code.parameters,mut allocations)
+    let routes = store(code.routes,mut allocations)
+    Memory { flows,parameters,routes }
+}
+
+pub struct Child {
+    priv group: Option<u64>
+    priv drivers: Block
+    priv reactions: Block
+    priv listeners: Block
+    priv cells: Vec<heme.runtime.Cell>
+    priv plan: Plan
+    priv program: Program
+    priv base: u64
+    priv parent: Option<u64>
+    priv owner: u64
+    priv id: u64
+}
+
+pub struct Player {
+    pub base: u64
+    pub program: Program
+    pub plan: Plan
+    pub shared: Vec<u64>
+    priv children: Vec<Child> = []
+    priv allocations: Vec<u64> = []
+    priv listeners: Block = Block {}
+}
+
+// The plan replaces authoring records, including names of fields and ports.
+priv fn runtime_data(program: Program) -> Program {
+    Program { nodes: [],bindings: [],window: program.window,scripts: program.scripts.clone(),
+        sockets: program.sockets.clone(),samplers: program.samplers.clone(),shaders: program.shaders.clone() }
+}
+
+pub fn build_player(registry: heme.schema.Registry,program: Program,frame: heme.runtime.Frame,items: [Instance],shared: [u64]) -> Player needs { std.Unsafe,heme.runtime.Storage } {
+    let code = Code {}
+    let plan = compile_links(registry,program,frame,mut code)
+    let player = Player { base: frame.cells.len(),program: runtime_data(program),plan: move plan,shared: [i for i in shared] }
+    player.plan.memory = store_code(code,mut player.allocations)
+    player.listeners = store(listeners(program.nodes,registry.types),mut player.allocations)
+    for item in items {
+        let saved = item.plan.clone()
+        saved.memory = store_code(item.code,mut player.allocations)
+        let drivers = store(item.initial.drivers,mut player.allocations)
+        let reactions = store(item.initial.reactions,mut player.allocations)
+        let hooks = store(item.listeners,mut player.allocations)
+        player.children.push(Child { group: item.group,drivers,reactions,listeners: hooks,cells: item.initial.frame.cells.clone(),
+            base: item.base,parent: item.parent,owner: item.owner,id: item.id,program: runtime_data(item.program),plan: move saved })
+    }
+    player
+}
+
+// Rehydrate transient frame state for a transactional pass. All ports, jobs,
+// reset cells and bindings were fixed at load time. No constructors run here.
+pub fn Player.instances(player: Player) -> Vec<Instance> needs { std.Unsafe } {
+    let result: Vec<Instance> = []
+    for child in player.children {
+        let frame = heme.runtime.Frame { sdk: heme.sdk.host(), cells: child.cells.clone(),delta: 0.0,texels: [],pixels: [],
+            scripts: child.program.scripts.clone(),sockets: child.program.sockets.clone() }
+        let graph = heme.runtime.Graph { frame: move frame,running: true,
+            drivers: [instruction<heme.runtime.Job>(child.drivers,i) for i in 0..child.drivers.count],
+            reactions: [instruction<heme.runtime.Job>(child.reactions,i) for i in 0..child.reactions.count] }
+        result.push(Instance { group: child.group,base: child.base,parent: child.parent,owner: child.owner,id: child.id,
+            initial: graph.clone(),graph: move graph,program: child.program.clone(),plan: child.plan.clone(),
+            listeners: [instruction<Listener>(child.listeners,i) for i in 0..child.listeners.count] })
+    }
+    result
+}
+
+pub fn Player.dispose(move player: Player,mut frame: heme.runtime.Frame) needs { std.Unsafe,heme.runtime.Storage } {
+    frame.scripts = player.program.scripts.clone()
+    frame.sockets = player.program.sockets.clone()
+    let children = player.instances()
+    transfer_instances(mut children,mut frame,player.base,false)
+    unload_instances(mut children,.None,mut frame)
+    notify([instruction<Listener>(player.listeners,i) for i in 0..player.listeners.count],mut frame)
+    for ptr in player.allocations { heme.runtime.Storage.release(ptr) }
+}

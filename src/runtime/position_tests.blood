@@ -1,0 +1,16 @@
+namespace heme.types
+
+test "position targets resolve explicit relative coordinates and null means world" {
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), delta: 0.0, cells: [heme.runtime.Cell {}, heme.runtime.Cell {}, heme.runtime.Cell {}], texels: [], pixels: [] }
+    let a = PositionTarget { cell: 0 }
+    let b = PositionTarget { cell: 1 }
+    let c = PositionTarget { cell: 2 }
+    assert a.set(mut frame, Position { x: 100.0, y: 20.0, z: 3.0 })
+    assert b.set(mut frame, Position { x: 5.0, y: 7.0, target: .Some(a) })
+    assert c.set(mut frame, Position { x: -2.0, y: 1.0, target: .Some(b) })
+    assert c.get(frame).world(frame) == Vector3 { x: 103.0, y: 28.0, z: 3.0 }
+    assert c.set(mut frame, Position { x: 4.0, y: 6.0 })
+    assert c.get(frame).world(frame) == Vector3 { x: 4.0, y: 6.0 }
+    assert !a.set(mut frame, Position { target: .Some(b) })
+    assert a.get(frame).target.is_none()
+}

@@ -1,0 +1,54 @@
+namespace heme.scene
+
+// Borrow the destination window for one simulation step. These surfaces never
+// reach the host window list and cannot advance the child clock a second time.
+pub fn frame_targets(frames: [(u64,u64)],parent: heme.runtime.Frame) -> Vec<heme.runtime.Surface> {
+    let targets: Vec<heme.runtime.Surface> = []
+    for pair in frames {
+        for link in parent.presentations {
+            if link.0 != pair.1 || link.1 >= parent.cells.len() { continue }
+            let window = parent.cells[link.1]
+            let target = heme.runtime.Surface { source: pair.0,cell: link.1,recording: parent.recording,
+                width: window.integers[0],height: window.integers[1] }
+            if parent.outputs.is_empty() {
+                if parent.target_window != link.1 { continue }
+            } else {
+                let found = false
+                for output in parent.outputs {
+                    if output.cell != link.1 || output.source != heme.schema.ROOT { continue }
+                    target.recording = output.recording
+                    target.controls = output.controls
+                    found = true
+                    break
+                }
+                if !found { continue }
+            }
+            targets.push(move target)
+        }
+    }
+    targets
+}
+
+pub fn attach_targets(mut frame: heme.runtime.Frame,targets: Vec<heme.runtime.Surface>) {
+    for target in targets {
+        if target.controls is .Some(c) {
+            for cell in mut frame.cells { heme.input_event(mut cell,c[0],c[1],c[2],c[3]) }
+        }
+        frame.outputs.push(target.clone())
+    }
+}
+
+pub fn forward_surface(move surface: heme.runtime.Surface,mut parent: heme.runtime.Frame) {
+    if surface.data.is_empty() { return }
+    if parent.outputs.is_empty() {
+        if surface.recording { parent.commands = move surface.data }
+        else { parent.pixels = move surface.data }
+        return
+    }
+    for output in mut parent.outputs {
+        if output.cell == surface.cell && output.source == heme.schema.ROOT {
+            output.data = move surface.data
+            return
+        }
+    }
+}

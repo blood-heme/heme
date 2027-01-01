@@ -1,0 +1,52 @@
+namespace heme.schema
+
+@derive(ValueType)
+@ValueType(id: "test.point",label: "Point",base: "heme.vector3",accept_base: true,columns: 3,units: "m",editor: "members",port_color: 0x336699)
+priv struct Point {
+    @ValueType(label: "East",min: -3,max: 3)
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+@derive(ValueType)
+@ValueType(id: "test.segment")
+priv struct Segment {
+    pub start: Point
+    pub end: Point
+}
+
+@derive(Inspect)
+priv struct Marker {
+    @Inspect(units: "cm",columns: 1,precision: 2)
+    pub position: Point
+}
+
+priv fn get_point(cell: u64,_index: u64,frame: heme.runtime.Frame) -> Value {
+    let n = frame.cells[cell].numbers
+    let v = vector3_value(heme.types.Vector3 { x: n[0],y: n[1],z: n[2] })
+    v.type_id = "test.point"
+    v
+}
+
+test "typed properties resolve their declared type, inherit defaults and override layout locally" {
+    let segment = ValueType.contract<Segment>()
+    assert segment.members.len() == 6 && segment.members[3].key == "end.x" && segment.members[3].slot == 3
+    assert segment.members[3].max == .Some(3.0)
+    let point = ValueType.contract<Point>()
+    assert point.id == "test.point" && point.base == VECTOR3_VALUE && point.accept_base
+    let props = properties<Marker>([Accessor { key: "position",get: .Some(get_point),set: .Some(heme.reject_output) }],[point.clone()])
+    assert props.len() == 1
+    let input = props[0].input
+    assert input.field.type_id == "test.point" && input.columns == 1 && point.display.columns == 3
+    assert input.field.display.units == "cm" && point.display.units == "m"
+    assert input.field.display.editor == "members" && input.field.display.port_color == .Some(0x336699)
+    assert input.members.len() == 3 && input.members[0].label == "East"
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(),cells: [heme.runtime.Cell {}],delta: 0.0,texels: [],pixels: [] }
+    assert input.members[0].set(0,mut frame,number_value(10.0))
+    assert frame.cells[0].numbers[0] == 3.0
+    let readonly = input.field.clone()
+    readonly.read_only = true
+    let locked = point.compound(readonly)
+    assert !locked.members[0].set(0,mut frame,number_value(2.0))
+}

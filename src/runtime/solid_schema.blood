@@ -1,0 +1,151 @@
+namespace heme
+
+pub fn register_objects(mut registry: schema.Registry) {
+    let _ = registry.register_type(schema.ValueType.contract<Shape>())
+    let _ = registry.register_type(schema.ValueType.contract<Primitive>())
+    let _ = registry.register_type(schema.ValueType.contract<Light>())
+    let _ = registry.register(schema.NodeType { id: PRIMITIVE_NODE, label: "Primitive", category: "3D", cells: 1, describe: primitive_description })
+    for pair in [(INSTANCE_NODE, "Mesh Instance"), (LIGHT_NODE, "Light")] {
+        let _ = registry.register(schema.NodeType { adapter: .Some(schema.Adapter { policy: .Some(schema.Association { connect: attach_object,disconnect: detach_object }),copy: scene.mirror_object }), id: pair.0.clone(), label: pair.1.clone(), category: "3D", cells: 1, describe: object_description })
+    }
+}
+
+pub layer ObjectNodes: schema.Constructors needs { schema.Constructors, runtime.Session } {
+    fn create(kind: str, context: schema.Context) -> Result<schema.Blueprint, str> {
+        if kind != PRIMITIVE_NODE && kind != LIGHT_NODE && kind != INSTANCE_NODE { return schema.Constructors.create(kind, context) }
+        if kind == PRIMITIVE_NODE {
+            let source = Primitive.new()
+            return .Ok(schema.Blueprint { node: primitive_description(source.cell, context.frame) })
+        }
+        let target = scene_renderer(context)
+        let pass = Renderer2D.from_cell(target, context.frame)
+        let light = kind == LIGHT_NODE
+        let cell = if light { Light.new(pass).cell } else { object_cell(pass, 10) }
+        let node = object_description(cell, context.frame_with(cell, runtime.Session.get(cell)))
+        .Ok(schema.Blueprint { node, links: [schema.Link { source: cell, output: if light { "light" } else { "renderable" }, target, input: if light { "lights" } else { "renderables" } }] })
+    }
+}
+
+pub fn object_renderer(cell: u64, frame: runtime.Frame) -> u64 { frame.cells[cell].integers[1] }
+pub fn object_window(cell: u64, frame: runtime.Frame) -> Window { Renderer2D.from_cell(object_renderer(cell, frame), frame).window(frame) }
+priv fn activate_object(cell: u64, mut frame: runtime.Frame) -> schema.Activation { frame.cells[cell].integers[3] = 0; frame.cells[cell].integers[6] = 0; schema.Activation {} }
+
+@derive(schema.Inspect)
+priv struct LightSettings {
+    @schema.Inspect(key: "Intensity",slot: 3,min: 0,step: "0.1")
+    pub intensity: f64
+    @schema.Inspect(label: "Color",slot: 8,type_id: "heme.color")
+    pub color: types.Vector4
+}
+
+@derive(schema.Inspect)
+priv struct MeshSettings {
+    @schema.Inspect(role: "transform.scale3d",key: "Size",slot: 3,min: 1)
+    pub size: f64
+    @schema.Inspect(role: "transform.pitch",key: "Pitch",slot: 4)
+    pub pitch: f64
+    @schema.Inspect(role: "transform.yaw",key: "Yaw",slot: 5)
+    pub yaw: f64
+    @schema.Inspect(label: "Material",type_id: "heme.material",slot: 0)
+    pub material: Material
+}
+
+pub fn object_description(cell: u64, frame: runtime.Frame) -> schema.Description {
+    let light = frame.cells[cell].integers[0] == 9
+    let label = if light { "Light" } else { "Mesh Instance" }
+    let capabilities = Map.new<str, u64>()
+    capabilities.insert("renderer", object_renderer(cell, frame))
+    capabilities.insert("window", object_window(cell, frame).cell)
+    let properties: Vec<schema.Property> = []
+    properties.push(xyz_property())
+    if light {
+        for p in schema.bound_properties<LightSettings>(object_read,object_write) { properties.push(p.clone()) }
+    } else {
+        for h in schema.Inspect.hints<MeshSettings>() {
+            let field = if h.type_id == MATERIAL_VALUE { h.bind(read_material,write_material) } else { h.bind(object_read,object_write) }
+            properties.push(schema.Property { label: h.label.clone(),input: schema.Input { field } })
+        }
+        properties.push(sampler_property())
+    }
+    let ports: Vec<schema.Port> = []
+    if light { ports.push(schema.Port { name: "light", input: false, kind: "heme.light_ref", type_label: "Light", color: 0xffcc66, cell, exclusive: true }) }
+    else {
+        ports.push(MeshInstance { cell }.renderable().output("renderable"))
+        ports.push(schema.Port { name: "mesh", input: true, kind: MESH_VALUE, type_label: "Mesh", color: 0x73bfea, cell, association: .Some(schema.Association { connect: attach_mesh, disconnect: detach_mesh }) })
+    }
+    schema.Description { kind: if light { LIGHT_NODE } else { INSTANCE_NODE }, name: label.clone(), label, cell, capabilities, properties,
+        activate: .Some(activate_object), window: .Some(object_window), renderer: .Some(object_renderer),
+        actions: [schema.Action { label: "Delete", command: "node.delete" }],
+        ports }
+}
+
+pub fn object_read(cell: u64, i: u64, frame: runtime.Frame) -> schema.Value {
+    let obj = frame.cells[cell]
+    if i == 6 { return schema.Value.pack(SHAPE_VALUE, obj.integers[0]-4) }
+    if i == 7 { return schema.vector3_value(types.Vector3 { x: obj.numbers[0], y: obj.numbers[1], z: obj.numbers[2] }) }
+    if i == 8 { return schema.color_value(obj.integers[2].to_u32()) }
+    schema.number_value(obj.numbers[i])
+}
+
+pub fn object_write(cell: u64, i: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let obj = frame.cells[cell]
+    if i == 6 {
+        let shape = value.decode<u64>() ?? return false
+        if shape >= 5 || value.type_id != SHAPE_VALUE { return false }
+        obj.integers[0] = shape+4
+    } else if i == 7 {
+        let p = value.vector3() ?? return false
+        obj.numbers[0] = p.x; obj.numbers[1] = p.y; obj.numbers[2] = p.z
+    } else if i == 8 {
+        let rgba = (value.color() ?? return false).to_u64()
+        if obj.integers[2] == rgba { return false }
+        obj.integers[2] = rgba
+    }
+    else {
+        let number = value.number() ?? return false
+        if !std.f64.is_finite(number) || (i == 3 && number < (if obj.integers[0] == 9 { 0.0 } else { 1.0 })) { return false }
+        obj.numbers[i] = number
+    }
+    obj.revision += 1
+    frame.cells[cell] = obj
+    true
+}
+
+pub fn scene_renderer(context: schema.Context) -> u64 {
+    let target = context.preferred("renderer")
+    let window = context.preferred("window")
+    if target == schema.ROOT || Renderer2D.from_cell(target, context.frame).window(context.frame).cell != window {
+        target = schema.ROOT
+        for candidate in context.nodes {
+            if candidate.capabilities.lookup("window") == .Some(window) && candidate.capabilities.lookup("renderer") is .Some(pass) { target = pass; break }
+        }
+    }
+    target
+}
+
+@derive(schema.Inspect)
+priv struct SpatialProperties {
+    @schema.Inspect(role: "transform.position3d",label: "Position",slot: 7,type_id: "heme.vector3",columns: 3)
+    pub position: types.Vector3
+}
+
+pub fn xyz_property() -> schema.Property {
+    let axes = schema.ValueType.contract<types.Vector3>().components(object_read,object_write)
+    let props = schema.properties<SpatialProperties>([schema.Accessor { key: "position",members: axes,
+        get: .Some(object_read),set: .Some(object_write) }])
+    props[0].clone()
+}
+
+
+@derive(schema.Inspect)
+priv struct PrimitiveProperties {
+    @schema.Inspect(label: "Shape",type_id: "heme.shape",slot: 6)
+    pub shape: Shape
+}
+
+pub fn primitive_description(cell: u64, _frame: runtime.Frame) -> schema.Description {
+    schema.Description { kind: PRIMITIVE_NODE, name: "Primitive", label: "Primitive", cell,
+        properties: schema.bound_properties<PrimitiveProperties>(object_read,object_write),
+        actions: [schema.Action { label: "Delete", command: "node.delete" }],
+        ports: [schema.Port { name: "mesh", input: false, kind: MESH_VALUE, type_label: "Mesh", color: 0x73bfea, cell }] }
+}

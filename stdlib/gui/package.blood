@@ -1,0 +1,11 @@
+Package {
+    name: "heme.gui"
+    version: "0.1.0"
+    entry: "heme.gui.entry"
+    src: "src"
+    ffi: Ffi { symbols: ["heme_module_*"] }
+    deps: [
+        Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true },
+        Dep { name: "heme.modules", source: .Path { path: "../../modules/native-modules" }, allow_ffi: true }
+    ]
+}

@@ -1,0 +1,67 @@
+namespace heme
+
+@derive(std.Json)
+pub struct ShaderInput { pub name: str, pub width: u64 }
+
+@derive(std.Json)
+pub struct ShaderCode {
+    pub source: str
+    pub web: str
+    pub inputs: Vec<ShaderInput>
+}
+
+@derive(std.Json)
+pub struct ShaderAsset { pub name: str, pub code: ShaderCode }
+
+@derive(std.Json)
+pub struct ShaderParameter {
+    pub material: u64
+    pub shader: u64
+    pub name: str
+    pub component: u64
+    pub value: f64
+}
+
+@derive(std.Json)
+pub struct ShaderLibrary {
+    pub assets: Vec<ShaderAsset> = []
+    pub parameters: Vec<ShaderParameter> = []
+}
+
+pub fn ShaderLibrary.parameter(lib: ShaderLibrary, material: u64, shader: u64, name: str, component: u64) -> f64 {
+    for p in lib.parameters {
+        if p.material == material && p.shader == shader && p.name == name && p.component == component { return p.value }
+    }
+    1.0
+}
+
+pub fn ShaderLibrary.set(mut lib: ShaderLibrary, material: u64, shader: u64, name: str, component: u64, value: f64) {
+    for i in 0..lib.parameters.len() {
+        let p = lib.parameters[i]
+        if p.material == material && p.shader == shader && p.name == name && p.component == component {
+            lib.parameters[i].value = value
+            return
+        }
+    }
+    lib.parameters.push(ShaderParameter { material,shader,name: name.clone(),component,value })
+}
+
+// Custom draw extension after the sampler triples. The pipeline key excludes parameter values.
+pub fn append_shader(mut frame: runtime.Frame, index: u64, material: Material) {
+    let id = material.shader(frame).id
+    if id < 4 || id-4 >= frame.shaders.assets.len() { return }
+    frame.commands[index+11] |= 0x40000000u32
+    let code = frame.shaders.assets[id-4].code
+    frame.commands.push(id.to_u32())
+    let count = frame.commands.len()
+    frame.commands.push(0)
+    for input in code.inputs {
+        for j in 0..input.width {
+            let n = frame.shaders.parameter(material.id,id,input.name,j)
+            frame.commands.push(n.to_f32().to_bits())
+        }
+    }
+    frame.commands[count] = (frame.commands.len()-count-1).to_u32()
+    frame.commands.push(code.web.len().to_u32())
+    for i in 0..code.web.len() { frame.commands.push(code.web.byte(i).to_u32()) }
+}

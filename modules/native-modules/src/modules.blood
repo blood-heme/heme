@@ -1,0 +1,25 @@
+namespace heme.modules
+
+pub extern service Native {
+    fn open(image: [u8], abi: u64, size: u64, mut error: [u8]) -> u64 = "heme_modules_open"
+    fn release(table: u64) = "heme_modules_release"
+}
+
+pub fn load(image: [u8]) -> Result<heme.schema.Registry, str> needs { Native, std.Unsafe } {
+    let table = match load_table(image, ABI, std.mem.size_of<Exports>()) { .Ok(address) => address, .Err(message) => return .Err(message.clone()) }
+    let exports = std.ffi.Ptr.from_raw<Exports>(table).read()
+    Native.release(table)
+    let register = exports.register
+    .Ok(register(heme.sdk.host()).clone())
+}
+
+pub fn load_table(image: [u8], abi: u64, size: u64) -> Result<u64, str> needs { Native } {
+    let error = [0u8; 1024]
+    let table = Native.open(image, abi, size, mut error)
+    if table == 0 {
+        let length: u64 = 0
+        while length < error.len() && error[length] != 0 { length += 1 }
+        return .Err(std.text.from_utf8_slice(error[0..length]) ?? "Unable to load module.")
+    }
+    .Ok(table)
+}

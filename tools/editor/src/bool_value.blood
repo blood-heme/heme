@@ -1,0 +1,15 @@
+namespace heme.editor
+
+pub fn draw_bool(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let checked = (read_field(s, reference) ?? return).decode<bool>() ?? return
+    v.row("input", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        if !bound_input(s, reference, "value", "Boolean", 26.0, mut v, st) {
+            let style = drop_style(s, reference, mut v, st.bar)
+            v.col("value", ui.Box { style, pad: ui.Insets.zero() }) { mut v =>
+                ui.kit.switch_compact(mut v, "switch", if checked { "On" } else { "Off" }, checked,
+                    .WriteField { reference, value: bool_value(!checked) }, .Dark)
+            }
+        }
+        binding_handle(s, reference, mut v, st)
+    }
+}

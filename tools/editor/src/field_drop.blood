@@ -1,0 +1,87 @@
+namespace heme.editor
+
+pub fn property_box(reference: FieldRef) -> ui.Id {
+    let properties = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${reference.node}")
+    if reference.part is .Name { return properties.child("name") }
+    if reference.part is .Value(index) { return properties.child("property-$index") }
+    properties
+}
+pub fn field_id(s: State, reference: FieldRef) -> ui.Id {
+    let reference = canonical_field(s, reference)
+    if s.value_popup is .Some(popup) && read_field(s, popup.reference) is .Some(value) && field_editor(s,popup.reference,value.type_id) is .Some(descriptor) && descriptor.field_id is .Some(resolve) {
+        if resolve(s, reference) is .Some(id) { return id }
+    }
+    let node = s.nodes[find_node(s.nodes, reference.node)]
+    if reference.part is .Member { property, member } {
+        let input = node.properties[property].input
+        return property_box(FieldRef { node: reference.node, part: .Value(property) }).child("members").child("row-${member_row(input, member)}").child("member-$member").child("input").child("value")
+    }
+    if read_field(s, reference) is .Some(value) && field_editor(s,reference,value.type_id) is .Some(descriptor) && descriptor.field_id is .Some(resolve) {
+        if resolve(s, reference) is .Some(id) { return id }
+    }
+    property_box(reference)
+}
+pub fn leaf_field_id(_s: State, reference: FieldRef) -> Option<ui.Id> { .Some(property_box(reference).child("input").child("value")) }
+pub fn color_field_id(s: State, reference: FieldRef) -> Option<ui.Id> {
+    if s.show_color {
+        if reference.part is .Member { member, .. } { return .Some(ui.key("shell").child("color-position").child("color-popup").child("channels").child("channel-$member").child("input").child("value")) }
+        return .Some(ui.key("shell").child("color-position").child("color-popup").child("color-value").child("hex"))
+    }
+    .Some(property_box(reference).child("input").child("color"))
+}
+
+pub fn field_at(s: State, scene: ui.Scene<Msg>, point: ui.canvas.Pt) -> Option<FieldRef> {
+    if s.reveal_properties.is_some() {
+        let rect = graph_rect(scene)
+        if contains(rect,point) {
+            let socket = hit_property(s,s.camera.world(ui.canvas.Pt.new(point.x-rect.x,point.y-rect.y)))?
+            if socket.input { return .Some(socket.field) }
+            return .None
+        }
+    }
+    if s.selection.len() != 1 { return .None }
+    let node = s.nodes[find_node(s.nodes, s.selected)]
+    let fields = node_fields(node)
+    // Component controls and reference slots win over the surrounding property box.
+    for whole in [false, true] {
+        for reference in fields {
+            if (reference.part is .Value(_)) != whole { continue }
+            if reference.part is .Channel { property, .. } && (!s.show_color || property != s.color_property) { continue }
+            let id = field_id(s, reference)
+            for i in 0..scene.slab.shown.id.len() {
+                if scene.slab.shown.id[i] == id && contains(scene.slab.shown.presented[i], point) { return .Some(reference) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn apply_drop(mut s: State, scene: ui.Scene<Msg>) {
+    if s.transfer is .Some(value) && value.moved {
+        if hover_drag_node(mut s, scene, value) { return }
+        s.drop_hover = field_at(s, scene, value.point)
+        if s.drop_hover is .Some(target) && !can_drop_field(s, value.source, target) { s.drop_hover = .None }
+    }
+    if std.mem.take(mut s.drop_pending) is .Some(drop) {
+        if s.reveal_properties.is_some() && contains(graph_rect(scene),drop.point) && field_at(s,scene,drop.point) is .Some(field) {
+            if can_drop_field(s,drop.source,field) { checkpoint(mut s); drop_on_field(mut s,drop.source,field,drop.point) }
+            return
+        }
+        if s.resource_selection is .Some(selected) {
+            if drop.source is .Resource(source) && resource_value(s,source) is .Some(value) {
+                let panel = ui.key("shell").child("editor").child("workspace").child("inspector-scroll")
+                let id = panel.child("resource-${selected.catalog}-${selected.key}").child("input-${value.type_id}")
+                for i in 0..scene.slab.shown.id.len() {
+                    if scene.slab.shown.id[i] == id && contains(scene.slab.shown.presented[i],drop.point) {
+                        checkpoint(mut s)
+                        resource_event(mut s,selected,value.type_id,value)
+                        s.project.dirty = true
+                        break
+                    }
+                }
+            }
+            return
+        }
+        if field_at(s, scene, drop.point) is .Some(target) && can_drop_field(s,drop.source,target) { checkpoint(mut s); drop_on_field(mut s, drop.source, target, drop.point) }
+    }
+}

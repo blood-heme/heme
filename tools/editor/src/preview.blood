@@ -1,0 +1,60 @@
+namespace heme.editor
+
+pub const PREVIEW_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
+pub const CHECKER_SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
+
+pub struct Preview {
+    pub gpu_name: str = "Metal"
+    pub studio: Vec<Port> = []
+    pub graph: heme.runtime.Graph
+    pub window: heme.Window
+    pub renderer: heme.Renderer2D
+    pub sprite: heme.Sprite2D
+    pub timer: heme.Timer
+    pub image: heme.Texture2D
+    pub playing: bool = true
+    pub bytes: Vec<u8> = []
+    pub dirty: bool = true
+    pub passes: Vec<heme.runtime.Job> = []
+    pub texture: heme.types.Texture
+    pub asset_root: str = "tools/editor/assets"
+}
+
+
+// Property edits repaint even while playback is paused.
+pub fn Preview.render(mut preview: Preview) {
+    let size = preview.window.size(preview.graph.frame)
+    if preview.graph.frame.recording { preview.graph.frame.commands.clear() }
+    else { preview.graph.frame.pixels = Vec.filled(size.width.to_u64() * size.height.to_u64(), 0u32) }
+    if preview.window.cell != ROOT && preview.graph.frame.recording { heme.runtime.begin_pass(mut preview.graph.frame.commands,size.width,size.height,heme.types.rgba(18,20,30,255)) }
+    for producer in [true,false] {
+        if !producer && preview.window.cell == ROOT { render_studio(mut preview); break }
+        for pass in preview.passes {
+            if pass.context >= preview.graph.frame.cells.len() { continue }
+            if (preview.graph.frame.cells[pass.context].integers[15] == heme.PRODUCER_TAG) != producer { continue }
+            let render = pass.invoke
+            let _ = render(0,pass.context,mut preview.graph.frame)
+        }
+    }
+    preview.update_bytes()
+}
+
+pub fn Preview.capture(mut preview: Preview, address: u64) needs { std.Unsafe } {
+    let graph = heme.runtime.Graph.capture(address)
+    preview.graph.frame.cells = graph.frame.cells.clone()
+    preview.graph.drivers = graph.drivers.clone()
+    preview.graph.reactions = graph.reactions.clone()
+    preview.graph.resources = graph.resources.clone()
+}
+
+pub fn Preview.update_bytes(mut preview: Preview) {
+    if preview.graph.frame.recording { preview.dirty = true; return }
+    preview.bytes.clear()
+    for pixel in preview.graph.frame.pixels {
+        preview.bytes.push((pixel & 255).to_u8())
+        preview.bytes.push(((pixel >> 8) & 255).to_u8())
+        preview.bytes.push(((pixel >> 16) & 255).to_u8())
+        preview.bytes.push(((pixel >> 24) & 255).to_u8())
+    }
+    preview.dirty = true
+}

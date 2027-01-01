@@ -1,0 +1,27 @@
+namespace heme.editor
+
+pub fn set_target(mut s: State, index: u64, id: Option<u64>) {
+    let reference = FieldRef { node: s.selected, part: .Target(index) }
+    let value = if id is .Some(chosen) { offered_node_value(s, chosen, reference) ?? return } else { target_value(.None) }
+    unbind_field(mut s, reference)
+    if !write_field(mut s, reference, value) && read_field(s, reference) != .Some(value) { return }
+    s.target_menu = .None
+    s.preview.render()
+}
+pub fn draw_target(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let value = (read_field(s, reference) ?? return).target() ?? return
+    let index = reference.part.property() ?? return
+    let name = "World"
+    for other in s.nodes { if offered_node_value(s, other.id, reference) == .Some(target_value(value)) { name = other.name.clone(); break } }
+    v.row("input", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        if !bound_input(s, reference, "value", "Position target", 26.0, mut v, st) {
+            let style = drop_style(s, reference, mut v, st.button)
+            v.button_box("value", name, .Fill, .Fixed { pt: 26.0 }, style, .TargetMenu(index))
+        }
+        binding_handle(s, reference, mut v, st)
+    }
+    if s.target_menu == .Some(index) {
+        button(mut v, "world", "World", st.button, .SetTarget { index, node: .None })
+        for other in s.nodes { if other.id != s.selected && offered_node_value(s, other.id, reference).is_some() { button(mut v, "target-${other.id}", other.name, st.button, .SetTarget { index, node: .Some(other.id) }) } }
+    }
+}

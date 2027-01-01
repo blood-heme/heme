@@ -1,0 +1,109 @@
+namespace heme
+
+pub const SHAPE_VALUE: str = "heme.shape"
+pub const PRIMITIVE_NODE: str = "heme.primitive"
+pub const LIGHT_NODE: str = "heme.light"
+
+@derive(Copy, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.shape", label: "Shape", opaque: true, editor: "heme.control.choice", choices: "Sphere|Cube|Octagonal Pyramid|Quad Pyramid|Donut")
+pub enum Shape { Sphere, Cube, OctagonalPyramid, QuadPyramid, Donut }
+
+@derive(Copy, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.mesh", label: "Mesh", opaque: true)
+pub struct Primitive { pub cell: u64 }
+@derive(Copy, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.light_ref", label: "Light", opaque: true)
+pub struct Light { pub cell: u64 }
+
+// Renderer slot 4 and object slot 3 hold one-based links (zero in older projects).
+pub fn authoring_bounds(renderer: u64) -> runtime.Cell needs { runtime.Session } {
+    if renderer != schema.ROOT { return runtime.Session.get(runtime.Session.get(renderer).integers[1]) }
+    let bounds = runtime.Cell {}
+    bounds.integers[0] = 640
+    bounds.integers[1] = 400
+    bounds
+}
+
+pub fn object_cell(renderer: Renderer2D, kind: u64) -> u64 needs { runtime.Session } {
+    let pass = if renderer.cell == schema.ROOT { runtime.Cell {} } else { runtime.Session.get(renderer.cell) }
+    let window = authoring_bounds(renderer.cell)
+    let state = runtime.Cell {}
+    state.integers[0] = kind
+    state.integers[1] = renderer.cell
+    state.integers[2] = 0xffffffff
+    state.integers[3] = pass.integers[4]
+    state.numbers[0] = window.integers[0].to_f64()*0.5
+    state.numbers[1] = window.integers[1].to_f64()*0.5
+    state.numbers[3] = 80.0
+    state.numbers[4] = 32.0
+    state.numbers[5] = 32.0
+    if kind == 9 {
+        state.numbers[0] -= 130.0
+        state.numbers[1] -= 150.0
+        state.numbers[2] = 240.0
+        state.numbers[3] = 1.2
+    }
+    let cell = runtime.Session.create(state)
+    if renderer.cell != schema.ROOT { runtime.Session.set_index(renderer.cell, 4, cell+1) }
+    cell
+}
+
+pub fn Primitive.new(shape: Shape = .Sphere) -> Primitive needs { runtime.Session } {
+    let kind: u64 = match shape { .Sphere => 4, .Cube => 5, .OctagonalPyramid => 6, .QuadPyramid => 7, .Donut => 8 }
+    let data = runtime.Cell {}
+    data.integers[0] = kind
+    Primitive { cell: runtime.Session.create(data) }
+}
+pub fn Light.new(renderer: Renderer2D) -> Light needs { runtime.Session } { Light { cell: object_cell(renderer, 9) } }
+
+pub fn detach_object(source: u64, destination: u64, mut frame: runtime.Frame) {
+    let owner = destination
+    let slot: u64 = 4
+    while frame.cells[owner].integers[slot] != 0 {
+        let next = frame.cells[owner].integers[slot]-1
+        if next == source {
+            let after = frame.cells[source].integers[3]
+            frame.cells[owner].integers[slot] = after
+            frame.cells[source].integers[3] = 0
+            return
+        }
+        owner = next
+        slot = 3
+    }
+}
+
+pub fn attach_object(source: u64, destination: u64, mut frame: runtime.Frame) {
+    let previous = frame.cells[source].integers[1]
+    if previous < frame.cells.len() { detach_object(source, previous, mut frame) }
+    let head = frame.cells[destination].integers[4]
+    frame.cells[source].integers[1] = destination
+    frame.cells[source].integers[3] = head
+    frame.cells[destination].integers[4] = source+1
+}
+
+pub fn draw_objects(head: u64, mut frame: runtime.Frame, mut samplers: SamplerPass) {
+    let link = head
+    while link != 0 {
+        let cell = link-1
+        let raw = frame.cells[cell]
+        link = raw.integers[3]
+        if !scene.available(cell,frame) { continue }
+        let .Some(obj) = resolve_geometry(raw, frame) else { continue }
+        let binding = MaterialUse.from_cell(cell,frame)
+        if obj.integers[0] != 9 { samplers.include(frame.commands[3].to_u64(),binding.resolve(frame),binding.material,frame) }
+        let surface = binding.material.surface(frame)
+        let shader: u32 = surface.shader.code()
+        // XYZ, radius/intensity, pitch & yaw sin/cos, material, tint, kind, parameters.
+        for i in 0..4 { frame.commands.push(obj.numbers[i].to_f32().to_bits()) }
+        for i in 4..6 {
+            let angle = obj.numbers[i]*0.017453292519943295
+            frame.commands.push(std.f64.sin(angle).to_f32().to_bits())
+            frame.commands.push(std.f64.cos(angle).to_f32().to_bits())
+        }
+        frame.commands.push(shader)
+        frame.commands.push(if obj.integers[0] == 9 { obj.integers[2].to_u32() } else { surface.tint })
+        frame.commands.push(obj.integers[0].to_u32())
+        frame.commands.push(surface.strength | (surface.levels << 8))
+        frame.commands[3] += 1
+    }
+}

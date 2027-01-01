@@ -1,0 +1,71 @@
+namespace heme.editor
+
+priv fn probe_at(s: State, point: ui.canvas.Pt) -> Option<Probe> {
+    if hit_property(s,point) is .Some(socket) { return .Some(.Field(socket.field)) }
+    if hit_port(s,point) is .Some(port) {
+        let slots = slot_edges(s,port)
+        let slot = slot_index(s,port,point)
+        if slot < slots.len() { return .Some(.Port(slots[slot].source)) }
+        return .Some(.Port(port))
+    }
+    if hit_node(s,point).is_some() { return .None }
+    if hit_binding(s,point) is .Some(target) { return .Some(.Field(binding_source(s,target) ?? target)) }
+    if hit_edge(s,point) is .Some(edge) { return .Some(.Port(edge.source)) }
+    .None
+}
+
+pub fn update_probe(mut s: State,rect: ui.Rect,point: ui.canvas.Pt,valid: bool) {
+    if !valid || !s.graph_view || s.resource_tab || s.project_settings || s.context.is_some() ||
+        s.binding_menu.is_some() || s.value_popup.is_some() || s.transfer.is_some() || !(s.gesture is .None) || !contains(rect,point) {
+        s.hover_probe = .None
+        return
+    }
+    let next = probe_at(s,s.camera.world(ui.canvas.Pt.new(point.x-rect.x,point.y-rect.y)))
+    if next != s.hover_probe { s.probe_since = s.hover_clock }
+    s.hover_probe = next
+    s.probe_point = point
+}
+
+pub fn inspection_view(s: State,item: Inspection,mut v: ui.View<Msg>,st: Styles) {
+    if !item.kind.is_empty() { v.text("kind",item.kind,st.muted) }
+    if item.value is .Some(value) && s.catalog.value_type(if item.editor_id.is_empty() { value.type_id } else { item.editor_id }) is .Some(info) && info.preview is .Some(draw) {
+        draw(s,value,mut v)
+    }
+    v.text("result",compact_inspection(item.summary,32),st.text)
+}
+
+pub fn watch_rows(s: State,mut v: ui.View<Msg>,st: Styles) {
+    if s.project.watches.is_empty() { return }
+    v.col("watches",ui.Box { gap: 6.0,pad: ui.Insets.all(8.0) }) { mut v =>
+        v.text("heading","Watches",st.muted)
+        for i in 0..s.project.watches.len() {
+            let watch = s.project.watches[i]
+            let item = if watch.resolve(s) is .Some(probe) { inspect_probe(s,probe) } else { Inspection {} }
+            v.col("watch-$i",ui.Box { gap: 3.0,style: st.bar,pad: ui.Insets.all(6.0) }) { mut v =>
+                v.row("title",ui.Box { gap: 4.0,align: .Center }) { mut v =>
+                    button(mut v,"remove","×",st.button,.ToggleWatch(watch.clone()))
+                    v.text("source",compact_inspection(item.title,20),st.text)
+                }
+                inspection_view(s,item,mut v,st)
+            }
+        }
+    }
+}
+
+pub fn probe_popup(s: State,mut v: ui.View<Msg>,st: Styles) {
+    let probe = s.hover_probe ?? return
+    if s.hover_clock < s.probe_since+220000000 { return }
+    let item = inspect_probe(s,probe)
+    let style = v.style(ui.Style { overlay: true,blocks_input: false })
+    let left = std.num.clamp(s.probe_point.x+16.0,0.0f32,std.num.max(0.0f32,v.width()-260.0))
+    let top = std.num.clamp(s.probe_point.y+14.0,0.0f32,std.num.max(0.0f32,v.height()-196.0))
+    v.col("probe",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets { left,top },style }) { mut v =>
+        let panel = v.style(ui.Style { bg: .Some(ink(0x222228)),border_w: 1.0,border: .Some(ink(0x504e60)),radius: 8.0 })
+        v.col("preview",ui.Box { w: .Fixed { pt: 250.0 },gap: 5.0,pad: ui.Insets.all(10.0),style: panel }) { mut v =>
+            v.text("name",compact_inspection(item.title,32),st.text)
+            inspection_view(s,item,mut v,st)
+            v.text("hint","Right-click to pin",st.muted)
+        }
+    }
+    v.decorative()
+}

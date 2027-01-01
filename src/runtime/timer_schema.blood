@@ -1,0 +1,34 @@
+namespace heme
+
+pub const TIMER_NODE: str = "heme.timer"
+@derive(schema.Inspect)
+priv struct TimerProperties {
+    @schema.Inspect(label: "Rate (Hz)", min: 1, max: 120, integer: true)
+    pub rate: f64
+    @schema.Inspect(label: "Elapsed", hidden: "inspector", readonly: true, slot: 2)
+    pub elapsed: f64
+}
+pub fn Timer.register(mut registry: schema.Registry) { let _ = registry.register(schema.NodeType { id: TIMER_NODE, label: "Timer", category: "Time", cells: 2, describe: timer_description }) }
+pub fn timer_description(cell: u64, frame: runtime.Frame) -> schema.Description {
+    schema.Description { activate: .Some(activate_timer), kind: TIMER_NODE, label: "Timer", name: "Timer", cell, actions: [schema.Action { label: "Delete", command: "node.delete" }],
+        properties: schema.properties<TimerProperties>([
+            schema.Accessor { key: "rate",get: .Some(read_timer_rate),set: .Some(write_timer_rate),version: .Some(rate_stamp) },
+            schema.Accessor { key: "elapsed",get: .Some(read_elapsed),version: .Some(elapsed_stamp) }]),
+        ports: [schema.Port { name: "tick", clock: true, input: false, kind: "heme.tick", type_label: "Tick", color: 0xc8aa78, cell: frame.cells[cell].integers[0] }] }
+}
+pub layer TimerNodes: schema.Constructors needs { schema.Constructors, runtime.Session } {
+    fn create(kind: str, context: schema.Context) -> Result<schema.Blueprint, str> {
+        if kind != TIMER_NODE { return schema.Constructors.create(kind, context) }
+        let timer = Timer.new(1.0/60.0)
+        .Ok(schema.Blueprint { node: timer_description(timer.cell, context.frame_with(timer.cell, runtime.Session.get(timer.cell))) })
+    }
+}
+priv fn elapsed_stamp(cell: u64,_index: u64,frame: runtime.Frame) -> u64 { frame.cells[cell].numbers[2].to_bits() }
+priv fn rate_stamp(cell: u64,_index: u64,frame: runtime.Frame) -> u64 { Timer.from_cell(cell,frame).interval(frame).to_bits() }
+priv fn read_elapsed(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value {
+    schema.number_value(frame.cells[cell].numbers[2])
+}
+priv fn read_timer_rate(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { schema.number_value(1.0/Timer.from_cell(cell, frame).interval(frame)) }
+priv fn write_timer_rate(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool { Timer.from_cell(cell, frame).set_interval(mut frame, 1.0/(value.number() ?? return false)); true }
+
+priv fn activate_timer(cell: u64, mut _frame: runtime.Frame) -> schema.Activation { schema.Activation { drivers: [runtime.Job { context: cell, invoke: advance_clock }] } }

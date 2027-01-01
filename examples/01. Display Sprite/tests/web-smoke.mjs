@@ -1,3 +1,4 @@
+const allocations = new Map();
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
@@ -7,8 +8,17 @@ const embedded = html.match(/<script id="heme-wasm" type="application\/wasm">([A
 assert.ok(embedded, 'standalone HTML embeds the compiled Blood module');
 assert.deepEqual(Buffer.from(embedded[1], 'base64'), bytes);
 const module = await WebAssembly.compile(bytes);
-assert.deepEqual(WebAssembly.Module.imports(module), [{ module: "env", name: "heme_host_run", kind: "function" }]);
-const { exports: e } = await WebAssembly.instantiate(module, { env: { heme_host_run: () => {} } });
+assert.deepEqual(WebAssembly.Module.imports(module).map(i => i.name).sort(), ["heme_control", "heme_host_alloc", "heme_host_free", "heme_host_run", "heme_next_frame", "heme_present", "heme_sound", "heme_surface"]);
+const { exports: e } = await WebAssembly.instantiate(module, { env: {
+    heme_host_alloc: size => {
+      const ptr = BigInt(e.blood_alloc(Number(size), 16) >>> 0);
+      allocations.set(ptr, Number(size));
+      return ptr;
+    },
+    heme_host_free: ptr => { e.blood_free(Number(ptr), allocations.get(ptr)); allocations.delete(ptr); },
+    heme_control: () => -1, heme_sound: () => {}, heme_surface: () => 1,
+    heme_next_frame: () => -1, heme_present: () => {},
+    heme_host_run: () => {} } });
 e.__wasm_call_ctors?.();
 const size = e.heme_state_size();
 const state = e.blood_alloc(size, e.heme_state_align()) >>> 0;
@@ -41,9 +51,29 @@ const beforePause = image().slice();
 e.heme_pause(handle, 1);
 assert.equal(e.heme_frame(handle, 1, texels, count, pixels, 640 * 400), 0);
 assert.deepEqual(image(), beforePause);
+e.heme_dispose(handle);
+assert.equal(allocations.size, 0);
 e.heme_init(handle);
 assert.equal(e.heme_frame_count(handle), 0n);
 assert.equal(e.heme_frame(handle, 1 / 60, texels, count, pixels, 640 * 400), 1);
+const capacity = e.heme_draw_capacity();
+const commands = e.blood_alloc(capacity * 4, 16) >>> 0;
+e.heme_dispose(handle);
+assert.equal(allocations.size, 0);
+e.heme_init(handle);
+assert.equal(e.heme_load_sprite(handle, pngAddress, png.length, texels, count), 1);
+assert.equal(e.heme_record(handle, 1/60, commands, capacity - 1), 0);
+assert.equal(e.heme_frame_count(handle), 0n);
+assert.equal(e.heme_record(handle, 1/60, commands, capacity), 1);
+const draw = new Uint32Array(e.memory.buffer, commands, capacity);
+assert.deepEqual([...draw.slice(0, 4)], [640, 400, 0xff1e1412, 1]);
+assert.deepEqual([...draw.slice(7, 15)], [0, 16, 0, 0, 16, 16, 0xffffffff, 0]);
+e.heme_pause(handle, 1);
+assert.equal(e.heme_record(handle, 1, commands, capacity), 0);
+e.blood_free(commands, capacity * 4);
+console.log('WASM GPU draw commands passed');
+e.heme_dispose(handle);
+assert.equal(allocations.size, 0);
 e.blood_free(state, size);
 e.blood_free(texels, count * 4);
 e.blood_free(pngAddress, png.length);

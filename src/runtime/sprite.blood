@@ -3,36 +3,95 @@ namespace heme
 @derive(Copy)
 pub struct Sprite2D { pub cell: u64 }
 
-pub fn Sprite2D.new(renderer: Renderer2D, image: Image) -> Sprite2D needs { runtime.Session } {
-    let state = runtime.Cell {}
-    state.numbers[0] = 272.0
-    state.numbers[1] = 152.0
-    state.integers[1] = renderer.cell
-    let cell = runtime.Session.create(state)
-    runtime.Session.set_index(renderer.cell, 2, cell)
-    runtime.Session.set_index(renderer.cell, 4, image.cell)
-    Sprite2D { cell }
+pub fn Sprite2D.renderer(sprite: Sprite2D, frame: runtime.Frame) -> Renderer2D {
+    Renderer2D.from_cell(frame.cells[sprite.cell].integers[1], frame)
 }
 
-pub fn Sprite2D.position(sprite: Sprite2D, frame: runtime.Frame) -> types.Vector2 {
-    let data = frame.cells[sprite.cell]
-    types.Vector2 { x: data.numbers[0], y: data.numbers[1] }
+pub fn Sprite2D.scale(sprite: Sprite2D, frame: runtime.Frame) -> f64 {
+    if frame.cells[sprite.cell].integers[0] != 0 { return frame.cells[sprite.cell].numbers[4] }
+    sprite_scale(frame.cells[sprite.cell], frame.cells[sprite.effective_image(frame).cell])
 }
 
-pub fn Sprite2D.set_position(sprite: Sprite2D, mut frame: runtime.Frame, value: types.Vector2) {
-    frame.cells[sprite.cell].numbers[0] = value.x
-    frame.cells[sprite.cell].numbers[1] = value.y
+pub fn Sprite2D.set_scale(sprite: Sprite2D, mut frame: runtime.Frame, value: f64) {
+    if !std.f64.is_finite(value) { return }
+    frame.cells[sprite.cell].numbers[4] = value
+    frame.cells[sprite.cell].integers[0] = 1
     frame.cells[sprite.cell].revision += 1
 }
 
-pub fn Sprite2D.centered_position(sprite: Sprite2D, frame: runtime.Frame) -> types.Vector2 {
-    let data = frame.cells[sprite.cell]
-    let renderer = frame.cells[data.integers[1]]
-    let window = frame.cells[renderer.integers[1]]
-    let image = frame.cells[renderer.integers[4]]
-    let scale = sprite_scale(data, image).to_f64()
-    types.Vector2 {
-        x: (window.integers[0].to_f64() - image.integers[0].to_f64() * scale) / 2.0
-        y: (window.integers[1].to_f64() - image.integers[1].to_f64() * scale) / 2.0
+pub fn Sprite2D.new(renderer: Renderer2D, image: Texture2D) -> Sprite2D needs { runtime.Session } {
+    let state = runtime.Cell {}
+    state.numbers[2] = 1.0
+    state.numbers[3] = 1.0
+    state.integers[4] = types.PositionTarget.new(types.Position { x: 272.0, y: 152.0 }).cell
+    state.integers[1] = renderer.cell
+    state.integers[2] = image.cell
+    state.integers[3] = std.u64.MAX
+    let cell = runtime.Session.create(state)
+    if renderer.cell == schema.ROOT { return Sprite2D { cell } }
+    let head = runtime.Session.get(renderer.cell).integers[2]
+    if head == std.u64.MAX { runtime.Session.set_index(renderer.cell, 2, cell) }
+    else {
+        let tail = head
+        while runtime.Session.get(tail).integers[3] != std.u64.MAX { tail = runtime.Session.get(tail).integers[3] }
+        runtime.Session.set_index(tail, 3, cell)
     }
+    Sprite2D { cell }
+}
+
+pub fn Sprite2D.position_target(sprite: Sprite2D, frame: runtime.Frame) -> types.PositionTarget {
+    types.PositionTarget { cell: frame.cells[sprite.cell].integers[4] }
+}
+
+pub fn Sprite2D.position(sprite: Sprite2D, frame: runtime.Frame) -> types.Position { sprite.position_target(frame).get(frame) }
+
+pub fn Sprite2D.set_position(sprite: Sprite2D, mut frame: runtime.Frame, value: types.Position) -> bool {
+    sprite.position_target(frame).set(mut frame, value)
+}
+
+pub fn Sprite2D.centered_position(sprite: Sprite2D, frame: runtime.Frame) -> types.Position {
+    let data = frame.cells[sprite.cell]
+    let viewport = sprite.renderer(frame).window(frame).size(frame)
+    let image = frame.cells[sprite.effective_image(frame).cell]
+    let scale = sprite_scale(data, image)
+    let bounds = sprite.uv(frame).pixels(types.Texture { width: image.integers[0].to_u32(), height: image.integers[1].to_u32() })
+    let origin = sprite.origin(frame)
+    types.Position {
+        x: viewport.width.to_f64()/2.0 + (origin.x-0.5)*(bounds.2-bounds.0).to_f64()*scale
+        y: viewport.height.to_f64()/2.0 + (origin.y-0.5)*(bounds.3-bounds.1).to_f64()*scale
+    }
+}
+
+pub fn Sprite2D.uv(sprite: Sprite2D, frame: runtime.Frame) -> types.UVRect {
+    let values = frame.cells[sprite.cell].numbers
+    types.UVRect { u0: values[0], v0: values[1], u1: values[2], v1: values[3] }
+}
+
+pub fn Sprite2D.set_uv(sprite: Sprite2D, mut frame: runtime.Frame, uv: types.UVRect) -> bool {
+    if !uv.valid() { return false }
+    frame.cells[sprite.cell].numbers[0] = uv.u0
+    frame.cells[sprite.cell].numbers[1] = uv.v0
+    frame.cells[sprite.cell].numbers[2] = uv.u1
+    frame.cells[sprite.cell].numbers[3] = uv.v1
+    frame.cells[sprite.cell].revision += 1
+    true
+}
+
+pub fn Sprite2D.effective_image(sprite: Sprite2D, frame: runtime.Frame) -> Texture2D {
+    Texture2D { cell: sprite.renderable().material_use(frame).resolve(frame).get(0) ?? sprite.image(frame).cell }
+}
+
+pub fn Sprite2D.image(sprite: Sprite2D, frame: runtime.Frame) -> Texture2D { Texture2D { cell: frame.cells[sprite.cell].integers[2] } }
+
+pub fn Sprite2D.attach(sprite: Sprite2D,renderer: Renderer2D,mut frame: runtime.Frame) {
+    sprite.renderable().attach(renderer,mut frame)
+}
+
+pub fn Sprite2D.detach(sprite: Sprite2D,mut frame: runtime.Frame) {
+    detach_sprite(sprite.cell,schema.ROOT,mut frame)
+}
+
+pub fn Sprite2D.set_image(sprite: Sprite2D, mut frame: runtime.Frame, texture: Texture2D) {
+    frame.cells[sprite.cell].integers[2] = texture.cell
+    frame.cells[sprite.cell].revision += 1
 }

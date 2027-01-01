@@ -1,0 +1,25 @@
+namespace heme.editor
+
+test "recent menu keeps five unique projects, restores valid history and skips a broken latest file" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let state = State.new()
+        let file = "/prefs/recent.json"
+        state.globals.recent = read_recent(file,"/work")
+        for i in 1..7 { assert save_folder(mut state,"/work/game-$i") }
+        let recent = read_recent(file,"/work")
+        assert recent.paths.len() == 5
+        assert recent.paths[0] == "/work/game-6/project.heme"
+        remember_project(mut recent,"game-3/./project.heme")
+        assert recent.paths.len() == 5 && recent.paths[0] == "/work/game-3/project.heme"
+        std.sys.Fs.write_atomic("/work/broken.heme",std.bytes.of_str("bad"))?
+        remember_project(mut recent,"/work/broken.heme")
+        let fresh = State.new()
+        fresh.globals.recent = read_recent(file,"/work")
+        restore_recent(mut fresh)
+        assert fresh.project.path == .Some("/work/game-3/project.heme")
+        assert !fresh.globals.recent.paths.contains("/work/broken.heme")
+        let menu = editor_menu(fresh)
+        assert menu.nodes().any { node => node is .SubmenuStart { label } && label == "Open Recent" }
+        assert menu.nodes().any { node => node is .Item { label,.. } && label == recent_label("/work/game-3/project.heme") }
+    }
+}

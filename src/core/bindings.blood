@@ -1,0 +1,32 @@
+namespace heme.core
+
+@derive(Copy)
+pub struct ValueLink<K: std.Copy> { pub source: K, pub target: K, pub explicit: bool = false }
+
+// Keys and values belong to the caller. The binding graph knows no node or field types.
+pub struct Bindings<K: std.Copy> { pub links: Vec<ValueLink<K>> = [] }
+
+pub fn Bindings.can_bind<K: std.Copy + std.Eq>(graph: Bindings<K>, source: K, target: K, overlaps: fn(K, K) -> bool) -> bool {
+    let frontier: Vec<K> = [source]
+    let seen: Vec<K> = []
+    while !frontier.is_empty() {
+        let current = frontier[frontier.len()-1].clone()
+        let _ = frontier.pop() ?? current
+        if overlaps(current, target) { return false }
+        if seen.contains(current) { continue }
+        seen.push(current)
+        for link in graph.links { if overlaps(current, link.target) { frontier.push(link.source.clone()) } }
+    }
+    true
+}
+
+pub fn Bindings.bind<K: std.Copy + std.Eq>(mut graph: Bindings<K>, source: K, target: K, overlaps: fn(K, K) -> bool, explicit: bool = false) -> bool {
+    if !graph.can_bind(source, target, overlaps) { return false }
+    graph.links = [link.clone() for link in graph.links if !overlaps(target, link.target)]
+    graph.links.push(ValueLink { source, target, explicit })
+    true
+}
+
+pub fn Bindings.unbind<K: std.Copy>(mut graph: Bindings<K>, target: K, overlaps: fn(K, K) -> bool) {
+    graph.links = [link.clone() for link in graph.links if !overlaps(target, link.target)]
+}

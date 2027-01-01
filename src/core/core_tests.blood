@@ -21,10 +21,15 @@ test "unchanged property does not emit" {
 }
 
 test "plugins register through the public registry" {
-    let registry = Registry.new()
+    let registry = heme.schema.Registry.new()
     heme.register_builtins(mut registry)
-    registry.register(NodeType { name: "Custom", ports: [] })
-    assert registry.types.len() == 5
-    assert registry.contains("Custom")
-    assert registry.contains("Renderer2D")
+    let _ = registry.register(heme.schema.NodeType { id: "custom", label: "Custom", describe: describe_test_node })
+    for kind in ["heme.input", "heme.tone"] { assert registry.contains(kind) }
+    assert !registry.contains("heme.math")
+    assert registry.contains(heme.PRIMITIVE_NODE)
+    assert registry.contains(heme.LIGHT_NODE)
+    assert registry.contains("custom")
+    assert registry.contains(heme.RENDERER_NODE)
 }
+
+priv fn describe_test_node(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description { heme.schema.Description { kind: "custom", label: "Custom", name: "Custom", cell } }

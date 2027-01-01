@@ -1,0 +1,68 @@
+namespace heme.editor
+
+priv fn sample_type() -> heme.schema.NodeType {
+    heme.schema.NodeType { id: "example.add", label: "Add", category: "Math", cells: 1, plain: true, describe: sample_description }
+}
+
+priv fn sample_description(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description {
+    heme.signal_node(cell,"example.add","Add",["A","B"],["Sum"],sample_sum)
+}
+
+priv fn sample_sum(cell: u64, _index: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
+    heme.schema.number_value(frame.cells[cell].numbers[0]+frame.cells[cell].numbers[1])
+}
+
+pub fn install_sample(mut s: State) {
+    let registry = heme.schema.Registry.new()
+    let _ = registry.register(sample_type())
+    assert s.catalog.install(Provider { key: "example.add", name: "Add", category: "Math", registry, path: "/shared/add.hemod" })
+}
+
+test "module metadata drives shared categories and project-only global exclusions" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let registry = heme.schema.Registry { category: "Math", label: "Custom" }
+        let descriptor = sample_type()
+        descriptor.id = "example.custom"
+        let _ = registry.register(descriptor)
+        let path = "/shared/custom.hemod"
+        let provider = Provider { key: "custom", name: "Custom", registry: registry.clone(), category: module_category(registry), path: path.clone() }
+        assert s.catalog.install(provider)
+        s.globals.modules = [ModuleRequirement { id: 1, path, key: "custom", label: "Custom", category: module_category(registry) }]
+        s.globals.statuses = [.Loaded]
+        s.project.modules = [ModuleRequirement { id: 1, path: "/project/missing.hemod", category: "Audio" }]
+        s.project.statuses = [.Missing]
+        let global = module_groups(s,true)
+        let project = module_groups(s,false)
+        assert project.len() == global.len()+1
+        assert project[0].rows.any { item => item.key == "custom" && item.global && item.manage.is_none() }
+        assert global[0].rows.any { item => item.key == "custom" && item.manage == .Some(0) }
+        fold_modules(mut s,"project-Math")
+        assert !s.project.dirty && s.folded_modules.contains("project-Math")
+        toggle_module(mut s,"custom")
+        assert s.catalog.node("example.custom").is_none() && s.globals.modules.len() == 1
+        let saved = std.json.decode<ProjectData>(std.json.encode(snapshot_project(s)))?
+        let fresh = State.sprite_example(test_texture())
+        assert fresh.catalog.install(provider)
+        assert fresh.catalog.node("example.custom").is_some()
+        assert restore_project(mut fresh,saved)
+        assert fresh.catalog.node("example.custom").is_none()
+        toggle_module(mut fresh,"custom")
+        assert fresh.catalog.node("example.custom").is_some()
+        assert s.catalog.node("example.custom").is_none()
+    }
+}
+
+test "module categories fall back to shared node metadata and accept an override" {
+    let registry = heme.schema.Registry.new()
+    assert module_category(registry) == "General"
+    let _ = registry.register(sample_type())
+    let second = sample_type()
+    second.id = "example.other"
+    let _ = registry.register(second)
+    assert module_category(registry) == "Math"
+    registry.types[0].category = "Tools"
+    assert module_category(registry) == "General"
+    registry.category = "Signal processing"
+    assert module_category(registry) == "Signal processing"
+}

@@ -1,0 +1,53 @@
+namespace heme.build
+
+@derive(std.Json)
+struct FolderIndex { library: heme.scene.Library, alternate: bool }
+
+priv fn validate_scene(scene: heme.scene.Project) fails { Error } {
+    if scene.version != 1 || scene.runtime != 1 { fail .Message("Unsupported project or missing window") }
+    for cell in scene.cells {
+        if cell.integers.len() != 16 || cell.numbers.len() != 16 || cell.bytes.len() != 256 { fail .Message("Invalid cell layout") }
+    }
+    for node in scene.nodes {
+        if node.cell >= scene.cells.len() && node.kind != heme.schema.GROUP_NODE { fail .Message("Invalid node cell") }
+    }
+}
+
+pub fn load_scenes(path: str, text: str, mut scenes: heme.scene.SetList) -> heme.scene.Project needs { std.sys.Fs } fails { Error } {
+    let .Ok(folder) = (try std.json.decode<FolderIndex>(text)) else {
+        let legacy = std.json.decode<heme.scene.Project>(text) ?? fail .Message("Invalid scene")
+        heme.scene.strip_observers(mut legacy)
+        validate_scene(legacy)?
+        return legacy
+    }
+    if !folder.library.valid() { fail .Message("Invalid project scene library") }
+    let base = parent(path)?
+    let bytes = std.sys.Fs.read("$base/${heme.scene.asset_file(folder.alternate)}") ?? fail .Message("Missing resource library")
+    let assets = std.json.decode_bytes<heme.scene.Assets>(bytes) ?? fail .Message("Invalid resource library")
+    scenes.root = folder.library.startup
+    scenes.shared = [item.index for item in assets.cells]
+    let ids: Vec<u64> = [scenes.root]
+    let main: Option<heme.scene.Project> = .None
+    let cursor: u64 = 0
+    while cursor < ids.len() {
+        let id = ids[cursor]
+        cursor += 1
+        let i = folder.library.find(id) ?? fail .Message("Missing scene $id")
+        let source = read_text("$base/${folder.library.entries[i].file()}")?
+        let scene = std.json.decode<heme.scene.Project>(source) ?? fail .Message("Invalid scene $id")
+        if !assets.install(mut scene.cells,mut scene.samplers) { fail .Message("Invalid shared resource index") }
+        heme.scene.strip_observers(mut scene)
+        validate_scene(scene)?
+        for node in scene.nodes {
+            if node.kind != heme.scene.INSTANCE && node.kind != heme.scene.SPAWNER { continue }
+            let target = scene.cells[node.cell].integers[0]
+            if target != 0 && !ids.contains(target) { ids.push(target) }
+        }
+        if id == scenes.root {
+            scene.resources = assets.resources.clone()
+            scene.texels = assets.texels.clone()
+            main = .Some(move scene)
+        } else { scenes.sources.push(heme.scene.Source { id,project: move scene }) }
+    }
+    main ?? fail .Message("Missing startup scene")
+}

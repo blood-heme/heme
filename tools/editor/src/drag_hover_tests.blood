@@ -1,0 +1,188 @@
+namespace heme.editor
+
+priv fn draw_drag_test(mut scene: ui.Scene<Msg>, s: State, mut window: ui.Window) {
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+}
+
+priv fn scene_node_rect(scene: ui.Scene<Msg>, id: u64) -> ui.Rect {
+    shown_rect(scene, ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-$id"))
+}
+
+test "node drags focus Scene and graph destinations while preserving the source reference" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        add_node(mut s, SPRITE_NODE)
+        let destination = s.selected
+        s.nodes[find_node(s.nodes, destination)].x = 464.0
+        select_node(mut s, 3)
+        s.graph_view = true
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let window = ui.Window.headless(.Dark)
+        draw_drag_test(mut scene, s, mut window)
+        let source = scene_node_rect(scene, 3)
+        let target_row = scene_node_rect(scene, destination)
+        route_test_input(mut scene, mut s, .Down { x: source.x+30.0, y: source.y+12.0 })
+        route_test_input(mut scene, mut s, .Move { x: target_row.x+30.0, y: target_row.y+12.0 })
+        s.hover_clock += 750000000
+        route_test_input(mut scene, mut s, .Move { x: source.x+30.0, y: source.y+12.0 })
+        route_test_input(mut scene, mut s, .Move { x: target_row.x+30.0, y: target_row.y+12.0 })
+        s.hover_clock += 999000000
+        apply_drop(mut s,scene)
+        assert s.selected == 3
+        s.hover_clock += 1000000
+        apply_drop(mut s,scene)
+        assert s.selected == destination && s.transfer is .Some(value) && value.source == .Node(3)
+        draw_drag_test(mut scene, s, mut window)
+        let target = FieldRef { node: destination, part: .Member { property: 0, member: 2 } }
+        assert valid_drop_target(s, target)
+        let field = shown_rect(scene, field_id(s, target))
+        route_test_input(mut scene, mut s, .Move { x: field.x+20.0, y: field.y+12.0 })
+        assert s.drop_hover == .Some(target)
+        route_test_input(mut scene, mut s, .Up { x: field.x+20.0, y: field.y+12.0 })
+        assert read_field(s, target) == .Some(target_value(.Some(s.preview.sprite.position_target(s.preview.graph.frame))))
+        set_target(mut s, 0, .None)
+        select_node(mut s, 3)
+        draw_drag_test(mut scene, s, mut window)
+        let bounds = graph_rect(scene)
+        let node = s.nodes[find_node(s.nodes, 3)]
+        let start = s.camera.screen(ui.canvas.Pt.new(node.x+30.0, node.y+8.0))
+        graph_input(mut s, ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: start.x, y: start.y, rect: bounds, mods: ui.Mods { cmd: true }, time_ns: 0 })
+        let destination_node = s.nodes[find_node(s.nodes, destination)]
+        let hover = s.camera.screen(ui.canvas.Pt.new(destination_node.x+40.0, destination_node.y+12.0))
+        route_test_input(mut scene, mut s, .Move { x: bounds.x+hover.x, y: bounds.y+hover.y })
+        s.hover_clock += 999000000
+        apply_drop(mut s,scene)
+        assert s.selected == 3
+        s.hover_clock += 1000000
+        apply_drop(mut s,scene)
+        assert s.selected == destination && s.transfer is .Some(value) && value.source == .Node(3)
+        draw_drag_test(mut scene, s, mut window)
+        let field2 = shown_rect(scene, field_id(s, target))
+        route_test_input(mut scene, mut s, .Move { x: field2.x+20.0, y: field2.y+12.0 })
+        route_test_input(mut scene, mut s, .Up { x: field2.x+20.0, y: field2.y+12.0 })
+        assert read_field(s, target) == .Some(target_value(.Some(s.preview.sprite.position_target(s.preview.graph.frame))))
+    }
+    }
+}
+
+test "field drags survive the source inspector disappearing and highlight only compatible acyclic destinations" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let window = ui.Window.headless(.Dark)
+        draw_drag_test(mut scene, s, mut window)
+        let source = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
+        let handle = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-3").child("property-0").child("members").child("row-0").child("member-0").child("input").child("binding")
+        let source_box = shown_rect(scene, handle)
+        route_test_input(mut scene, mut s, .Down { x: source_box.x+9.0, y: source_box.y+10.0 })
+        let row = scene_node_rect(scene, 1)
+        route_test_input(mut scene, mut s, .Move { x: row.x+40.0, y: row.y+12.0 })
+        assert s.selected == 3
+        s.globals.focus_delay_ms = 250
+        s.hover_clock += 250000000
+        apply_drop(mut s,scene)
+        assert s.selected == 1 && s.transfer is .Some(value) && value.source == .Field(source)
+        draw_drag_test(mut scene, s, mut window)
+        assert scene.control(field_id(s, source)).is_none()
+        let target = FieldRef { node: 1, part: .Member { property: 0, member: 0 } }
+        assert valid_drop_target(s, target)
+        assert !valid_drop_target(s, FieldRef { node: 1, part: .Value(0) })
+        assert !valid_drop_target(s, FieldRef { node: 1, part: .Name })
+        let previous = s.status.clone()
+        drop_on_field(mut s, .Field(source), FieldRef { node: 1, part: .Name }, ui.canvas.Pt.new(0.0, 0.0))
+        assert s.status.is_none() && previous.is_none()
+        let target_box = shown_rect(scene, field_id(s, target))
+        route_test_input(mut scene, mut s, .Move { x: target_box.x+20.0, y: target_box.y+12.0 })
+        route_test_input(mut scene, mut s, .Up { x: target_box.x+20.0, y: target_box.y+12.0 })
+        assert binding_source(s, target) == .Some(source)
+        assert read_field(s, target) == .Some(number_value(272.0))
+        assert !can_bind_field(s, target, source)
+    }
+    }
+}
+
+test "bound textboxes are read only until double click and the bottom bar retains only the latest status" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let source = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
+        let target = FieldRef { node: 3, part: .Member { property: 0, member: 1 } }
+        assert bind_field(mut s, source, target)
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        let window = ui.Window.headless(.Dark)
+        draw_drag_test(mut scene, s, mut window)
+        let id = field_id(s, target)
+        route_test_input(mut scene, mut s, .Focus { id })
+        route_test_input(mut scene, mut s, .Commit { text: "99" })
+        route_test_input(mut scene, mut s, .Key { key: .Up })
+        route_test_input(mut scene, mut s, .Key { key: .Delete })
+        assert binding_source(s, target) == .Some(source)
+        assert read_field(s, target) == .Some(number_value(272.0)) && find_node(s.nodes, 3) != ROOT
+        let rect = shown_rect(scene, id)
+        for time in [1000000000u64, 1100000000u64] {
+            route_test_input(mut scene, mut s, .Tick { now_ns: time })
+            route_test_input(mut scene, mut s, .Down { x: rect.x+20.0, y: rect.y+12.0 })
+            route_test_input(mut scene, mut s, .Up { x: rect.x+20.0, y: rect.y+12.0 })
+        }
+        assert binding_source(s, target).is_none()
+        draw_drag_test(mut scene, s, mut window)
+        route_test_input(mut scene, mut s, .Focus { id })
+        route_test_input(mut scene, mut s, .Key { key: .Char { ch: 97 }, mods: ui.Mods { cmd: true } })
+        route_test_input(mut scene, mut s, .Commit { text: "99" })
+        assert read_field(s, target) == .Some(number_value(99.0))
+        assert !bind_field(mut s, source, FieldRef { node: 3, part: .Name })
+        assert s.status is .Some(error) && error.severity == .Error
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut s, .Play, mut cmds)
+        assert s.status is .Some(error) && error.severity == .Error
+        s.report(.Notice, "Ready.")
+        draw_drag_test(mut scene, s, mut window)
+        assert s.status is .Some(latest) && latest.message == "Ready." && latest.severity == .Notice
+        let status = shown_rect(scene, ui.key("shell").child("editor").child("status"))
+        assert status.y >= 780.0-STATUS_HEIGHT && status.y+status.h == 780.0
+        window.core.plan_frame()
+        assert window.core.gpu.error.is_none()
+    }
+    }
+}
+
+test "Control reveals component inputs and allows wiring without pinning" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        s.graph_view = true
+        let rect = ui.Rect { x: 0.0,y: 0.0,w: 1800.0,h: 1200.0 }
+        let source = FieldRef { node: 5,part: .Value(1) }
+        let target = FieldRef { node: 3,part: .Value(1) }
+        let member = FieldRef { node: 3,part: .Member { property: 0,member: 0 } }
+        toggle_property(mut s,source)
+        let sprite = s.nodes[find_node(s.nodes,3)]
+        let point = s.camera.screen(ui.canvas.Pt.new(sprite.x+32.0,sprite.y+10.0))
+        assert property_point(s,target,true).is_none()
+        reveal_at(mut s,rect,point,true)
+        assert property_point(s,member,true).is_some()
+        let .Some(p) = property_point(s,target,true) else { assert false; return }
+        let down = s.camera.screen(p)
+        graph_input(mut s,ui.InputEvent { kind: .Down { button: .Left,clicks: 1 },x: down.x,y: down.y,rect,mods: ui.Mods { ctrl: true },time_ns: 0 })
+        assert s.gesture is .Property { .. }
+        reveal_at(mut s,rect,point,false)
+        assert property_point(s,member,true).is_none()
+        let .Some(q) = property_point(s,source,false) else { assert false; return }
+        graph_pointer(mut s,.Up { button: .Left },s.camera.screen(q))
+        assert binding_source(s,target) == .Some(source)
+        assert !pinned(s,target) && property_point(s,target,true).is_some()
+    }
+}
+
+test "drag focus delay persists globally with module preferences" {
+    provide { std.sys.MemFs } {
+        let file = "/prefs/modules.json"
+        assert save_globals("",file,[],250)
+        let .Ok(globals) = read_globals(file) else { assert false; return }
+        assert globals.focus_delay_ms == 250 && globals.delay_text == "250"
+        assert save_globals("",file,[],0)
+        assert read_globals(file) is .Ok(instant) && instant.focus_delay_ms == 0
+    }
+}

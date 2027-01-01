@@ -5,6 +5,8 @@ pub extern service Platform {
 }
 
 pub layer Hosted(address: u64): heme.runtime.Session needs { heme.runtime.Session, Platform } {
+    fn cache(player: u64) { heme.runtime.Session.cache(player) }
+    fn get(cell: u64) -> heme.runtime.Cell { heme.runtime.Session.get(cell) }
     fn create(cell: heme.runtime.Cell) -> u64 { heme.runtime.Session.create(cell) }
     fn set_index(cell: u64, index: u64, value: u64) { heme.runtime.Session.set_index(cell, index, value) }
     fn drive(job: heme.runtime.Job) { heme.runtime.Session.drive(job) }

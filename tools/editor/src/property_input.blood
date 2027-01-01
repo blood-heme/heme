@@ -1,0 +1,16 @@
+namespace heme.editor
+
+pub fn extension_field(s: State, reference: FieldRef) -> Option<heme.schema.Field> {
+    let index = find_node(s.nodes, reference.node)
+    if index == ROOT || s.nodes[index].unavailable { return .None }
+    let node = s.nodes[find_node(s.nodes, reference.node)]
+    match reference.part {
+        .Value(index) => .Some(node.properties[index].input.field.clone()),
+        .Member { property, member } => node.properties[property].input.members.get_cloned(member),
+        .Component { property, component } => node.properties[property].input.components().get_cloned(component),
+        .Target(property) => node.properties[property].input.target(),
+        .Channel { property, channel } => node.properties[property].input.members.get_cloned(channel.to_u64()),
+        .Image => { for property in node.properties { if property.input.field.key == "texture" { return .Some(property.input.field.clone()) } }; .None },
+        .Name => .None
+    }
+}

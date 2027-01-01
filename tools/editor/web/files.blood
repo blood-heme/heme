@@ -1,0 +1,168 @@
+namespace heme.editor
+
+@derive(std.Json)
+priv struct BrowserProject {
+    folder: Folder
+    active: u64
+    current: ProjectData
+    stored: Vec<BrowserScene>
+}
+
+@derive(std.Json)
+priv struct BrowserScene { id: u64, data: ProjectData }
+
+priv fn download_project(mut s: State) needs { Browser } {
+    let saved = BrowserProject { folder: project_folder(s),active: s.project.active,current: snapshot_project(s),
+        stored: [BrowserScene { id: entry.id,data: entry.data.clone() } for entry in s.project.stored] }
+    let text = std.json.encode(saved)
+    let bytes = [text.byte(i) for i in 0..text.len()]
+    Browser.save(bytes)
+    s.report(.Notice,"Project snapshot exported")
+}
+
+priv fn import_project(mut s: State) needs { Browser } {
+    let probe: Vec<u8> = []
+    let size = Browser.read(mut probe)
+    if size == 0 { return }
+    let data = Vec.filled(size.to_u64(),0u8)
+    let _ = Browser.read(mut data)
+    let .Ok(saved) = (try std.json.decode_bytes<BrowserProject>(data)) else {
+        s.report(.Error,"Open a HEME browser project snapshot.")
+        return
+    }
+    if saved.active != 0 && saved.folder.library.find(saved.active).is_none() {
+        s.report(.Error,"Missing active scene.")
+        return
+    }
+    let next = State.new()
+    next.project.library = saved.folder.library.clone()
+    next.project.active = saved.active
+    next.project.stored = [StoredScene { id: entry.id,data: entry.data.clone() } for entry in saved.stored]
+    if !restore_project(mut next,saved.current) {
+        s.report(.Error,"Invalid project snapshot.")
+        return
+    }
+    next.graph_view = true
+    unload_editor_scene(mut s)
+    s = move next
+}
+
+pub fn browser_menu(mut s: State,move menu: ui.Menu<Msg>,x: f32,y: f32,file: u32) needs { Browser } {
+    let command = Browser.popup(menu.encode_bytes(),x,y,file)
+    if file == 1 && command == 0xffffffff { Browser.request(3); return }
+    if command != 0 && menu.is_enabled(command) && menu.take(command) is .Some(message) {
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s,move message,mut cmds)
+    }
+}
+
+pub fn browser_action(mut s: State,kind: u32) needs { Browser,std.sys.Fs } {
+    if kind == 17 {
+        let menu = ui.Menu.new<Msg>()
+        build_items(s,mut menu,true)
+        browser_menu(mut s,move menu,64.0,34.0,2)
+        return
+    }
+    if kind == 11 {
+        let menu = editor_menu(s)
+        browser_menu(mut s,move menu,4.0,34.0,1)
+    }
+    if kind == 16 { import_folder(mut s); return }
+    if kind == 12 { import_project(mut s); return }
+    if kind == 13 { download_project(mut s); return }
+    if kind == 14 { unload_editor_scene(mut s); s = State.new(); return }
+    if kind == 15 { Browser.request(1); return }
+    let request = std.mem.take(mut s.project_command) ?? return
+    match request {
+        .New => Browser.request(2),
+        .Open => Browser.request(1),
+        .Save => download_project(mut s),
+        .SaveAs => download_project(mut s),
+        .LoadScene(id) => switch_scene(mut s,id),
+        .UnloadScene => switch_scene(mut s,0),
+        .CheckModules => {},
+        _ => s.report(.Notice,"Native modules require the desktop editor.")
+    }
+}
+
+pub fn scene_context(mut s: State,scene: ui.Scene<Msg>,x: f32,y: f32) {
+    let root = ui.key("shell").child("editor").child("workspace").child("scene")
+    let point = ui.canvas.Pt.new(x,y)
+    if !contains(dock_rect(scene,root),point) { return }
+    let target = ContextTarget.Background
+    for node in s.nodes {
+        if contains(dock_rect(scene,root.child("nodes").child("node-${node.id}")),point) {
+            target = .Node(node.id)
+            break
+        }
+    }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s,.OpenContext(GraphMenu { target,x,y }),mut cmds)
+}
+
+// Only stage files named by the manifest. Never reuse a previous import's
+// contents when a required scene or resource is missing.
+priv fn stage_file(path: str) -> bool needs { Browser,std.sys.Fs } {
+    let size = Browser.folder_file(std.bytes.of_str(path))
+    if size == 0 { return false }
+    let bytes = Vec.filled(size.to_u64(),0u8)
+    if Browser.read(mut bytes) != size { return false }
+    std.sys.Fs.write_atomic("/open/$path",bytes) ?? return false
+    true
+}
+
+priv fn import_folder(mut s: State) needs { Browser,std.sys.Fs } {
+    for name in ["Scenes","Resources"] {
+        std.sys.Fs.make_dir_all("/open/$name") ?? return
+    }
+    if !stage_file("project.heme") {
+        s.report(.Error,"Select the folder containing project.heme.")
+        return
+    }
+    let manifest = std.sys.Fs.read("/open/project.heme") ?? return
+    let .Ok(folder) = (try std.json.decode_bytes<Folder>(manifest)) else {
+        s.report(.Error,"Invalid project.heme.")
+        return
+    }
+    if !folder.library.valid() { s.report(.Error,"Invalid scene library."); return }
+    if !stage_file(heme.scene.asset_file(folder.alternate)) {
+        s.report(.Error,"Cannot read the project resource library.")
+        return
+    }
+    for entry in folder.library.entries {
+        if !stage_file(entry.file()) { s.report(.Error,"Cannot read ${entry.file()}."); return }
+    }
+    let doc = match read_document("/open") {
+        .Ok(result) => result.clone(),
+        .Err(error) => { s.report(.Error,error); return }
+    }
+    let next = State.new()
+    next.project.library = folder.library.clone()
+    next.project.active = folder.library.startup
+    next.project.alternate = folder.alternate
+    next.project.stored = doc.stored.clone()
+    if !restore_project(mut next,doc.data) { s.report(.Error,"Cannot restore the startup scene."); return }
+    next.graph_view = true
+    next.preview.playing = true
+    next.report(.Notice,"Opened ${folder.name}")
+    unload_editor_scene(mut s)
+    s = move next
+}
+
+// Stage the same manifest, separate scenes and shared asset library as Save.
+// Building must not change the open folder, undo history or unsaved state.
+pub fn browser_build(s: State,target: str) needs { Browser } {
+    if target != "output" {
+        let current = snapshot_project(s)
+        let assets = shared_assets(s,current)
+        detach_scene(s,mut current,assets)
+        let folder = project_folder(s)
+        for entry in folder.library.entries {
+            let data = scene_snapshot(s,entry.id,current)
+            Browser.build_file(std.bytes.of_str(entry.file()),std.bytes.of_str(std.json.encode(data)))
+        }
+        Browser.build_file(std.bytes.of_str(heme.scene.asset_file(folder.alternate)),std.bytes.of_str(std.json.encode(assets)))
+        Browser.build_file(std.bytes.of_str("project.heme"),std.bytes.of_str(std.json.encode(folder)))
+    }
+    Browser.build(std.bytes.of_str(target))
+}

@@ -1,0 +1,90 @@
+namespace heme.editor
+
+pub struct ModuleRow {
+    pub key: str
+    pub name: str
+    pub category: str
+    pub global: bool
+    pub status: ModuleStatus = .Loaded
+    pub path: str = ""
+    pub targets: Vec<str> = []
+    pub manage: Option<u64> = .None
+}
+
+pub struct ModuleGroup { pub category: str, pub rows: Vec<ModuleRow> = [] }
+
+priv fn group_row(mut groups: Vec<ModuleGroup>, item: ModuleRow) {
+    let category = if item.category.trim().is_empty() { "General" } else { item.category.trim().clone() }
+    for i in 0..groups.len() {
+        if groups[i].category == category { groups[i].rows.push(item.clone()); return }
+    }
+    groups.push(ModuleGroup { category, rows: [item.clone()] })
+}
+
+pub fn module_groups(s: State, global: bool) -> Vec<ModuleGroup> {
+    let groups: Vec<ModuleGroup> = []
+    archive_rows(s,mut groups,s.globals.modules,s.globals.statuses,true,global)
+    if !global { archive_rows(s,mut groups,s.project.modules,s.project.statuses,false,global) }
+    groups
+}
+
+priv fn archive_rows(s: State, mut groups: Vec<ModuleGroup>, modules: Vec<ModuleRequirement>, statuses: Vec<ModuleStatus>, scope: bool, global: bool) {
+    for i in 0..modules.len() {
+        let module = modules[i]
+        let path = if scope { module.path.clone() } else { module_path(s.project,module) }
+        let shared = s.globals.modules.any { entry => entry.path == path }
+        if scope && !global && (s.project.modules.any { entry => module_path(s.project,entry) == path }) { continue }
+        let status = statuses.get_cloned(i) ?? ModuleStatus.Missing
+        let name = if module.label.is_empty() { std.path.file_name(path) ?? path.clone() } else { module.label.clone() }
+        let title = if module.module_version.is_empty() { name.clone() } else { "$name v${module.module_version}" }
+        group_row(mut groups,ModuleRow { name: title, key: module.key.clone(), category: module.category.clone(),
+            global: shared, path: module.path.clone(), targets: module.targets.clone(), status,
+            manage: if global == scope { .Some(i) } else { .None } })
+    }
+}
+
+pub fn fold_modules(mut s: State, key: str) {
+    if s.folded_modules.contains(key) { s.folded_modules = [item.clone() for item in s.folded_modules if item != key] }
+    else { s.folded_modules.push(key.clone()) }
+}
+
+pub fn module_list(s: State, global: bool, mut v: ui.View<Msg>, st: Styles) {
+    let scope = if global { "global" } else { "project" }
+    v.row("modules-$scope", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        heading(mut v,"title","Modules")
+        v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+        action_button(mut v,"retry","Reload",.Ghost,.ProjectRequest(.RetryModules))
+        action_button(mut v,"add","Add…",.Secondary,.ProjectRequest(if global { .AddGlobal } else { .AddModule }))
+    }
+    for group in module_groups(s,global) {
+        let key = "$scope-${group.category}"
+        let closed = s.folded_modules.contains(key)
+        v.col("group-$key",ui.Box { gap: 4.0 }) { mut v =>
+            button(mut v,"fold","${if closed { "▸" } else { "▾" }}  ${group.category}   ${group.rows.len()}",st.button,.FoldModules(key.clone()))
+            if !closed {
+                for i in 0..group.rows.len() {
+                    let item = group.rows[i]
+                    let loaded = item.status is .Loaded
+                    let disabled = !global && loaded && s.project.disabled_modules.contains(item.key)
+                    v.col("module-$i",ui.Box { gap: 4.0, pad: ui.Insets.all(7.0), style: st.bar }) { mut v =>
+                        v.row("heading",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+                            v.text("name",item.name,st.text)
+                            if !global { v.text("scope",if item.global { "Global" } else { "Project" },st.muted) }
+                            let status = if disabled { "Disabled" } else if loaded { "Loaded" } else if item.status is .Missing { "Missing" } else { "Unavailable" }
+                            ui.kit.badge(mut v,"status",status,if disabled { .Neutral } else if loaded { .Ok } else { .Warn },.Dark)
+                            v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+                            if loaded && !global { action_button(mut v,"toggle",if disabled { "Enable" } else { "Disable" },.Secondary,.ToggleModule(item.key.clone())) }
+                            if item.manage is .Some(index) {
+                                action_button(mut v,"locate","Locate…",.Ghost,.ProjectRequest(if global { .LocateGlobal(index) } else { .LocateModule(index) }))
+                                action_button(mut v,"remove","Remove",.Danger,.ProjectRequest(if global { .RemoveGlobal(index) } else { .RemoveModule(index) }))
+                            }
+                        }
+                        if !item.targets.is_empty() { v.text("targets",std.text.join(item.targets," · "),st.muted) }
+                        if !item.path.is_empty() { v.text_box("path",item.path,.Fill,.Fixed { pt: 20.0 },st.muted) }
+                        if item.status is .Failed(error) { v.text_box("error",error,.Fill,.Fixed { pt: 36.0 },st.error) }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,163 @@
+namespace heme.editor
+
+pub fn pinned(s: State, reference: FieldRef) -> bool {
+    for saved in s.project.exposed { if restore_field(s,saved) == .Some(reference) { return true } }
+    false
+}
+
+pub fn toggle_property(mut s: State, reference: FieldRef) {
+    let field = canonical_field(s,reference)
+    checkpoint(mut s,false)
+    if pinned(s,field) {
+        s.project.exposed = [f.clone() for f in s.project.exposed if restore_field(s,f) != .Some(field)]
+    } else {
+        let saved = snapshot_field(s,field)
+        s.project.exposed.push(saved)
+    }
+    s.binding_menu = .None
+    s.project.dirty = true
+}
+
+// Property rows are a projection of the binding graph. They never change event port indices.
+priv fn belongs(s: State, node: Node, field: FieldRef) -> bool {
+    node.id == field.node || (node.composite && node.id != 0 && in_group(s,field.node,node.id))
+}
+
+pub fn graph_field_visible(s: State,reference: FieldRef) -> bool {
+    let index = find_node(s.nodes,reference.node)
+    if index == ROOT || s.nodes[index].unavailable { return false }
+    field_visible(s.nodes[index],reference,"editor")
+}
+
+pub fn field_visible(node: Node,reference: FieldRef,surface: str) -> bool {
+    let property = reference.part.property() ?? return true
+    if property >= node.properties.len() { return false }
+    let input = node.properties[property].input
+    if input.field.hidden_in(surface) { return false }
+    if reference.part is .Member { member,.. } {
+        return member < input.members.len() && !input.members[member].hidden_in(surface)
+    }
+    true
+}
+
+pub fn property_rows(s: State,node: Node) -> Vec<FieldRef> {
+    let rows: Vec<FieldRef> = []
+    if node.unavailable { return rows }
+    for i in 0..node.properties.len() {
+        let key = node.properties[i].input.field.key
+        if node.properties[i].input.field.monitor || (s.preview.graph.frame.sockets.any { slot => slot.owner == node.cell && slot.property && slot.name() == key }) {
+            rows.push(FieldRef { node: node.id,part: .Value(i) })
+        }
+    }
+    for saved in s.project.exposed {
+        if saved.node != node.id { continue }
+        if restore_field(s,saved) is .Some(field) && !rows.contains(field) { rows.push(field) }
+    }
+    for link in s.bindings.links {
+        let source = belongs(s,node,link.source)
+        let target = belongs(s,node,link.target)
+        if node.composite && source && target { continue }
+        if source && !rows.contains(link.source) { rows.push(link.source) }
+        if target && !rows.contains(link.target) { rows.push(link.target) }
+    }
+    for link in s.parameter_links {
+        if link.source.node == node.id && restore_field(s,link.source) is .Some(field) && !rows.contains(field) { rows.push(field) }
+    }
+    if s.reveal_properties == .Some(node.id) {
+        for field in node_fields(node) {
+            if !rows.contains(field) { rows.push(field) }
+        }
+    }
+    if s.gesture is .Property { start, .. } && start.field.node == node.id && !rows.contains(start.field) {
+        rows.push(start.field)
+    }
+    if rows.is_empty() { return rows }
+    if node.composite { return [ref for ref in rows if graph_field_visible(s,ref)] }
+    // Keep pins and automatic rows in inspector order regardless of link order.
+    if rows.len() > 1 {
+        return [field for field in node_fields(node) if rows.contains(field) && field_visible(node,field,"editor")]
+    }
+    if !field_visible(node,rows[0],"editor") { rows.clear() }
+    rows
+}
+
+priv fn property_socket(node: Node, row: u64, top: f32, input: bool) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(node.x + (if input { 12.0 } else { card_width(node)-12.0 }),top+(row.to_f32()+0.5)*PORT_HEIGHT)
+}
+
+pub fn property_point(s: State, field: FieldRef, input: bool) -> Option<ui.canvas.Pt> {
+    if input && !writable(s,field) { return .None }
+    let owner = field.node
+    while owner != 0 && owner != ROOT {
+        let index = find_node(s.nodes,owner)
+        if index == ROOT { return .None }
+        let node = s.nodes[index]
+        if graph_visible(s,node) {
+            let rows = property_rows(s,node)
+            for i in 0..rows.len() {
+                if rows[i] == field { return .Some(property_socket(node,i,property_top(s,node),input)) }
+            }
+            return .None
+        }
+        owner = node.graph
+    }
+    .None
+}
+
+priv fn writable(s: State, field: FieldRef) -> bool {
+    if extension_field(s,field) is .Some(info) { return !info.read_only }
+    field.part is .Name
+}
+
+@derive(Copy)
+pub struct PropertySocket { pub field: FieldRef, pub input: bool }
+
+pub fn hit_property(s: State, point: ui.canvas.Pt) -> Option<PropertySocket> {
+    let owner = hit_node(s,point)?
+    let node = s.nodes[find_node(s.nodes,owner)]
+    let top = property_top(s,node)
+    if point.y < top { return .None }
+    let rows = property_rows(s,node)
+    let i = ((point.y-top)/PORT_HEIGHT).to_u64()
+    if i >= rows.len() { return .None }
+    let input = monitored(s,rows[i]) || point.x < node.x+card_width(node)*0.5 && writable(s,rows[i])
+    .Some(PropertySocket { field: rows[i], input })
+}
+
+pub fn paint_properties(s: State, node: Node, mut v: ui.View<Msg>) {
+    let rows = property_rows(s,node)
+    let top = property_top(s,node)
+    let z = s.camera.zoom
+    for i in 0..rows.len() {
+        let field = rows[i]
+        let start = s.camera.screen(property_socket(node,i,top,true))
+        let end = s.camera.screen(property_socket(node,i,top,false))
+        let color: Option<u32> = if extension_field(s,field) is .Some(info) { s.catalog.presentation(info).port_color } else { .None }
+        let label = field_name(s,field)
+        if node.id == field.node && label.len() > node.name.len() { label = label[node.name.len()+1..label.len()].clone() }
+        if monitored(s,field) { label = compact_inspection(inspect_probe(s,.Field(field)).summary,20) }
+        let font = ui.Font { face: ui.FACE_REGULAR, explicit_face: true, size_pt: 11.0*z, align: .Center }
+        let y = start.y-7.0*z
+        let _ = v.paint_text(label,ui.PaintText { at: ui.Rect { x: start.x+9.0*z,y,w: (card_width(node)-42.0)*z,h: 15.0*z },font,color: ink(color ?? 0xc4b5fd) })
+        for input in [true,false] {
+            if (!input && monitored(s,field)) || (input && !writable(s,field)) { continue }
+            let active = if input { binding_source(s,field).is_some() } else { s.bindings.links.any { link => link.source == field } }
+            let hovered = input && s.drop_hover == .Some(field)
+            let x = if input { start.x } else { end.x }
+            let _ = v.paint_text(if active || hovered { "●" } else { "○" },ui.PaintText { at: ui.Rect { x: x-7.0*z,y,w: 14.0*z,h: 15.0*z },font,color: if hovered { ink(0x86efac) } else { ink(color ?? 0xb49af9) } })
+        }
+    }
+}
+
+pub fn show_property_menu(mut s: State, socket: PropertySocket, point: ui.canvas.Pt) {
+    let field = canonical_field(s,socket.field)
+    if !socket.input {
+        let destinations = [link.target for link in s.bindings.links if link.source == field]
+        if !destinations.is_empty() {
+            s.context = .None
+            s.binding_menu = .Some(BindingMenu { target: field,point,choices: [],destinations })
+            return
+        }
+    }
+    show_bindings(mut s,field,.None,point)
+}

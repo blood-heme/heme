@@ -1,0 +1,68 @@
+namespace heme
+
+pub const RENDERER_NODE: str = "heme.renderer2d"
+pub fn Renderer2D.register(mut registry: schema.Registry) { let _ = registry.register(schema.NodeType { id: RENDERER_NODE, label: "Renderer", category: "Display", cells: 2, describe: renderer_description }) }
+@derive(schema.Inspect)
+priv struct RenderProperties {
+    @schema.Inspect(label: "BG Color",type_id: "heme.color",columns: 4)
+    pub background: types.Vector4
+    @schema.Inspect(label: "Render Settings",type_id: "heme.render_settings")
+    pub settings: RenderSettings
+}
+
+pub fn renderer_description(cell: u64, frame: runtime.Frame) -> schema.Description {
+    let renderer = Renderer2D.from_cell(cell, frame)
+    let capabilities = Map.new<str, u64>()
+    capabilities.insert("renderer", cell)
+    capabilities.insert("window", renderer.window(frame).cell)
+    let channels = schema.ValueType.contract<schema.ColorChannels>().components(read_background_channel,write_background_channel)
+    let properties = schema.properties<RenderProperties>([
+        schema.Accessor { key: "background",get: .Some(read_background),set: .Some(write_background),members: channels,inline_members: false },
+        schema.Accessor { key: "settings",get: .Some(read_settings),set: .Some(write_settings) }])
+    properties.push(asset_property("target","Output Texture",TARGET_TEXTURE_VALUE))
+    schema.Description { activate: .Some(activate_renderer), kind: RENDERER_NODE, label: "Renderer", name: "Renderer", cell, capabilities, preview: .Some(preview_window), window: .Some(renderer_window_access), renderer: .Some(renderer_access),
+        actions: [schema.Action { label: "Delete", command: "node.delete" }],
+        properties,
+        ports: [schema.Port { name: "render", input: true, kind: "heme.tick", type_label: "Tick", color: 0xc8aa78, cell, invoke: .Some(renderer.render.invoke) },
+            schema.Port { name: "renderables", input: true, kind: RENDERABLE_VALUE, type_label: "Renderable", color: 0x9da4d2, cell, many: true },
+            schema.Port { name: "rendered", surface: true, input: false, kind: "heme.frame", type_label: "Frame", color: 0x88bfb8, cell: renderer.rendered.cell },
+            schema.Port { name: "camera", input: true, kind: CAMERA_NODE, type_label: "Camera", color: 0x73bfea, cell, association: .Some(schema.Association { connect: attach_camera, disconnect: detach_camera }) },
+            schema.Port { name: "lights", input: true, kind: "heme.light_ref", type_label: "Light", color: 0xffcc66, cell, many: true, association: .Some(schema.Association { connect: attach_object, disconnect: detach_object }) }] }
+}
+pub layer RendererNodes: schema.Constructors needs { schema.Constructors, runtime.Session } {
+    fn create(kind: str, context: schema.Context) -> Result<schema.Blueprint, str> {
+        if kind != RENDERER_NODE { return schema.Constructors.create(kind, context) }
+        let window = context.preferred("window")
+        let renderer = Renderer2D.new(Window.from_cell(window))
+        let node = renderer_description(renderer.cell, context.frame_with(renderer.cell, runtime.Session.get(renderer.cell)))
+        let links: Vec<schema.Link> = []
+        if window != schema.ROOT { links.push(schema.Link { source: renderer.cell, output: "rendered", target: window, input: "present" }) }
+        for other in context.nodes { for port in other.ports { if port.clock && !port.input && port.kind == "heme.tick" { links.push(schema.Link { source: other.cell, output: port.name.clone(), target: renderer.cell, input: "render" }); break } } }
+        .Ok(schema.Blueprint { node, links })
+    }
+}
+pub fn renderer_window_access(cell: u64, frame: runtime.Frame) -> Window { Renderer2D.from_cell(cell, frame).window(frame) }
+pub fn renderer_access(cell: u64, _frame: runtime.Frame) -> u64 { cell }
+priv fn read_background(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { schema.color_value(Renderer2D.from_cell(cell, frame).background(frame)) }
+priv fn write_background(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let pass = Renderer2D.from_cell(cell,frame)
+    let rgba = value.color() ?? return false
+    if pass.background(frame) == rgba { return false }
+    pass.set_background(mut frame,rgba)
+    true
+}
+priv fn read_background_channel(cell: u64, channel: u64, frame: runtime.Frame) -> schema.Value { schema.number_value(((Renderer2D.from_cell(cell, frame).background(frame) >> (channel.to_u32()*8))&255).to_f64()) }
+priv fn write_background_channel(cell: u64, channel: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    let shift = channel.to_u32()*8
+    let color = Renderer2D.from_cell(cell, frame).background(frame)
+    Renderer2D.from_cell(cell, frame).set_background(mut frame, (color & ~(255u32 << shift)) | ((value.number() ?? return false).to_u32() << shift))
+    true
+}
+
+priv fn activate_renderer(cell: u64, mut frame: runtime.Frame) -> schema.Activation {
+    frame.cells[cell].integers[2] = schema.ROOT
+    frame.cells[cell].integers[4] = 0
+    frame.cells[cell].integers[5] = 0
+    frame.cells[cell].integers[15] = if frame.cells[cell].integers[ASSET_SLOT] == 0 { 0 } else { PRODUCER_TAG }
+    schema.Activation {}
+}

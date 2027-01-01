@@ -1,0 +1,22 @@
+namespace heme.editor
+
+pub struct NodeCategory { pub label: str, pub nodes: Vec<heme.schema.NodeType> = [] }
+
+pub fn node_categories(nodes: [heme.schema.NodeType]) -> Vec<NodeCategory> {
+    let categories: Vec<NodeCategory> = []
+    for node in nodes {
+        let label = if node.category.trim().is_empty() { "General" } else { node.category.clone() }
+        let index = categories.len()
+        for i in 0..categories.len() { if categories[i].label == label { index = i; break } }
+        if index == categories.len() { categories.push(NodeCategory { label }) }
+        categories[index].nodes.push(node.clone())
+    }
+    categories
+}
+pub fn append_node_categories(mut menu: ui.Menu<Msg>, categories: [NodeCategory], position: Option<ui.canvas.Pt>, enabled: bool) {
+    for category in categories {
+        menu.menu(category.label) { mut submenu =>
+            for node in category.nodes { submenu.item(node.label, .AddAt { kind: node.id.clone(), position }); submenu.enabled(enabled) }
+        }
+    }
+}

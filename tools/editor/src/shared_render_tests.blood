@@ -1,0 +1,36 @@
+namespace heme.editor
+
+test "a child renders into a shared texture sampled by the parent on CPU and GPU" {
+    provide { std.Unsafe,Storage,SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let cell = new_target(mut s) ?? ROOT
+        assert cell != ROOT
+        resize_target(mut s,cell,16,16)
+        s.preview.sprite.set_image(mut s.preview.graph.frame,heme.Texture2D { cell })
+        let _ = new_scene(mut s)
+        switch_scene(mut s,2)
+        provide { BuiltinConstructors } {
+            add_node(mut s,heme.TIMER_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+        }
+        let id = s.selected
+        assert write_field(mut s,FieldRef { node: id,part: .Value(2) },heme.schema.Value.pack(heme.TARGET_TEXTURE_VALUE,cell+1))
+        assert write_field(mut s,FieldRef { node: id,part: .Value(0) },heme.schema.color_value(0xff2255aa))
+        switch_scene(mut s,1)
+        provide { BuiltinConstructors } { add_node(mut s,heme.scene.INSTANCE) }
+        assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+        s.preview.graph.frame.recording = false
+        advance_scenes(mut s,0.1)
+        let offset = s.preview.graph.frame.cells[cell].integers[3]
+        assert s.preview.graph.frame.texels[offset] == 0xff2255aa
+        assert s.preview.graph.frame.pixels.contains(0xff2255aa)
+        s.preview.graph.frame.recording = true
+        advance_scenes(mut s,0.1)
+        let words = s.preview.graph.frame.commands
+        assert words.len() > 7 && words[words.len()-1] == 0x48455254
+        assert words[words.len()-4] == 0xff2255aa
+        assert write_field(mut s,FieldRef { node: s.selected,part: .Value(1) },heme.schema.bool_value(false))
+        advance_scenes(mut s,0.1)
+        assert s.preview.graph.frame.shared_passes.is_empty()
+    }
+}

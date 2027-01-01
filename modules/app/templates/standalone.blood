@@ -1,0 +1,10 @@
+
+priv fn play_live(address: u64,texels: [u32]) -> u32 needs { Display,heme.scene.Execution,std.Unsafe } {
+    let graph = heme.runtime.Graph.capture(address)
+    for resource in graph.resources {
+        if resource.key == heme.PRIMARY_WINDOW { graph.frame.outputs.push(heme.runtime.Surface { cell: resource.cell }) }
+    }
+    let children: Vec<heme.scene.Instance> = []
+    let program = heme.scene.Program { window: heme.schema.ROOT,nodes: [],bindings: [],samplers: [] }
+    pump(mut graph,mut children,[],program,heme.scene.Plan {},heme.scene.Code {},[],texels)
+}

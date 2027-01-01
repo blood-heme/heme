@@ -1,0 +1,95 @@
+namespace heme.editor
+
+// Expose pinned fields and the free ports of the child graph. Display names
+// may change without invalidating saved wires, which use node IDs and keys.
+pub fn scene_interface(s: State, owner: u64, id: u64, child: ProjectData) -> Vec<heme.scene.Socket> {
+    let result: Vec<heme.scene.Socket> = []
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), scripts: s.preview.graph.frame.scripts.clone(),cells: [restore_cell(c) for c in child.cells],sockets: child.sockets.clone(),
+        delta: 0.0,texels: [],pixels: [],samplers: child.samplers.clone() }
+    heme.scene.install_adapters(mut frame,s.catalog.nodes)
+    for node in child.nodes {
+        if node.cell == ROOT || node.composite || node.cell >= frame.cells.len() { continue }
+        let .Some(descriptor) = s.catalog.node(node.kind) else {
+            // A disabled or incompatible module cannot report a changed interface.
+            for previous in s.preview.graph.frame.sockets {
+                if previous.owner == owner && previous.scene == id && previous.node == node.id { result.push(previous.clone()) }
+            }
+            continue
+        }
+        if descriptor.script.is_some() { heme.script.prepare(node.cell,mut frame) }
+        let describe = descriptor.describe
+        let description = describe(node.cell,frame)
+        for p in description.ports {
+            let linked = false
+            for edge in child.edges {
+                if (child.nodes.any { n => n.id == edge.target.node && n.editor_only }) { continue }
+                let end = if p.input { edge.target.clone() } else { edge.source.clone() }
+                if end.node == node.id && end.port == p.name { linked = true; break }
+            }
+            if linked && !p.many { continue }
+            result.push(heme.scene.port_socket(owner,id,node.id,node.name,node.kind,p))
+        }
+        for pin in child.exposed {
+            if pin.node != node.id || pin.name { continue }
+            for property in description.properties {
+                if property.input.field.key != pin.property { continue }
+                let field = property.input.field.clone()
+                if pin.member is .Some(key) {
+                    let member = for item in property.input.members { if key == item.key { break item.clone() } } else { continue }
+                    field = member.clone()
+                }
+                let read = field.read
+                result.push(heme.scene.Socket { owner,scene: id,node: node.id,key: pin.property.clone(),member: pin.member.clone(),
+                    label: "${node.name}.${field.label}",kind: field.type_id.clone(),property: true,read_only: field.read_only,
+                    value: read(node.cell,field.context,frame).clone() })
+            }
+        }
+    }
+    result
+}
+
+pub fn install_interface(mut s: State, owner: u64, id: u64) {
+    let sockets: Vec<heme.scene.Socket> = []
+    for item in s.project.stored {
+        if item.id == id { sockets = scene_interface(s,owner,id,item.data); break }
+    }
+    let old = [entry.clone() for entry in s.preview.graph.frame.sockets if entry.owner == owner]
+    s.preview.graph.frame.sockets = [entry.clone() for entry in s.preview.graph.frame.sockets if entry.owner != owner]
+    for socket in mut sockets {
+        for previous in old {
+            if previous.scene != id || previous.name() != socket.name() || previous.kind != socket.kind || previous.input != socket.input || previous.property != socket.property { continue }
+            if previous.overridden && !socket.read_only { socket.value = previous.value.clone(); socket.overridden = true }
+            socket.proxy = previous.proxy
+            break
+        }
+        heme.scene.prepare_proxy(mut s.preview.graph.frame,mut socket)
+        s.preview.graph.frame.sockets.push(socket.clone())
+    }
+}
+
+pub fn restore_interfaces(mut s: State, data: ProjectData) {
+    s.preview.graph.frame.sockets = data.sockets.clone()
+    heme.scene.install_adapters(mut s.preview.graph.frame,s.catalog.nodes)
+    for node in data.nodes {
+        if node.cell >= data.cells.len() { continue }
+        if heme.scene.target(node.kind,s.preview.graph.frame.cells[node.cell]) is .Some(id) { install_interface(mut s,node.cell,id) }
+    }
+}
+
+pub fn refresh_interface(mut s: State) {
+    let saved = snapshot_project(s)
+    refresh_saved_interface(mut s,saved)
+}
+
+pub fn refresh_saved_interface(mut s: State, saved: ProjectData) {
+    let selection = s.selection.clone()
+    let selected = s.selected
+    let camera = s.camera
+    let scope = s.scope
+    let locations = s.locations.clone()
+    if !restore_project(mut s,saved) { return }
+    s.scope = scope; s.camera = camera; s.locations = locations
+    s.selection = selection
+    inspect_node(mut s,selected)
+    s.project.dirty = true
+}

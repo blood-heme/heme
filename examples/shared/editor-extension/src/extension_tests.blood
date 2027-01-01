@@ -1,0 +1,103 @@
+namespace heme.sample_extension
+
+priv fn texture() -> heme.png.TextureData {
+    heme.png.TextureData { texture: heme.types.Texture { width: 1, height: 1 }, pixels: [heme.types.rgba(255, 80, 30, 255)] }
+}
+
+test "an extension package supplies node construction custom values editors members and live bindings" {
+    provide { std.Unsafe } {
+        provide { heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs, heme.editor.NoFilePicker, heme.editor.BuiltinConstructors, heme.editor.BuiltinValueEffects, Constructors } {
+            let state = heme.editor.State.sprite_example(texture())
+            assert register(mut state.catalog)
+            assert !register(mut state.catalog)
+            heme.editor.add_node(mut state, DIAL_NODE)
+            let first = state.selected
+            heme.editor.add_node(mut state, DIAL_NODE)
+            let second = state.selected
+            let source = heme.editor.FieldRef { node: first, part: .Value(0) }
+            let target = heme.editor.FieldRef { node: second, part: .Value(0) }
+            assert heme.editor.bind_field(mut state, source, target)
+            let cmds = ui.Cmds.new<heme.editor.Msg>()
+            heme.editor.update(mut state, .EditorEvent { reference: source, name: "text", data: heme.editor.text_value("45") }, mut cmds)
+            assert (heme.editor.read_field(state, target) ?? heme.editor.text_value("missing")).decode<heme.dial.Angle>() == .Some(heme.dial.Angle { degrees: 45.0 })
+            assert !heme.editor.can_bind_field(state, target, source)
+            let scale = heme.editor.FieldRef { node: 3, part: .Value(1) }
+            assert heme.editor.can_bind_field(state,source,scale)
+            assert !heme.editor.can_bind_field(state,scale,source)
+            assert heme.editor.bind_field(mut state,source,scale)
+            assert heme.editor.read_field(state,scale) == .Some(heme.editor.number_value(45.0))
+            heme.editor.unbind_field(mut state,scale)
+            assert heme.editor.can_bind_field(state,scale,source,true)
+            assert heme.editor.bind_field(mut state,scale,source,true)
+            let saved = heme.editor.snapshot_project(state)
+            assert saved.bindings[1].explicit
+            assert heme.editor.restore_project(mut state,saved)
+            assert state.bindings.links[1].explicit
+            heme.editor.unbind_field(mut state,source)
+            assert !heme.editor.write_field(mut state, target, heme.schema.Value { type_id: ANGLE_TYPE, data: "broken" })
+            let member = heme.editor.FieldRef { node: second, part: .Member { property: 0, member: 0 } }
+            heme.editor.unbind_field(mut state, target)
+            assert heme.editor.write_field(mut state, member, heme.editor.number_value(375.0))
+            assert (heme.editor.read_field(state, target) ?? heme.editor.text_value("missing")).decode<heme.dial.Angle>() == .Some(heme.dial.Angle { degrees: 15.0 })
+        }
+    }
+}
+
+test "registered custom editor and popup run through the normal UI without editor source changes" {
+    provide { std.Unsafe } {
+        provide { heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs, heme.editor.NoFilePicker, heme.editor.BuiltinConstructors, heme.editor.BuiltinValueEffects, Constructors } {
+            let state = heme.editor.State.sprite_example(texture())
+            assert register(mut state.catalog)
+            let scene = ui.Scene.open<heme.editor.Msg>(1024, 1240.0, 780.0)
+            let window = ui.Window.headless(.Dark)
+            let menu = heme.editor.editor_menu(state)
+            let command: u32 = 0
+            for node in menu.nodes() { if node is .Item { id, label, .. } && label == "Dial" { command = id } }
+            assert command != 0
+            let message = menu.take(command) ?? return
+            let menu_cmds = ui.Cmds.new<heme.editor.Msg>()
+            heme.editor.update(mut state, move message, mut menu_cmds)
+            heme.editor.apply_pending(mut state)
+            assert state.nodes[heme.editor.find_node(state.nodes, state.selected)].kind == DIAL_NODE
+            scene.invalidate()
+            let reference = heme.editor.FieldRef { node: state.selected, part: .Value(0) }
+            let _ = scene.step_with(state, mut window, ui.OutlineText {}) { s, mut v => heme.editor.draw(0, s, mut v) }
+            let properties = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("property-0")
+            assert scene.control(properties.child("input").child("value")).is_some()
+            let cmds = ui.Cmds.new<heme.editor.Msg>()
+            heme.editor.update(mut state, .OpenValuePopup { reference, anchor: ui.Rect.zero() }, mut cmds)
+            scene.invalidate()
+            let _ = scene.step_with(state, mut window, ui.OutlineText {}) { s, mut v => heme.editor.draw(0, s, mut v) }
+            let choice = ui.key("shell").child("angle-position").child("angle-popup").child("choice-90")
+            assert scene.control(choice).is_some()
+            scene.input_with(mut state, .Activate { id: choice },
+                { s, mut v => heme.editor.draw(0, s, mut v) },
+                { mut s, move msg, move commands => heme.editor.update(mut s, move msg, mut commands); move commands })
+            assert state.value_popup.is_none()
+            assert (heme.editor.read_field(state, reference) ?? heme.editor.text_value("missing")).decode<heme.dial.Angle>() == .Some(heme.dial.Angle { degrees: 90.0 })
+            window.core.plan_frame()
+            assert window.core.gpu.error.is_none()
+        }
+    }
+}
+
+test "a runtime-only node renders edits and invokes its own action without a custom editor" {
+    provide { std.Unsafe } {
+        provide { heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs, heme.editor.NoFilePicker, heme.editor.BuiltinConstructors, heme.editor.BuiltinValueEffects, Constructors } {
+            let state = heme.editor.State.sprite_example(texture())
+            let registry = heme.schema.Registry.new()
+            heme.dial.register(mut registry)
+            state.catalog.register_nodes(registry)
+            heme.editor.add_node(mut state, DIAL_NODE)
+            let reference = heme.editor.FieldRef { node: state.selected, part: .Value(0) }
+            let scene = ui.Scene.open<heme.editor.Msg>(1024, 1240.0, 780.0)
+            let window = ui.Window.headless(.Dark)
+            let _ = scene.step_with(state, mut window, ui.OutlineText {}) { s, mut v => heme.editor.draw(0, s, mut v) }
+            let cmds = ui.Cmds.new<heme.editor.Msg>()
+            heme.editor.update(mut state, .EditorEvent { reference, name: "text", data: heme.schema.text_value("{\"degrees\":45}") }, mut cmds)
+            assert (heme.editor.read_field(state, reference) ?? heme.schema.text_value("missing")).decode<heme.dial.Angle>() == .Some(heme.dial.Angle { degrees: 45.0 })
+            heme.editor.update(mut state, .InvokeNodeAction(0), mut cmds)
+            assert (heme.editor.read_field(state, reference) ?? heme.schema.text_value("missing")).decode<heme.dial.Angle>() == .Some(heme.dial.Angle { degrees: 0.0 })
+        }
+    }
+}

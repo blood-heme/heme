@@ -1,0 +1,31 @@
+namespace heme.build
+
+pub fn browser_editor(root: str, tools: Toolchain)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let directory = "$root/tools/editor"
+    let packages: Vec<Package> = []
+    collect(directory,mut packages)?
+    let staged = stage_native(root,describe(directory)?,packages,"browser")?
+    let package = "${staged.workspace}/packages/heme.editor"
+    let manifest = read_text("$package/package.blood")?
+        .replace("symbols: [","common: Link { ld_flags: [\"--allow-undefined\"] }, symbols: [\"web_*\", ")
+    write_text("$package/package.blood",manifest)?
+    copy_file("$directory/web/browser.blood","$package/sources/browser.blood")?
+    copy_file("$directory/web/files.blood","$package/sources/browser_files.blood")?
+    copy_file("$directory/src/sprite_example_tests.blood","$package/sources/example.blood")?
+    let output = "$root/build/webedit/site"
+    mkdir(output)?
+    let environment = tools.environment.clone()
+    environment.push("BLOOD_WASM_LD=${tools.linker}")
+    let _ = process("blood",["pkg","lock"],staged.workspace,.Some(environment.clone()),true)?
+    let _ = process("blood",["build","heme.editor","--target","wasm32-unknown-unknown","--emit","cdylib","-o","$output/editor.wasm"],staged.workspace,.Some(move environment),true)?
+    copy_file("$directory/web/index.html","$output/index.html")?
+    let script = read_text("$root/modules/app/hosts/webgpu.js")?
+    script.push("\n")
+    script.push(read_text("$directory/web/menus.js")?)
+    script.push(read_text("$directory/web/editor.js")?)
+    script.push(read_text("$directory/web/build.js")?)
+    write_text("$output/editor.js",script)?
+    copy_file("$directory/assets/sprite.png","$output/sprite.png")?
+    std.sys.Stdio.eprintln("Built browser editor: $output")
+}

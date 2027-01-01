@@ -1,0 +1,305 @@
+namespace heme.editor
+
+test "project folders keep an unloaded scene and share resources across startup changes" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let s = State.sprite_example(test_texture())
+        let .Some(index) = resource_catalog(s,heme.scene.VALUE) else { assert false; return }
+        create_resource(mut s,index)
+        assert s.project.library.entries.len() == 2
+        s.nodes[1].name = "First window"
+        switch_scene(mut s,2)
+        assert s.project.active == 2 && s.nodes.len() == 1
+        provide { BuiltinConstructors } { add_node(mut s,heme.WINDOW_NODE) }
+        s.nodes[1].name = "Second window"
+        create_resource(mut s,0)
+        create_resource(mut s,1)
+        s.textures[1].name = "Shared"
+        let material = s.materials[0].material
+        s.project.library.startup = 2
+        switch_scene(mut s,0)
+        assert !s.preview.graph.running && s.preview.graph.drivers.is_empty() && s.nodes.len() == 1
+        std.sys.write_text("/example.hemod","placeholder")?
+        s.project.modules = [ModuleRequirement { id: 1,path: "/example.hemod" }]
+        assert save_folder(mut s,"/Original")
+        assert s.project.modules[0].path == "Modules/1.hemod"
+        assert std.sys.Fs.exists("/Original/project.heme")?
+        assert std.sys.Fs.exists("/Original/Scenes/2-b.hescene")?
+        switch_scene(mut s,1)
+        assert s.nodes[1].name == "First window" && s.textures[1].name == "Shared"
+        assert s.materials[0].material == material && material.valid(s.preview.graph.frame)
+        assert save_folder(mut s,"/Copy")
+        assert std.sys.Fs.read_text("/Copy/Modules/1.hemod")? == "placeholder"
+        std.sys.Fs.remove_tree("/Original")?
+        std.sys.Fs.remove_tree("/Copy/Cache")?
+        let other = State.sprite_example(test_texture())
+        open_document(mut other,"/Copy")
+        assert other.project.active == 2 && other.nodes[1].name == "Second window"
+        assert other.textures.len() == 2 && other.materials.len() == 1
+        switch_scene(mut other,1)
+        assert other.nodes[1].name == "First window" && other.preview.graph.drivers.len() == 1
+        std.sys.write_text("/Copy/Scenes/2-a.hescene","broken")?
+        open_document(mut other,"/Copy")
+        assert other.project.active == 1 && other.nodes[1].name == "First window"
+    }
+}
+
+test "two instances tick independently, unload, restart, and reject cycles" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let _ = new_scene(mut s)
+        switch_scene(mut s,2)
+        provide { BuiltinConstructors } { add_node(mut s,heme.TIMER_NODE) }
+        let timer = s.nodes[1].cell
+        switch_scene(mut s,1)
+        for _ in 0..2 {
+            provide { BuiltinConstructors } { add_node(mut s,heme.scene.INSTANCE) }
+            assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+        }
+        advance_scenes(mut s,0.1)
+        assert s.children.list.len() == 2
+        assert s.children.list[0].graph.frame.cells[timer].numbers[2] > 0.0
+        let loaded = FieldRef { node: s.selected,part: .Value(1) }
+        assert write_field(mut s,loaded,heme.schema.bool_value(false))
+        advance_scenes(mut s,0.1)
+        assert s.children.list[0].loaded && !s.children.list[1].loaded
+        assert write_field(mut s,loaded,heme.schema.bool_value(true))
+        advance_scenes(mut s,0.1)
+        assert s.children.list[0].graph.frame.cells[timer].numbers[2] > s.children.list[1].graph.frame.cells[timer].numbers[2]
+        switch_scene(mut s,2)
+        provide { BuiltinConstructors } { add_node(mut s,heme.scene.INSTANCE) }
+        assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,1u64))
+        advance_scenes(mut s,0.1)
+        assert s.children.list.is_empty()
+    }
+}
+
+test "new scenes have no authored defaults and studio rendering is isolated" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let s = State.new()
+        assert s.nodes.len() == 1 && s.edges.is_empty() && s.textures.is_empty()
+        assert s.preview.graph.frame.cells.is_empty() && s.preview.window.cell == ROOT
+        assert save_folder(mut s,"/empty")
+        open_document(mut s,"/empty")
+        assert s.preview.graph.frame.cells.is_empty()
+        s.preview.graph.frame.recording = true
+        provide { BuiltinConstructors } {
+            add_node(mut s,heme.PRIMITIVE_NODE)
+            add_node(mut s,heme.INSTANCE_NODE)
+        }
+        connect(mut s,Endpoint { node: 6,port: 0 },Endpoint { node: 7,port: 1 })
+        assert s.preview.graph.frame.cells.len() == 2
+        assert s.preview.graph.frame.commands[3] == 1
+        provide { BuiltinConstructors } { add_node(mut s,heme.CAMERA_NODE) }
+        assert s.preview.graph.frame.cells.len() == 3 && s.preview.graph.frame.commands[3] == 2
+        assert s.preview.window.cell == ROOT && s.preview.passes.is_empty()
+    }
+}
+
+test "a scene mirrors unconnected ports and pinned fields across a folder round trip" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let s = State.new()
+        let _ = new_scene(mut s)
+        switch_scene(mut s,2)
+        provide { BuiltinConstructors } { add_node(mut s,heme.TIMER_NODE) }
+        toggle_property(mut s,FieldRef { node: s.selected,part: .Value(0) })
+        toggle_property(mut s,FieldRef { node: s.selected,part: .Value(1) })
+        switch_scene(mut s,1)
+        provide { BuiltinConstructors } {
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+            add_node(mut s,heme.scene.INSTANCE)
+        }
+        let id = s.selected
+        assert write_field(mut s,FieldRef { node: id,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+        let n = s.nodes[find_node(s.nodes,id)]
+        assert n.ports.len() == 3 && !n.ports[0].input && n.ports[0].kind == "heme.tick"
+        assert n.ports[1].input && n.ports[1].name == "load"
+        assert n.ports[2].input && n.ports[2].name == "unload"
+        assert n.properties.len() == 5 && property_rows(s,n).len() == 2
+        assert write_field(mut s,FieldRef { node: id,part: .Value(3) },number_value(10.0))
+        connect(mut s,Endpoint { node: id,port: 0 },Endpoint { node: 7,port: 0 })
+        assert save_folder(mut s,"/linked")
+        open_document(mut s,"/linked")
+        assert s.edges.len() == 2
+        advance_scenes(mut s,0.2)
+        assert s.children.list[0].graph.frame.cells[1].numbers[0] == 0.1
+        assert (read_field(s,FieldRef { node: id,part: .Value(4) }) ?? return).number() is .Some(t) && t > 0.0
+        assert s.preview.graph.frame.cells[s.preview.window.cell].integers[2] > 0
+    }
+}
+
+test "each loaded copy owns its embedded windows and unload leaves siblings alive" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let s = State.new()
+        let _ = new_scene(mut s)
+        switch_scene(mut s,2)
+        provide { BuiltinConstructors } {
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.WINDOW_NODE)
+        }
+        switch_scene(mut s,1)
+        for _i in 0..2 {
+            provide { BuiltinConstructors } { add_node(mut s,heme.scene.INSTANCE) }
+            assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+        }
+        s.preview.graph.frame.recording = true
+        let loaded = FieldRef { node: s.selected,part: .Value(1) }
+        advance_scenes(mut s,0.1)
+        prepare_surfaces(mut s)
+        assert s.surfaces.len() == 4 && s.surfaces[0].slot.raw != s.surfaces[2].slot.raw
+        let owner = s.children.list[1].owner
+        let first = s.surfaces[2].slot.raw
+        s.children.list[1].graph.frame.commands.clear()
+        assert instance_surface(s,owner) is .Some(preview) && preview.slot.raw == first && preview.size.height > 0
+        assert write_field(mut s,loaded,heme.schema.bool_value(false))
+        advance_scenes(mut s,0.1)
+        prepare_surfaces(mut s)
+        assert instance_surface(s,owner).is_none()
+        assert s.surfaces.len() == 2 && s.children.list[0].loaded && !s.children.list[1].loaded
+        assert write_field(mut s,loaded,heme.schema.bool_value(true))
+        advance_scenes(mut s,0.1)
+        prepare_surfaces(mut s)
+        assert s.surfaces.len() == 4 && s.children.list[1].loaded
+    }
+}
+
+priv fn cleanup_probe(mut cell: heme.runtime.Cell) { cell.revision += 1 }
+
+test "unload queues registered listeners once in descendant first order" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let s = State.new()
+        let _ = new_scene(mut s)
+        switch_scene(mut s,2)
+        provide { BuiltinConstructors } { add_node(mut s,heme.WINDOW_NODE) }
+        switch_scene(mut s,1)
+        provide { BuiltinConstructors } { add_node(mut s,heme.scene.INSTANCE) }
+        assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+        for kind in mut s.catalog.nodes {
+            if kind.id == heme.WINDOW_NODE { kind.on_unload = .Some(cleanup_probe) }
+        }
+        advance_scenes(mut s,0.1)
+        let list = s.children.list.clone()
+        assert list[0].listeners.len() == 1
+        let cell = list[0].listeners[0].cell
+        let nested = list[0].clone()
+        nested.parent = .Some(0)
+        list[0].graph.frame.cells[cell].revision = 11
+        nested.graph.frame.cells[cell].revision = 22
+        list.push(move nested)
+        let frame = s.preview.graph.frame.clone()
+        frame.transactional = true
+        heme.scene.unload_instances(mut list,.Some(0),mut frame)
+        heme.scene.unload_instances(mut list,.Some(0),mut frame)
+        assert frame.pending_unloads.len() == 2
+        assert frame.pending_unloads[0].state.revision == 22 && frame.pending_unloads[1].state.revision == 11
+        let invoke = frame.pending_unloads[0].invoke
+        invoke(mut frame.pending_unloads[0].state)
+        assert frame.pending_unloads[0].state.revision == 23
+    }
+}
+
+test "a child renderer sends frames to the parent window without a second stage" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        provide { BuiltinConstructors } {
+            let s = State.new()
+            let _ = new_scene(mut s)
+            switch_scene(mut s,2)
+            add_node(mut s,heme.WINDOW_NODE)
+            let local = s.selected
+            add_node(mut s,heme.TIMER_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+            s.selected = local
+            remove_node(mut s)
+            switch_scene(mut s,1)
+            add_node(mut s,heme.WINDOW_NODE)
+            let window = s.selected
+            add_node(mut s,heme.scene.INSTANCE)
+            let id = s.selected
+            assert write_field(mut s,FieldRef { node: id,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+            let node = s.nodes[find_node(s.nodes,id)].clone()
+            for i in 0..node.ports.len() {
+                if node.ports[i].kind == "heme.frame" {
+                    connect(mut s,Endpoint { node: id,port: i },Endpoint { node: window,port: 0 })
+                }
+            }
+            assert s.edges.len() == 1
+            let frame = s.preview.window.cell
+            heme.Window.from_cell(frame).resize(mut s.preview.graph.frame,320,240)
+            s.preview.graph.frame.recording = true
+            s.preview.graph.frame.commands.clear()
+            advance_scenes(mut s,0.1)
+            assert s.preview.graph.frame.commands.len() >= 4
+            assert s.preview.graph.frame.commands[0] == 320 && s.preview.graph.frame.commands[1] == 240
+            assert s.preview.graph.frame.cells[frame].integers[2] > 0
+            assert s.children.list[0].graph.frame.outputs.is_empty()
+            s.preview.graph.frame.recording = false
+            s.preview.graph.frame.pixels.clear()
+            advance_scenes(mut s,0.1)
+            assert s.preview.graph.frame.pixels.len() == 320*240
+            assert s.preview.graph.frame.pixels[0] == heme.types.rgba(18,20,30,255)
+        }
+    }
+}
+
+test "renderer follows changed present links and draws each connected window at its own size" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs } {
+        provide { BuiltinConstructors } {
+            let s = State.new()
+            add_node(mut s,heme.WINDOW_NODE)
+            let original = s.selected
+            add_node(mut s,heme.TIMER_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+            let renderer = s.selected
+            s.selected = original
+            remove_node(mut s)
+            for width in [320u32,480u32] {
+                add_node(mut s,heme.WINDOW_NODE)
+                let window = s.selected
+                let cell = s.nodes[find_node(s.nodes,window)].cell
+                heme.Window.from_cell(cell).resize(mut s.preview.graph.frame,width,240)
+                connect(mut s,Endpoint { node: renderer,port: 2 },Endpoint { node: window,port: 0 })
+                s.preview.graph.frame.outputs.push(heme.runtime.Surface { cell })
+            }
+            assert s.preview.graph.frame.presentations.len() == 2
+            let _ = s.preview.graph.advance(0.1)
+            assert s.preview.graph.frame.outputs[0].ready && s.preview.graph.frame.outputs[1].ready
+            assert s.preview.graph.frame.outputs[0].data[0] == 320
+            assert s.preview.graph.frame.outputs[1].data[0] == 480
+            disconnect(mut s,Endpoint { node: s.selected,port: 0 })
+            assert s.preview.graph.frame.presentations.len() == 1
+        }
+    }
+}
+
+test "a missing provider preserves child sockets until the node is deleted" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let child = snapshot_project(s)
+        child.edges.clear()
+        let sockets = scene_interface(s,0,2,child)
+        assert sockets.any { item => item.node == 5 && item.key == "tick" }
+        s.preview.graph.frame.sockets = sockets.clone()
+        s.catalog.nodes = [item.clone() for item in s.catalog.nodes if item.id != heme.TIMER_NODE]
+        let kept = scene_interface(s,0,2,child)
+        assert kept.len() == sockets.len()
+        child.nodes = [item.clone() for item in child.nodes if item.id != 5]
+        let removed = scene_interface(s,0,2,child)
+        assert !(removed.any { item => item.node == 5 })
+    }
+}
+
+test "viewport clicks are transient across snapshots and player startup" {
+    let s = State.new()
+    let proxy = s.preview.graph.frame.cells.len()
+    let socket = heme.scene.Socket { owner: 0,scene: 2,node: 7,key: "clicked",label: "Click",kind: "heme.tick",proxy }
+    let event = heme.runtime.Cell { revision: 3 }
+    s.preview.graph.frame.sockets.push(socket.clone())
+    s.preview.graph.frame.cells.push(event)
+    let saved = snapshot_project(s)
+    assert saved.cells[proxy].revision == 0
+    assert s.preview.graph.frame.cells[proxy].revision == 3
+    let legacy = heme.scene.Project { version: 1,runtime: 1,nodes: [],cells: [snapshot_cell(event)],
+        sockets: [heme.scene.Socket { proxy: 0,..socket }],edges: [],bindings: [],resources: [] }
+    let graph = heme.scene.instantiate(heme.schema.Registry.new(),legacy)
+    assert graph.frame.cells[0].revision == 0
+}

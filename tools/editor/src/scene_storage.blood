@@ -1,0 +1,99 @@
+namespace heme.editor
+
+// Only the active scene owns a running graph. Inactive scenes keep their
+// serialized state, without a copy of the project texture atlas or library.
+pub fn shared_assets(s: State, data: ProjectData) -> heme.scene.Assets {
+    let assets = heme.scene.Assets { resources: data.resources.clone(), texels: data.texels.clone() }
+    for resource in mut assets.resources {
+        if resource.data.type_id == "heme.shader.linked" {
+            resource.data = heme.schema.Value.pack("heme.shader.library",s.preview.graph.frame.shaders)
+        }
+    }
+    for index in project_slots(s) {
+        if index >= data.cells.len() { continue }
+        assets.cells.push(heme.scene.SharedCell { index, cell: data.cells[index].clone(), slots: data.samplers.get_cloned(index) ?? [] })
+    }
+    assets
+}
+
+pub fn detach_scene(s: State, mut data: ProjectData, assets: heme.scene.Assets) {
+    data.scene_links = s.parameter_links.clone()
+    data.resources.clear(); data.texels.clear()
+    data.modules.clear(); data.disabled_modules.clear(); data.disabled_stdlib.clear()
+    for item in assets.cells {
+        data.cells[item.index] = snapshot_cell(heme.runtime.Cell {})
+        if item.index < data.samplers.len() { data.samplers[item.index].clear() }
+    }
+}
+
+pub fn attach_scene(mut data: ProjectData, assets: heme.scene.Assets, folder: Folder) -> bool {
+    if !assets.install(mut data.cells,mut data.samplers) { return false }
+    data.resources = assets.resources.clone()
+    data.texels = assets.texels.clone()
+    data.name = folder.name.clone()
+    data.modules = folder.modules.clone()
+    data.disabled_modules = folder.disabled_modules.clone()
+    for resource in mut data.resources {
+        if resource.data.type_id == "heme.shader.library" && !data.scene_links.is_empty() {
+            let library = resource.data.decode<heme.ShaderLibrary>() ?? return false
+            resource.data = heme.schema.Value.pack("heme.shader.linked",LinkedShaders { library, links: data.scene_links.clone() })
+        }
+    }
+    validate_project(data).is_none()
+}
+
+pub fn project_folder(s: State) -> Folder {
+    Folder { library: s.project.library.clone(), name: s.project.name.clone(), modules: s.project.modules.clone(), disabled_modules: s.project.disabled_modules.clone(), alternate: s.project.alternate }
+}
+
+pub fn blank_scene(data: ProjectData) -> ProjectData {
+    let blank = ProjectData { nodes: [node.clone() for node in data.nodes if node.id == 0] }
+    for _ in data.cells { blank.cells.push(snapshot_cell(heme.runtime.Cell {})) }
+    blank
+}
+
+pub fn scene_snapshot(s: State, id: u64, current: ProjectData) -> ProjectData {
+    if id == s.project.active { return current.clone() }
+    for item in s.project.stored {
+        if item.id != id { continue }
+        let data = item.data.clone()
+        while data.cells.len() < current.cells.len() { data.cells.push(snapshot_cell(heme.runtime.Cell {})) }
+        return data
+    }
+    blank_scene(current)
+}
+
+pub fn switch_scene(mut s: State, id: u64) {
+    if s.project.active == id || (id != 0 && s.project.library.find(id).is_none()) { return }
+    let dirty = s.project.dirty
+    let current = snapshot_project(s)
+    let assets = shared_assets(s,current)
+    detach_scene(s,mut current,assets)
+    let next = scene_snapshot(s,id,current)
+    if !attach_scene(mut next,assets,project_folder(s)) { s.report(.Error,"Cannot load scene."); return }
+    let previous = s.project.active
+    s.project.active = id
+    if previous != 0 { s.project.stored.push(StoredScene { id: previous,data: move current }) }
+    if !restore_project(mut s,next) {
+        if previous != 0 { let _ = try s.project.stored.pop() }
+        s.project.active = previous
+        return
+    }
+    s.project.stored = [item.clone() for item in s.project.stored if item.id != id]
+    s.project.dirty = dirty
+    s.undo.clear(); s.redo.clear(); s.history_group = ""
+    s.preview.playing = id != 0
+    s.preview.graph.running = id != 0
+    if id == 0 { s.monitor.activity = false; s.resource_tab = true; s.graph_view = false }
+    s.report(.Notice,if id == 0 { "Scene unloaded" } else { "Loaded ${scene_name(s,id)}" })
+}
+
+pub fn project_slots(s: State) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for descriptor in s.catalog.resources {
+        if descriptor.shared_cells is .Some(slots) {
+            for index in slots(s) { result.push(index) }
+        }
+    }
+    result
+}

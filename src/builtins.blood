@@ -1,8 +1,30 @@
 namespace heme
 
-pub fn register_builtins(mut registry: core.Registry) {
-    nodes.window.register(mut registry)
-    nodes.timer.register(mut registry)
-    nodes.sprite2d.register(mut registry)
-    nodes.renderer2d.register(mut registry)
+pub fn register_builtins(mut registry: schema.Registry) {
+    schema.register_types(mut registry)
+    scene.register(mut registry)
+    Window.register(mut registry)
+    Renderer2D.register(mut registry)
+    Sprite2D.register(mut registry)
+    register_nine(mut registry)
+    ParticleEmitter2D.register(mut registry)
+    register_text(mut registry)
+    Camera.register(mut registry)
+    register_objects(mut registry)
+    register_vectors(mut registry)
+    register_media(mut registry)
+    Timer.register(mut registry)
+    schema.register_group(mut registry)
+}
+
+pub layer BuiltinNodes: schema.Constructors needs { std.Unsafe, heme.runtime.Storage } {
+    fn create(kind: str, context: schema.Context) -> Result<schema.Blueprint, str> {
+        provide { runtime.Live(context.arena), schema.NoConstructors, WindowNodes, RendererNodes, SpriteNodes, ObjectNodes, CameraNodes, TimerNodes, schema.GroupNodes } { schema.Constructors.create(kind, context) }
+    }
+}
+
+// Port names stored by projects before the unified Renderable input.
+pub fn migrated_port(kind: str, name: str, input: bool) -> str {
+    if kind == RENDERER_NODE && input && (name == "sprites" || name == "primitives") { return "renderables" }
+    name.clone()
 }

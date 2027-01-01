@@ -1,0 +1,150 @@
+namespace heme.editor
+
+pub fn build_items(s: State,mut menu: ui.Menu<Msg>,web: bool) {
+    let enabled = !s.building && !s.project_settings
+    menu.item("Build",.Build(s.build_target.clone()))
+    menu.enabled(enabled)
+    menu.item("Build & Run",.Build("run"))
+    menu.enabled(enabled)
+    menu.line()
+    for pair in [("Desktop","desktop"),("Web","web"),("All","all")] {
+        menu.item("Build ${pair.0}",.Build(pair.1.clone()))
+        menu.enabled(enabled)
+    }
+    menu.menu("Build Settings") { mut sub =>
+        for pair in [("Desktop","desktop"),("Web","web"),("All","all")] {
+            sub.item("Default: ${pair.0}",.BuildTarget(pair.1.clone()))
+            sub.checked(s.build_target == pair.1)
+        }
+    }
+    menu.line()
+    menu.item(if web { "Show Build Output" } else { "Reveal Output Folder" },.Build("output"))
+    menu.enabled(web || s.project.folder)
+}
+
+pub fn compiler_kind(catalog: Catalog) -> str {
+    for node in catalog.nodes {
+        if node.script is .Some(lang) && lang.compiler == "scripts" { return node.id.clone() }
+    }
+    ""
+}
+
+pub fn activate_inline(mut catalog: Catalog,provider: Provider) {
+    for node in provider.registry.types {
+        if node.id == compiler_kind(catalog) && node.source_asset.is_none() {
+            for item in mut catalog.nodes { if item.id == node.id { item = node.clone() } }
+        }
+    }
+    catalog.register_nodes(provider.registry)
+    if provider.controls is .Some(ui_module) { let register = ui_module.register; let _ = register(mut catalog) }
+}
+
+pub fn enable_scripts(mut s: State,key: str) needs { std.sys.Fs,std.sys.Env,heme.modules.Native,std.Unsafe } {
+    let kind = compiler_kind(s.catalog)
+    if kind.is_empty() || key != heme.modules.script_key(s.preview.graph.frame.scripts,kind) {
+        s.report(.Error,"Scripts changed during compilation. Compile again.")
+        return
+    }
+    let path = "${heme.modules.script_cache()}/$key.hemod"
+    let module = match heme.modules.resolve(path,"macos-arm64") {
+        .Err(message) => { s.report(.Error,message); return },
+        .Ok(found) => found.clone()
+    }
+    if module.id != "heme_scripts" { s.report(.Error,"Invalid script module."); return }
+    let registry = match heme.modules.load(module.image) {
+        .Err(message) => { s.report(.Error,message); return },
+        .Ok(found) => found.clone()
+    }
+    let scripts = s.preview.graph.frame.scripts.clone()
+    for item in mut scripts { if item.kind == kind { item.provided.clear() } }
+    let ids: Vec<str> = []
+    for node in registry.types {
+        if node.id == kind && node.source_asset.is_none() { continue }
+        if !node.plain && node.construct.is_none() { s.report(.Error,"Missing constructor for ${node.id}."); return }
+        if node.id.is_empty() || ids.contains(node.id) || s.base_catalog.node(node.id).is_some() ||
+            (s.catalog.providers.any { p => p.registry.contains(node.id) }) {
+            s.report(.Error,"Conflicting node ID: ${node.id}"); return
+        }
+        ids.push(node.id.clone())
+        if node.source_asset is .Some(id) && id < scripts.len() { scripts[id].provided.push(node.id.clone()) }
+    }
+    let values: Vec<str> = []
+    for value in registry.values {
+        if value.id.is_empty() || values.contains(value.id) || (s.base_catalog.types.any { v => v.id == value.id }) ||
+            (s.catalog.providers.any { p => (p.registry.values.any { v => v.id == value.id }) }) {
+            s.report(.Error,"Conflicting value ID: ${value.id}"); return
+        }
+        values.push(value.id.clone())
+    }
+    let selection = s.resource_selection
+    let data = snapshot_project(s)
+    let dirty = s.project.dirty || std.json.encode(scripts) != std.json.encode(s.preview.graph.frame.scripts)
+    for resource in mut data.resources {
+        if resource.kind == heme.script.LIBRARY { resource.data = heme.schema.Value.pack(heme.script.LIBRARY,scripts) }
+    }
+    let provider = Provider { key: key.clone(),name: "Blood",path,category: "Project",registry: move registry }
+    if heme.modules.load_table(module.image,MODULE_UI_ABI,std.mem.size_of<ModuleUI>()) is .Ok(table) {
+        provider.controls = .Some(std.ffi.Ptr.from_raw<ModuleUI>(table).read())
+        heme.modules.Native.release(table)
+    }
+    s.inline_module = .Some(move provider)
+    configure_modules(mut s,data.disabled_modules,true)
+    refresh_saved_interface(mut s,data)
+    if selection is .Some(resource) { select_resource(mut s,resource) }
+    s.project.dirty = dirty
+    s.report(.Notice,"Blood enabled. ${ids.len()} module nodes, ${values.len()} value types. Scene restarted.")
+}
+
+pub struct ScriptBuild { pub installing: bool = false, pub key: str = "",pub folder: str = "" }
+
+pub fn desktop_build(mut s: State,mut script_build: ScriptBuild) needs { FileHost,std.sys.Fs,std.sys.Env,heme.modules.Native,std.Unsafe } {
+    if s.building {
+        let bytes = [0u8; 2048]
+        let result = FileHost.build_result(mut bytes)
+        if result == 0 { return }
+        s.building = false
+        let message = std.text.from_utf8_slice(bytes[0..(result-1).to_u64()]) ?? "Build failed. Check build.log."
+        let key = std.mem.take(mut script_build.key)
+        if script_build.installing {
+            script_build.installing = false
+            s.sdk_ready = heme.modules.sdk_ready()
+            if result == 1 && s.sdk_ready { s.report(.Notice,"Shared SDK installed in ${heme.modules.shared_sdk()}.") }
+            else { s.report(.Error,message) }
+        } else if result == 1 && !key.is_empty() {
+            if script_build.folder == project_directory(s.project) { enable_scripts(mut s,key) }
+            else { s.report(.Notice,"Project changed. Blood scripts left disabled.") }
+        }
+        else if result == 1 { s.report(.Notice,"Build complete. Use Build → Reveal Output Folder.") }
+        else { s.report(.Error,message) }
+    }
+    let target = std.mem.take(mut s.build_command) ?? return
+    if target.starts_with("sdk:") {
+        let path = target[4..target.len()].clone()
+        if !(s.catalog.providers.any { p => p.path == path && p.controls is .Some(ui_module) && ui_module.global_settings.is_some() }) { return }
+        if FileHost.build(std.bytes.of_str(path),std.bytes.of_str("sdk")) == 1 {
+            s.building = true
+            script_build.installing = true
+            s.report(.Notice,"Installing shared SDK…")
+        } else { s.report(.Error,"Could not start SDK installation.") }
+        return
+    }
+    if target == "scripts" {
+        if compiler_kind(s.catalog).is_empty() { s.report(.Error,"Enable the script compiler module first."); return }
+        s.sdk_ready = heme.modules.sdk_ready()
+        if !s.sdk_ready { s.report(.Error,"Open Settings → Global → Blood Script → Fetch SDK first."); return }
+    }
+    if target != "output" && !save_project(mut s,false) { return }
+    let folder = project_directory(s.project)
+    match FileHost.build(std.bytes.of_str(folder),std.bytes.of_str(target)) {
+        1 => {
+            s.building = true
+            if target == "scripts" {
+                script_build.folder = folder.clone()
+                script_build.key = heme.modules.script_key(s.preview.graph.frame.scripts,compiler_kind(s.catalog))
+                s.report(.Notice,"Compiling Blood scripts…")
+            } else { s.report(.Notice,"Building project…") }
+        },
+        2 => {},
+        _ => s.report(.Error,"Cannot start build. Check the HEME checkout and Blood installation.")
+    }
+}

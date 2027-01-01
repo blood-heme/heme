@@ -18,13 +18,37 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         try {
             let args = std.os.args()
+            if args.len() == 2 && args[0] == "install-sdk" {
+                install_sdk(application_directory(std.sys.Env.var("HEME_WORKING_DIRECTORY") ?? ".",args[1]))?
+                return 0
+            }
+            if args.len() == 2 && args[0] == "shared-scripts" {
+                if !heme.modules.sdk_ready() { fail Error.Message("Fetch SDK in Global Settings first.") }
+                build_scripts(heme.modules.shared_sdk(),args[1],toolchain())?
+                return 0
+            }
+            if (args.len() == 2 || args.len() == 3) && args[0] == "scripts" {
+                let sdk = if args.len() == 3 { args[2].clone() } else { root_directory()? }
+                build_scripts(sdk,application_directory(std.sys.Env.var("HEME_WORKING_DIRECTORY") ?? sdk.clone(),args[1]),toolchain())?
+                return 0
+            }
             let root = root_directory()?
             let tools = toolchain()
             if args.is_empty() {
-                std.sys.Stdio.eprintln("Usage: heme build FOLDER [desktop|web|all]\n       heme run|smoke|smoke-window FOLDER\n       heme check|test|lint")
+                std.sys.Stdio.eprintln("Usage: heme build FOLDER [desktop|web|all]\n       heme run|smoke|smoke-window FOLDER\n       heme editor [FOLDER] [--build] | heme editor --web | heme editor --serve\n       heme module|scripts FOLDER\n       heme check|test|lint")
                 return 2
             }
             let command = args[0]
+            if command == "editor" {
+                editor(root, args.slice(1, args.len()), tools)?
+                return 0
+            }
+            if command == "module" {
+                if args.len() != 2 { fail Error.Message("module requires an explicit project folder") }
+                let cwd = std.sys.Env.var("HEME_WORKING_DIRECTORY") ?? root.clone()
+                build_module(root, application_directory(cwd, args[1]), tools)?
+                return 0
+            }
             if command == "check" || command == "test" || command == "lint" {
                 let _ = process("blood", args, root, .Some(tools.environment.clone()), true)?
                 return 0
@@ -34,7 +58,8 @@ pub fn main() -> u8 {
             }
             if args.len() < 2 { fail Error.Message("$command requires an explicit project folder") }
             let cwd = std.sys.Env.var("HEME_WORKING_DIRECTORY") ?? (std.sys.Env.var("PWD") ?? root)
-            let directory = application_directory(cwd, args[1])
+            let path = application_directory(cwd, args[1])
+            let directory = if exists("$path/project.heme") { scene_package(root,"$path/project.heme",tools)? } else if path.ends_with(".heme") { scene_package(root,path,tools)? } else { path.clone() }
             let target = if args.len() > 2 { args[2].clone() }
                 else if command == "run" || command == "smoke-window" { "desktop" } else { "all" }
             if target != "desktop" && target != "web" && target != "all" { fail Error.Message("Unknown target $target") }

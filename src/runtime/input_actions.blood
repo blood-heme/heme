@@ -1,0 +1,156 @@
+namespace heme
+
+pub const CLICK_NODE: str = "heme.click"
+pub const KEY_PRESS_NODE: str = "heme.key_press"
+priv const CLICK_TAG: u64 = 0x48454d45434c4943
+priv const KEY_TAG: u64 = 0x48454d454b455950
+
+pub fn register_actions(mut registry: schema.Registry) {
+    let _ = registry.register(schema.NodeType { id: CLICK_NODE,label: "Click",category: "Input",cells: 2,describe: click_description,construct: .Some(make_click) })
+    let _ = registry.register(schema.NodeType { id: KEY_PRESS_NODE,label: "Key Press",category: "Input",cells: 1,describe: key_description,construct: .Some(make_key) })
+}
+
+priv fn make_click(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let result = action_blueprint(move click_description(c.frame.cells.len(),c.frame),CLICK_TAG)
+    result.cells.push(runtime.Cell {})
+    .Ok(move result)
+}
+
+priv fn make_key(c: schema.Context) -> Result<schema.Blueprint,str> {
+    .Ok(action_blueprint(move key_description(c.frame.cells.len(),c.frame),KEY_TAG))
+}
+
+priv fn action_blueprint(move node: schema.Description,tag: u64) -> schema.Blueprint {
+    let data = runtime.Cell {}
+    data.integers[15] = tag
+    let drivers: Vec<runtime.Job> = [runtime.Job { context: node.cell,invoke: advance_action }]
+    schema.Blueprint { node: move node,cells: [data],drivers }
+}
+
+priv fn click_description(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    let node = action_description(cell,CLICK_NODE,"Click","clicked",["Pulse","Count","Pointer X","Pointer Y","Held"])
+    node.ports.push(schema.Port { name: "released",input: false,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell: cell+1 })
+    node
+}
+
+@derive(schema.Inspect)
+priv struct KeyFilter {
+    @schema.Inspect(label: "Key (blank = any)")
+    pub key: str
+}
+
+priv fn key_description(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    let node = action_description(cell,KEY_PRESS_NODE,"Key Press","pressed",["Pulse","Count","Key Code","Held"])
+    let filter = schema.bound_properties<KeyFilter>(read_key,write_key)
+    let _ = try node.properties.insert(0,filter[0].clone())
+    node
+}
+
+priv fn action_description(cell: u64,kind: str,label: str,event: str,outputs: [str]) -> schema.Description {
+    let node = signal_node(cell,kind,label,[],outputs,action_value)
+    node.activate = .Some(activate_action)
+    node.ports.push(schema.Port { name: event.clone(),input: false,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell })
+    node
+}
+
+priv fn action_value(cell: u64,i: u64,frame: runtime.Frame) -> schema.Value {
+    schema.number_value(frame.cells[cell].numbers[2+i])
+}
+
+priv fn read_key(cell: u64,_i: u64,frame: runtime.Frame) -> schema.Value {
+    let data = frame.cells[cell]
+    schema.text_value(std.text.from_utf8_slice(data.bytes[0..data.bytes[255].to_u64()]) ?? "")
+}
+
+priv fn write_key(cell: u64,_i: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let text = value.text() ?? return false
+    if text.len() > 255 { return false }
+    for i in 0..text.len() { frame.cells[cell].bytes[i] = text.byte(i) }
+    frame.cells[cell].bytes[255] = text.len().to_u8()
+    frame.cells[cell].integers[3] = key_filter(text)
+    true
+}
+
+pub fn held_filter(data: runtime.Cell) -> Option<u64> {
+    if data.integers[15] != KEY_TAG || data.integers[3] == schema.ROOT { return .None }
+    .Some(data.integers[3])
+}
+
+pub fn set_key_held(mut data: runtime.Cell,down: bool) {
+    if data.integers[15] == KEY_TAG { data.numbers[5] = if down { 1.0 } else { 0.0 } }
+}
+
+priv fn key_filter(text: str) -> u64 {
+    if text == " " { return 32 }
+    let key = std.text.ascii_lower_str(text.trim())
+    if key.is_empty() { return 0 }
+    if std.text.scalar_len(key.byte(0)) == key.len() { return std.text.scalar_at(key,0).to_u64() }
+    match key {
+        "space" => 32, "enter" | "return" => 13, "escape" | "esc" => 27, "tab" => 9,
+        "backspace" => 127, "up" => 63232, "down" => 63233, "left" => 63234, "right" => 63235,
+        _ => schema.ROOT
+    }
+}
+
+// Keep a pending edge even if a button is released before the next frame.
+pub fn action_event(mut data: runtime.Cell,x: f64,y: f64,pressed: f64,key: f64) {
+    if data.integers[15] == CLICK_TAG {
+        if pressed < 0.0 { return }
+        let down: u64 = if pressed > 0.0 { 1 } else { 0 }
+        if data.integers[2] == down { return }
+        data.integers[2] = down
+        if down != 0 {
+            data.numbers[8] = x
+            data.numbers[9] = y
+        }
+    } else if data.integers[15] == KEY_TAG {
+        if key < 0.0 { return }
+        let code = key.to_u64()
+        if code >= 65 && code <= 90 { code += 32 }
+        if data.integers[3] != 0 && data.integers[3] != code { return }
+        data.numbers[8] = code.to_f64()
+    } else { return }
+    data.integers[1] += 1
+}
+
+priv fn activate_action(cell: u64,mut frame: runtime.Frame) -> schema.Activation {
+    let data = frame.cells[cell]
+    data.revision = 0
+    for i in 0..3 { data.integers[i] = 0 }
+    for i in 0..10 { data.numbers[i] = 0.0 }
+    if data.integers[15] == CLICK_TAG { frame.cells[cell+1] = runtime.Cell {} }
+    frame.cells[cell] = data
+    schema.Activation { drivers: [runtime.Job { context: cell,invoke: advance_action }] }
+}
+
+priv fn advance_action(_source: u64,cell: u64,mut frame: runtime.Frame) -> bool {
+    let data = frame.cells[cell]
+    data.numbers[0] += frame.delta
+    data.numbers[2] = 0.0
+    let fire = data.integers[1] != 0
+    if fire {
+        data.integers[1] -= 1
+        // Alternating button edges are delivered in order, one per step.
+        if data.integers[15] == CLICK_TAG {
+            if data.numbers[6] > 0.0 {
+                data.numbers[6] = 0.0
+                frame.cells[cell+1].numbers[0] = data.numbers[0]
+                frame.cells[cell+1].numbers[1] = frame.delta
+                frame.cells[cell+1].integers[0] += 1
+                frame.cells[cell+1].revision += 1
+                frame.cells[cell] = data
+                return true
+            }
+            data.numbers[6] = 1.0
+        }
+        data.integers[0] += 1
+        data.numbers[1] = frame.delta
+        data.numbers[2] = 1.0
+        data.numbers[3] = data.integers[0].to_f64()
+        data.numbers[4] = data.numbers[8]
+        if data.integers[15] == CLICK_TAG { data.numbers[5] = data.numbers[9] }
+        data.revision += 1
+    }
+    frame.cells[cell] = data
+    fire
+}

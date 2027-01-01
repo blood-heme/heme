@@ -1,0 +1,136 @@
+namespace heme.animation
+
+pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+    let add = api.add_node
+    let registry = heme.schema.Registry { label: "Animation",category: "Animation" }
+    let _ = add(mut registry,heme.schema.NodeType { id: "heme.tween", label: "Tween", category: "Animation",
+        cells: 2,describe: tween,construct: .Some(make_tween) })
+    let _ = add(mut registry,heme.schema.NodeType { id: "heme.lerp", label: "Lerp", category: "Animation",
+        cells: 1,describe: lerp,construct: .Some(make_lerp) })
+    registry
+}
+
+priv fn make_lerp(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    let data = heme.runtime.Cell {}
+    data.numbers[1] = 1.0
+    .Ok(heme.schema.Blueprint { node: lerp(c.frame.cells.len(),c.frame), cells: [data] })
+}
+
+priv fn lerp(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
+    let signal = _frame.sdk.signal
+    signal(cell,"heme.lerp","Lerp",["From","To","T"],["Value"],lerp_value).clone()
+}
+
+priv fn mix(frame: heme.runtime.Frame,a: f64,b: f64,t: f64) -> heme.schema.Value {
+    frame.sdk.num((1.0-t)*a+t*b)
+}
+
+priv fn lerp_value(cell: u64,_index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
+    let n = frame.cells[cell].numbers
+    mix(frame,n[0],n[1],n[2])
+}
+
+priv fn make_tween(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    let cell = c.frame.cells.len()
+    let data = heme.runtime.Cell {}
+    data.numbers[1] = 1.0
+    data.numbers[2] = 0.25
+    .Ok(heme.schema.Blueprint { node: tween(cell,c.frame),cells: [data,heme.runtime.Cell {}],
+        drivers: [heme.runtime.Job { context: cell,invoke: step }] })
+}
+
+@derive(heme.schema.Inspect)
+priv struct Tween {
+    @heme.schema.Inspect(key: "From")
+    pub start: f64
+    @heme.schema.Inspect(key: "To")
+    pub end: f64
+    @heme.schema.Inspect(key: "Seconds", min: 0, step: "0.05")
+    pub seconds: f64
+    @heme.schema.Inspect(key: "Curve", choices: "Smooth|Linear|Ease In|Ease Out|Smoother|Back Out")
+    pub curve: f64
+    @heme.schema.Inspect(key: "Value", readonly: true, custom: true, slot: 0)
+    pub value: f64
+    @heme.schema.Inspect(key: "Progress", readonly: true, custom: true, slot: 1)
+    pub progress: f64
+    @heme.schema.Inspect(key: "Running", readonly: true, custom: true, slot: 2)
+    pub running: f64
+}
+
+priv fn tween(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
+    let outputs = [heme.schema.Accessor { key: key.clone(),get: .Some(tween_value) } for key in ["Value","Progress","Running"]]
+    let node = heme.schema.Description { kind: "heme.tween",name: "Tween",label: "Tween",cell,
+        properties: heme.schema.properties<Tween>(outputs),actions: [heme.schema.Action { label: "Delete",command: "node.delete" }] }
+    node.activate = .Some(activate)
+    node.ports = [
+        heme.schema.Port { name: "start",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(start) },
+        heme.schema.Port { name: "reverse",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(reverse) },
+        heme.schema.Port { name: "reset",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(reset) },
+        heme.schema.Port { name: "finished",input: false,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell: cell+1 }
+    ]
+    node
+}
+
+priv fn eased(t: f64,curve: f64) -> f64 {
+    if t == 0.0 || t == 1.0 { return t }
+    let u = 1.0-t
+    if curve == 1.0 { return t }
+    if curve == 2.0 { return t*t }
+    if curve == 3.0 { return 1.0-u*u }
+    if curve == 4.0 { return t*t*t*(t*(6.0*t-15.0)+10.0) }
+    if curve == 5.0 { return 1.0-2.70158*u*u*u+1.70158*u*u }
+    t*t*(3.0-2.0*t)
+}
+
+priv fn tween_value(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
+    let n = frame.cells[cell].numbers
+    let t = eased(n[4],n[3])
+    if index == 0 { return mix(frame,n[0],n[1],t) }
+    frame.sdk.num(if index == 1 { t } else if n[5] != 0.0 { 1.0 } else { 0.0 })
+}
+
+priv fn activate(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.Activation {
+    let _ = reset(0,cell,mut frame)
+    frame.cells[cell+1] = heme.runtime.Cell {}
+    heme.schema.Activation { drivers: [heme.runtime.Job { context: cell,invoke: step }] }
+}
+
+priv fn reset(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    frame.cells[cell].numbers[4] = 0.0
+    frame.cells[cell].numbers[5] = 0.0
+    true
+}
+
+priv fn start(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    if frame.cells[cell].numbers[4] == 1.0 { frame.cells[cell].numbers[4] = 0.0 }
+    frame.cells[cell].numbers[5] = 1.0
+    if frame.cells[cell].numbers[2] <= 0.0 { return step(0,cell,mut frame) }
+    true
+}
+
+priv fn reverse(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    if frame.cells[cell].numbers[4] == 0.0 { return reset(0,cell,mut frame) }
+    frame.cells[cell].numbers[5] = -1.0
+    if frame.cells[cell].numbers[2] <= 0.0 { return step(0,cell,mut frame) }
+    true
+}
+
+// Store the linear phase. Reversing traverses the same curve from the current point.
+priv fn step(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    let direction = frame.cells[cell].numbers[5]
+    if direction == 0.0 { return false }
+    let seconds = frame.cells[cell].numbers[2]
+    let amount = if seconds > 0.0 { frame.delta/seconds } else { 1.0 }
+    let t = std.num.clamp(frame.cells[cell].numbers[4]+direction*amount,0.0,1.0)
+    frame.cells[cell].numbers[4] = t
+    if (direction > 0.0 && t == 1.0) || (direction < 0.0 && t == 0.0) {
+        frame.cells[cell].numbers[5] = 0.0
+        let output = frame.cells[cell+1]
+        output.numbers[0] = seconds
+        output.numbers[1] = frame.delta
+        output.integers[0] += 1
+        output.revision += 1
+        frame.cells[cell+1] = output
+    }
+    true
+}

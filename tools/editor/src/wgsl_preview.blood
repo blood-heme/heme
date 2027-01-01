@@ -1,0 +1,42 @@
+namespace heme.editor
+
+// Render the inspector sphere through the same draw path as mesh instances.
+pub fn prepare_wgsl(mut s: State, id: u64, material: heme.Material) {
+    if !s.preview.graph.frame.recording || (id >= 4 && id-4 >= s.preview.graph.frame.shaders.assets.len()) { return }
+    let key = if material.id == 0 { "heme.shader.$id" } else { "heme.material.preview.${material.id}" }
+    let maps = material.samplers(s.preview.graph.frame)
+    let revision = if maps.get(0) is .Some(cell) { s.preview.graph.frame.cells[cell].revision } else { 0u64 }
+    let version = if material.id == 0 { 1u64 } else {
+        (material.id << 48) | (s.preview.graph.frame.cells[material.id-1].revision << 24) | revision
+    }
+    if s.value_versions.lookup(key) == .Some(version) { return }
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(), delta: 0.0,cells: [],texels: [],pixels: [],shaders: s.preview.graph.frame.shaders.clone() }
+    let preview = material
+    if material.id == 0 {
+        preview = heme.Material.create(mut frame,0xffffffff) ?? return
+        let _ = preview.set_shader(mut frame,heme.Shader { id })
+        frame.shaders.parameters.clear()
+    } else { frame.cells = s.preview.graph.frame.cells.clone() }
+    let center = 80.0f32.to_bits()
+    let one = 1.0f32.to_bits()
+    let surface = preview.surface(frame)
+    frame.commands = [160,160,0,1,center,center,0,72.0f32.to_bits(),0,one,0,one,
+        surface.shader.code(),surface.tint,4,surface.strength | (surface.levels << 8)]
+    // Warm key and cool fill distinguish color operations on an untextured sphere.
+    if id < 4 && maps.slots.is_empty() {
+        frame.commands[3] = 3
+        for light in [((-60.0f32),(-100.0f32),220.0f32,1.1f32,heme.types.rgba(255,161,109,255)),
+            (250.0f32,145.0f32,130.0f32,0.66f32,heme.types.rgba(82,133,255,255))] {
+            for word in [light.0.to_bits(),light.1.to_bits(),light.2.to_bits(),light.3.to_bits(),
+                0u32,one,0u32,one,0u32,light.4,9u32,0u32] { frame.commands.push(word) }
+        }
+    }
+    let pass = heme.SamplerPass {}
+    pass.include(0,maps,preview,frame)
+    pass.finish(mut frame)
+    let slot = s.external_slot(key)
+    s.value_versions.insert(key.clone(),version)
+    s.shader_previews.push(ShaderPreview { slot,commands: frame.commands.clone() })
+}
+
+pub struct ShaderPreview { pub slot: ui.ExternalSlot, pub commands: Vec<u32> }

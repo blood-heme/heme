@@ -1,0 +1,69 @@
+namespace heme.runtime
+
+// A caller owns each probe and determines when to sample. No property readers
+// are retained across module unloads or graph replacement.
+pub struct Probe {
+    pub generation: u64 = 0
+    pub cell: u64 = std.u64.MAX
+    pub values: Vec<str> = []
+    pub revisions: Vec<u64> = []
+}
+
+pub fn Observer.sample(mut o: Observer,index: u64,mut probe: Probe,node: heme.schema.Description,frame: Frame) {
+    if !o.trace || index >= o.stages.len() || !o.stages[index].active || node.cell >= frame.cells.len() { return }
+    let id = o.stages[index].id
+    if probe.generation != id.generation || probe.cell != node.cell ||
+        probe.values.len() != node.properties.len() || probe.revisions.len() != node.ports.len() {
+        probe = Probe { generation: id.generation,cell: node.cell }
+    }
+    for i in 0..node.properties.len() {
+        let field = node.properties[i].input.field
+        let read = field.read
+        let value = read(node.cell,field.context,frame)
+        if i == probe.values.len() { probe.values.push(value.data.clone()); continue }
+        if probe.values[i] == value.data { continue }
+        o.record(Event { instance: id,kind: .Property,target: node.cell,changed: true,label: field.label.clone(),
+            before: probe.values[i].clone(),after: value.data.clone() })
+        probe.values[i] = value.data.clone()
+    }
+    for i in 0..node.ports.len() {
+        let port = node.ports[i]
+        let revision = if port.cell < frame.cells.len() { frame.cells[port.cell].revision } else { 0u64 }
+        if i == probe.revisions.len() { probe.revisions.push(revision); continue }
+        if port.input || revision == probe.revisions[i] { continue }
+        probe.revisions[i] = revision
+        o.record(Event { instance: id,kind: .Output,source: port.cell,target: node.cell,revision,changed: true,label: port.name.clone() })
+    }
+}
+
+pub fn Observer.close(mut o: Observer) {
+    let i = o.stages.len()
+    while i > 0 { i -= 1; o.retire(i) }
+}
+
+// Pass the stable scene node IDs when the authored root changes. Children
+// have immutable node tables for a given load generation.
+pub fn Observer.inventory(mut o: Observer,index: u64,nodes: [heme.scene.Node]) {
+    if !o.trace || index >= o.stages.len() || !o.stages[index].active { return }
+    let id = o.stages[index].id
+    let old = std.mem.take(mut o.stages[index].nodes)
+    for i in 0..old.len() {
+        let node = old[i]
+        if node.cell == std.u64.MAX || node.editor_only { continue }
+        if !contains_node(nodes,node) {
+            o.record(Event { instance: id,kind: .Destroyed,target: node.cell,label: node.kind.clone() })
+        }
+    }
+    for node in nodes {
+        if node.cell == std.u64.MAX || node.editor_only { continue }
+        if !contains_node(old,node) {
+            o.record(Event { instance: id,kind: .Created,target: node.cell,label: node.kind.clone() })
+        }
+        o.stages[index].nodes.push(node.clone())
+    }
+}
+
+priv fn contains_node(nodes: [heme.scene.Node],node: heme.scene.Node) -> bool {
+    for n in nodes { if n.id == node.id && n.cell == node.cell && n.kind == node.kind { return true } }
+    false
+}

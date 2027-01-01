@@ -1,0 +1,97 @@
+namespace heme.editor
+
+pub fn register_texture_resources(mut catalog: Catalog) {
+    let _ = catalog.register_resource(ResourceType { referenced: .Some(uses_texture), shared_cells: .Some(texture_cells), delete: .Some(delete_texture), id: TEXTURE2D_VALUE, label: "Texture", create: .Some(blank_texture), thumbnail: .Some(texture_chip), tile: .Some(texture_tile), prepare_thumbnails: .Some(prepare_texture_chips), items: texture_items,
+        draw: texture_resource_view, value: texture_resource_value, on_event: texture_resource_event, prepare: .Some(prepare_texture_cell), snapshot: .Some(snapshot_textures), restore: .Some(restore_textures) })
+}
+
+pub fn texture_items(s: State) -> Vec<ResourceItem> {
+    [ResourceItem { key: item.texture.cell, name: item.name.clone(), detail: "${s.preview.graph.frame.cells[item.texture.cell].integers[0]} × ${s.preview.graph.frame.cells[item.texture.cell].integers[1]}" } for item in s.textures if !is_target(s,item.texture.cell)]
+}
+
+pub fn texture_resource_value(s: State, cell: u64) -> Option<heme.schema.Value> { .Some(texture_value(texture_resource(s, cell)?.texture)) }
+
+pub fn texture_resource_event(mut s: State, cell: u64, name: str, data: heme.schema.Value) {
+    if name == "rename" {
+        let label = data.text() ?? return
+        for i in 0..s.textures.len() { if s.textures[i].texture.cell == cell { s.textures[i].name = label.clone() } }
+    } else if name == "replace" {
+        s.pending.push(.ValueEffect { reference: FieldRef { node: ROOT, part: .Image }, name: "heme.texture2d.replace_resource", data: texture_value(heme.Texture2D { cell }) })
+    }
+}
+
+pub fn texture_resource_view(s: State, cell: u64, mut v: ui.View<Msg>, st: Styles) {
+    let resource = texture_resource(s, cell) ?? return
+    let selected = s.resource_selection ?? return
+    let description = resource.texture.describe()
+    v.col("texture-resource-$cell", ui.Box { gap: 8.0 }) { mut v =>
+        v.row("heading", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            heading(mut v, "type", description.label)
+            v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+            v.text("users", "${texture_users(s, resource.texture)} users", st.muted)
+        }
+        v.row("name-heading", ui.Box { gap: 6.0 }) { mut v =>
+            v.text("label", description.name_label, st.muted)
+            v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+            v.text("type", (description.name_type ?? return).label, st.muted)
+        }
+        v.field("name", "Texture name", resource.name, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st.field }) { move text => .ResourceEvent { reference: selected, name: "rename", data: text_value(text) } }
+        let data = s.preview.graph.frame.cells[cell]
+        v.text("size", "${data.integers[0]} × ${data.integers[1]}", st.muted)
+        resource_preview(s, "heme.texture2d.$cell", data.integers[0], data.integers[1], mut v)
+        for i in 0..description.properties.len() {
+            let property = description.properties[i]
+            let read = property.input.field.read
+            let value = read(cell, property.input.field.context, s.preview.graph.frame)
+            v.text("label-$i", property.label, st.muted)
+            v.text("value-$i", texture_source_name(value.text() ?? value.data.clone()), st.muted)
+        }
+        for i in 0..description.actions.len() {
+            let action = description.actions[i]
+            button(mut v, "action-$i", action.label, st.button, .ResourceEvent { reference: selected, name: action.command.clone(), data: text_value("") })
+        }
+
+    }
+}
+
+pub fn texture_source_name(path: str) -> str {
+    if path.is_empty() { return "No source" }
+    let parts = path.split("/")
+    parts[parts.len()-1].clone()
+}
+
+priv fn blank_texture(mut s: State) -> Option<u64> {
+    let cell = s.preview.graph.frame.cells.len()
+    let texture = heme.Texture2D { cell }
+    s.preview.graph.frame.cells.push(heme.runtime.Cell {})
+    texture.set_pixels(mut s.preview.graph.frame, heme.types.Texture { width: 1, height: 1 }, [0xffffffffu32])
+    let name = texture_name(s, "Texture")
+    s.textures.push(TextureResource { texture, name })
+    .Some(cell)
+}
+
+priv fn texture_chip(s: State, cell: u64, mut v: ui.View<Msg>) {
+    if s.value_slots.lookup("heme.texture2d.$cell") is .Some(raw) {
+        v.image("chip", ui.Size { w: 24.0, h: 24.0 }, ui.ImageId.external(ui.ExternalSlot { raw: raw.to_u32() }))
+    }
+}
+
+priv fn prepare_texture_chips(mut s: State) {
+    for i in 0..s.textures.len() {
+        let cell = s.textures[i].texture.cell
+        prepare_texture_cell(mut s, cell)
+    }
+}
+
+priv fn texture_cells(s: State) -> Vec<u64> { [item.texture.cell for item in s.textures] }
+
+pub fn uses_texture(scene: ProjectData, id: u64) -> bool {
+    for node in scene.nodes {
+        for property in node.properties {
+            let value = property.value
+            if value.type_id == TEXTURE2D_VALUE && value.decode<heme.schema.TextureValue>() is .Some(texture) && texture.cell == id { return true }
+            if value.type_id == heme.SAMPLERS_VALUE && value.decode<heme.Samplers>() is .Some(maps) && maps.slots.contains(id+1) { return true }
+        }
+    }
+    false
+}

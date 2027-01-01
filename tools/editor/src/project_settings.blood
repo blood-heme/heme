@@ -1,0 +1,82 @@
+namespace heme.editor
+
+@derive(Copy, Eq)
+pub enum SettingsTab { Project, Global }
+
+pub fn project_settings(s: State, mut v: ui.View<Msg>, st: Styles) {
+    let global = s.settings_tab == .Global
+    v.row("heading", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.all(14.0), style: st.bar }) { mut v =>
+        dock_tab(mut v,"project","Project",!global,88.0,.SettingsTab(.Project))
+        dock_tab(mut v,"global","Global",global,88.0,.SettingsTab(.Global))
+        v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+        action_button(mut v, "close", "Done", .Primary, .ProjectSettings(false))
+    }
+    v.scroll(if global { "global-settings" } else { "project-settings" }, ui.Box { w: .Fill, h: .Fill, style: st.panel }) { mut v =>
+        v.col("content", ui.Box { gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            if !global {
+                v.field("name", "Project name", s.project.name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st.field }) { move name => .ProjectName(name) }
+                v.text_box("file", s.project.path ?? "Unsaved project", .Fill, .Fixed { pt: 24.0 }, st.muted)
+            }
+            if global {
+                heading(mut v,"interaction","Graph and inspector")
+                v.row("focus-delay",ui.Box { align: .Center,gap: 10.0 }) { mut v =>
+                    v.text("label","Drag focus delay (ms)",st.text)
+                    v.field("delay","1000",s.globals.delay_text,ui.FieldSpec { h: .Fixed { pt: 28.0 },style: st.field }) { move text => .FocusDelay(text) }
+                    button(mut v,"reset","Reset",st.button,.FocusDelay("1000"))
+                }
+                if focus_delay(s.globals).is_none() {
+                    v.text("invalid","Enter a whole number of milliseconds.",st.muted)
+                } else {
+                    v.text("help","Hover during a drag to focus a node. Use 0 for immediate focus.",st.muted)
+                }
+            }
+            if global {
+                for provider in s.catalog.providers {
+                    let controls = provider.controls ?? continue
+                    let draw = controls.global_settings ?? continue
+                    v.col("settings-${provider.key}",ui.Box { gap: 6.0 }) { mut v =>
+                        draw(provider.path,s.sdk_ready,s.building,mut v,st)
+                    }
+                }
+            }
+            module_list(s,global,mut v,st)
+        }
+    }
+}
+
+pub fn missing_node_view(s: State, node: Node, mut v: ui.View<Msg>, st: Styles) {
+    v.text("missing", "Module unavailable", st.error)
+    v.text("name", node.name, st.text)
+    v.text("kind", node.kind, st.muted)
+    button(mut v, "settings", "Settings", st.button, .ProjectSettings(true))
+    if saved_node(s.project, node.id) is .Some(saved) {
+        for i in 0..saved.properties.len() {
+            let property = saved.properties[i]
+            v.text("label-$i", "${property.label} : ${property.value.type_id}", st.muted)
+            v.text_box("value-$i", property.value.data, .Fill, .Fixed { pt: 28.0 }, st.muted)
+        }
+    }
+}
+
+pub fn project_settings_dialog(s: State, mut v: ui.View<Msg>, st: Styles) {
+    let width = std.num.min(720.0f32, v.width()-32.0)
+    let height = std.num.min(520.0f32, v.height()-48.0)
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.55)) })
+    v.stack("settings-modal", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_input { move _event => .Take }
+        v.col("center", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.row("middle", ui.Box { h: .Fixed { pt: height }, justify: .Center }) { mut v =>
+                let panel = v.lookup_style(st.panel)
+                panel.overlay = true; panel.blocks_input = true; panel.border_w = 1.0; panel.border = .Some(ink(0x3f3f46)); panel.radius = 12.0
+                panel.fade_enter = true; panel.shadow_blur = 24.0; panel.shadow_alpha = 0.4; panel.shadow_dy = 8.0
+                let style = v.style(panel)
+                v.col("dialog", ui.Box { w: .Fixed { pt: width }, h: .Fill, style }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .ProjectSettings(false))
+                    project_settings(s, mut v, st)
+                }
+            }
+        }
+    }
+}

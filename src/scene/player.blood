@@ -1,0 +1,27 @@
+namespace heme.scene
+
+pub fn prepare_player(player: Player,mut frame: heme.runtime.Frame) -> bool needs { std.Unsafe } {
+    let children = player.instances()
+    provide { Stored } { execute(player,mut children,mut frame) }
+}
+
+priv fn execute(player: Player,mut children: Vec<Instance>,mut frame: heme.runtime.Frame) -> bool needs { Execution } {
+    let base = player.base
+    let code = Code {}
+    run_program(player.program,player.plan,code,mut frame)
+    if !children.is_empty() {
+        heme.scene.transfer_instances(mut children,mut frame,base,false)
+        heme.scene.advance_instances(mut children,player.shared,mut frame)
+        heme.scene.transfer_instances(mut children,mut frame,base,true)
+        run_links(player.plan,code,mut frame)
+        for item in children {
+            if item.stage.is_none() || !item.loaded { continue }
+            if frame.recording {
+                if item.graph.frame.commands.is_empty() { return false }
+                frame.commands = item.graph.frame.commands.clone()
+            } else { frame.pixels = item.graph.frame.pixels.clone() }
+            return true
+        }
+    }
+    false
+}

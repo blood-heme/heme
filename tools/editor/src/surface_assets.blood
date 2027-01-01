@@ -1,0 +1,156 @@
+namespace heme.editor
+
+@derive(std.Json)
+pub struct FontResource { pub cell: u64,pub name: str }
+
+pub fn register_surface_assets(mut catalog: Catalog) {
+    let _ = catalog.register_resource(ResourceType { id: heme.FONT_VALUE,label: "Font",create: .Some(new_font),
+        items: font_items,draw: font_view,value: font_value,on_event: font_event,shared_cells: .Some(font_cells),
+        snapshot: .Some(snapshot_fonts),restore: .Some(restore_fonts),prepare: .Some(prepare_font),
+        delete: .Some(delete_font),referenced: .Some(uses_font) })
+    let _ = catalog.register_resource(ResourceType { id: heme.TARGET_TEXTURE_VALUE,label: "Render Texture",
+        create: .Some(new_target),items: target_items,draw: target_view,value: texture_resource_value,on_event: target_event,
+        prepare: .Some(prepare_texture_cell),tile: .Some(texture_tile),referenced: .Some(uses_target),delete: .Some(delete_target) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.resource",label: "Resource",draw: asset_control,
+        draw_popup: .Some(asset_menu),on_event: .Some(pick_popup_value),field_id: .Some(leaf_field_id) })
+}
+
+priv fn asset_options(s: State,kind: str) -> Vec<ResourceItem> {
+    let result: Vec<ResourceItem> = []
+    for contract in s.catalog.types {
+        if contract.id == kind { result.push(ResourceItem { key: 0,name: contract.display.empty_label.clone() }); break }
+    }
+    for resource in s.catalog.resources {
+        if resource.id != kind { continue }
+        let list = resource.items
+        let items = list(s)
+        for item in items { result.push(ResourceItem { key: item.key+1,name: item.name.clone() }) }
+        break
+    }
+    result
+}
+
+priv fn asset_control(s: State,reference: FieldRef,mut v: ui.View<Msg>,st: Styles) {
+    let value = read_field(s,reference) ?? return
+    let id = value.decode<u64>() ?? return
+    let label = "Missing"
+    for item in asset_options(s,value.type_id) { if item.key == id { label = item.name.clone() } }
+    v.row("input",ui.Box { gap: 4.0,align: .Center }) { mut v =>
+        if !bound_input(s,reference,"value",field_name(s,reference),26.0,mut v,st) {
+            let style = drop_style(s,reference,mut v,st.button)
+            v.button_box("value","$label  ▾",.Fill,.Fixed { pt: 26.0 },style,.OpenValuePopup { reference,anchor: ui.Rect.zero() })
+            v.on_input { move event => if event.kind is .Down { button: .Left,.. } { .Send(.OpenValuePopup { reference,anchor: event.rect }) } else { .Pass } }
+        }
+        binding_handle(s,reference,mut v,st)
+    }
+}
+
+priv fn asset_menu(s: State,reference: FieldRef,mut v: ui.View<Msg>,st: Styles) {
+    let popup = s.value_popup ?? return
+    let current = read_field(s,reference) ?? return
+    let options = asset_options(s,current.type_id)
+    let height = std.num.min(280.0f32,16.0+28.0*options.len().to_f32())
+    let top = std.num.clamp(popup.anchor.y+30.0,8.0f32,v.height()-height-8.0)
+    let left = v.width()-panel_sizes(s,v.width(),v.height()).inspector+4.0
+    let backdrop = v.style(ui.Style { overlay: true,blocks_input: true })
+    v.rect("dismiss",ui.Box { w: .Fill,h: .Fill,style: backdrop })
+    v.on_click(.CloseValuePopup)
+    let overlay = v.style(ui.Style { overlay: true })
+    v.col("asset-position",ui.Box { pad: ui.Insets { left,top,right: 12.0 },style: overlay }) { mut v =>
+        v.scroll("menu",ui.Box { h: .Fixed { pt: height },style: st.panel }) { mut v =>
+            v.key(.Escape,ui.Mods {},.CloseValuePopup)
+            for item in options {
+                v.button_box("asset-${item.key}",item.name,.Fill,.Fixed { pt: 28.0 },st.button,
+                    .EditorEvent { reference,name: "select",data: heme.schema.Value.pack(current.type_id,item.key) })
+            }
+        }
+    }
+}
+
+priv fn font_items(s: State) -> Vec<ResourceItem> {
+    [ResourceItem { key: f.cell,name: f.name.clone(),detail: "Font" } for f in s.fonts]
+}
+priv fn font_cells(s: State) -> Vec<u64> { [f.cell for f in s.fonts] }
+priv fn font_value(_s: State,cell: u64) -> Option<heme.schema.Value> { .Some(heme.schema.Value.pack(heme.FONT_VALUE,cell+1)) }
+priv fn snapshot_fonts(s: State) -> heme.schema.Value { heme.schema.Value.pack("heme.font.resources",s.fonts) }
+priv fn restore_fonts(mut s: State,data: heme.schema.Value) {
+    if data.decode<Vec<FontResource>>() is .Some(items) { s.fonts = items.clone() }
+}
+
+priv fn new_font(mut s: State) -> Option<u64> {
+    s.pending.push(.ValueEffect { reference: FieldRef { node: ROOT,part: .Image },name: "heme.font.import",data: text_value("") })
+    .None
+}
+
+pub fn import_font(mut s: State) needs { FilePicker } {
+    let atlas = Vec.filled(heme.FONT_WORDS,0u32)
+    let name = FilePicker.open_font(mut atlas) ?? return
+    if name.is_empty() { s.report(.Error,"Unable to load this TTF or OTF font."); return }
+    let catalog = resource_catalog(s,heme.FONT_VALUE) ?? return
+    let key = install_font(mut s,name,atlas) ?? return
+    select_resource(mut s,ResourceRef { catalog,key })
+    s.resource_new = false
+    s.project.dirty = true
+}
+
+pub fn install_font(mut s: State,name: str,atlas: [u32]) -> Option<u64> {
+    let font = heme.Font.from_atlas(mut s.preview.graph.frame,atlas) ?? return .None
+    let cell = font.cell
+    s.fonts.push(FontResource { cell,name: name.clone() })
+    .Some(cell)
+}
+
+priv fn font_event(mut s: State,cell: u64,name: str,data: heme.schema.Value) {
+    if name == "rename" { for item in mut s.fonts { if item.cell == cell { item.name = data.text() ?? return } } }
+}
+
+pub const FONT_SAMPLE: str = "Aa Bb Cc 01\nHeme 123!"
+
+priv fn prepare_font(mut s: State,cell: u64) {
+    if cell >= s.preview.graph.frame.cells.len() { return }
+    let key = "font-$cell"
+    if s.value_versions.contains(key) { return }
+    let data = heme.runtime.Cell {}
+    let sample = FONT_SAMPLE
+    for i in 0..sample.len() { data.bytes[i] = sample.byte(i) }
+    data.integers[14] = sample.len()
+    data.integers[heme.ASSET_SLOT] = cell+1
+    data.integers[2] = 0xffffffff
+    data.numbers[0] = 10.0
+    data.numbers[1] = 12.0
+    data.numbers[2] = 4.0
+    let pixels = std.mem.take(mut s.preview.graph.frame.pixels)
+    let recording = s.preview.graph.frame.recording
+    s.preview.graph.frame.recording = false
+    s.preview.graph.frame.pixels = Vec.filled(256*96,0xff201d1bu32)
+    heme.draw_text(data,256,96,mut s.preview.graph.frame)
+    let bytes: Vec<u8> = Vec.with_capacity(256*96*4)
+    for pixel in s.preview.graph.frame.pixels { for shift in [0u32,8,16,24] { bytes.push(((pixel >> shift)&255).to_u8()) } }
+    s.preview.graph.frame.pixels = move pixels
+    s.preview.graph.frame.recording = recording
+    let slot = s.external_slot(key)
+    s.value_versions.insert(key,1)
+    s.value_uploads.push(ValueUpload { slot,width: 256,height: 96,bytes })
+}
+
+priv fn font_view(s: State,cell: u64,mut v: ui.View<Msg>,st: Styles) {
+    let reference = s.resource_selection ?? return
+    v.col("font-$cell",ui.Box { gap: 8.0 }) { mut v =>
+        heading(mut v,"title","Font")
+        resource_preview(s,"font-$cell",256,96,mut v)
+        v.field("name","Font name",resource_label(s,reference),ui.FieldSpec { h: .Fixed { pt: 26.0 },style: st.field }) { move text => .ResourceEvent { reference,name: "rename",data: text_value(text) } }
+        v.text("coverage",if s.preview.graph.frame.cells[cell].integers[4] == 0 { "Legacy atlas · reimport for Unicode" } else { "Unicode · cached on demand" },st.muted)
+    }
+}
+
+priv fn uses_font(scene: ProjectData,cell: u64) -> bool {
+    for n in scene.nodes {
+        if n.kind == heme.TEXT_NODE && n.cell < scene.cells.len() && scene.cells[n.cell].integers[heme.ASSET_SLOT] == cell+1 { return true }
+    }
+    false
+}
+priv fn delete_font(mut s: State,cell: u64) -> bool {
+    if uses_font(snapshot_project(s,false),cell) { return false }
+    s.fonts = [f.clone() for f in s.fonts if f.cell != cell]
+    true
+}

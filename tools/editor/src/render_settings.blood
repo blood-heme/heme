@@ -1,0 +1,210 @@
+namespace heme.editor
+
+@derive(std.Json)
+pub struct SettingsResource { pub settings: heme.RenderSettings, pub name: str }
+
+pub fn register_render_settings(mut catalog: Catalog) {
+    let _ = catalog.register_resource(ResourceType { referenced: .Some(uses_settings), shared_cells: .Some(settings_cells), delete: .Some(delete_settings), id: heme.SETTINGS_VALUE, label: "Render Settings",
+        create: .Some(new_settings), items: settings_items, draw: settings_inspector,
+        value: settings_value, on_event: settings_event,
+        snapshot: .Some(snapshot_settings), restore: .Some(restore_settings) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.settings", label: "Render Settings", draw: settings_control, draw_popup: .Some(settings_menu), on_event: .Some(choose_settings), field_id: .Some(leaf_field_id) })
+}
+
+priv fn new_settings(mut s: State) -> Option<u64> {
+    let settings = heme.RenderSettings.create(mut s.preview.graph.frame)
+    let name = "Render Settings"
+    let n: u64 = 2
+    while (s.render_settings.any { item => item.name == name }) { name = "Render Settings $n"; n += 1 }
+    s.render_settings.push(SettingsResource { settings, name })
+    .Some(settings.id)
+}
+
+priv fn settings_items(s: State) -> Vec<ResourceItem> {
+    [ResourceItem { key: item.settings.id, name: item.name.clone(), detail: "${item.settings.effects(s.preview.graph.frame).len()} passes" } for item in s.render_settings]
+}
+
+priv fn settings_value(_s: State, id: u64) -> Option<heme.schema.Value> {
+    .Some(heme.schema.Value.pack(heme.SETTINGS_VALUE, heme.RenderSettings { id }))
+}
+
+priv fn snapshot_settings(s: State) -> heme.schema.Value {
+    heme.schema.Value.pack("heme.render_settings.resources", s.render_settings)
+}
+
+priv fn restore_settings(mut s: State, data: heme.schema.Value) {
+    if data.decode<Vec<SettingsResource>>() is .Some(items) { s.render_settings = items.clone() }
+}
+
+priv fn choose_settings(mut s: State, reference: FieldRef, name: str, data: heme.schema.Value) {
+    if binding_source(s,reference).is_some() { return }
+    if name == "select" { pick_popup_value(mut s,reference,name,data); return }
+    let current = (read_field(s,reference) ?? return).decode<heme.RenderSettings>() ?? return
+    let id = if name == "new" { new_settings(mut s) ?? return }
+        else if name == "copy" { copy_settings(mut s,current) ?? return } else { return }
+    pick_popup_value(mut s,reference,name,heme.schema.Value.pack(heme.SETTINGS_VALUE,heme.RenderSettings { id }))
+}
+
+priv fn settings_cells(s: State) -> Vec<u64> { [item.settings.id-1 for item in s.render_settings if item.settings.id > 0] }
+
+priv fn uses_settings(scene: ProjectData, id: u64) -> bool {
+    for node in scene.nodes {
+        if node.kind == heme.RENDERER_NODE && node.cell < scene.cells.len() {
+            let slot = heme.RENDER_SETTINGS_SLOT
+            if scene.cells[node.cell].integers.len() > slot && scene.cells[node.cell].integers[slot] == id { return true }
+        }
+        for property in node.properties {
+            let value = property.value
+            if value.type_id == heme.SETTINGS_VALUE && value.decode<heme.RenderSettings>() is .Some(settings) && settings.id == id { return true }
+        }
+    }
+    false
+}
+pub fn settings_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let current = (read_field(s, reference) ?? return).decode<heme.RenderSettings>() ?? return
+    v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !bound_input(s, reference, "value", "Render Settings", 26.0, mut v, st) {
+            let label = "Default"
+            for item in s.render_settings { if item.settings == current { label = item.name.clone() } }
+            let style = drop_style(s, reference, mut v, st.button)
+            v.button_box("value", "$label  ▾", .Fill, .Fixed { pt: 26.0 }, style, .OpenValuePopup { reference, anchor: ui.Rect.zero() })
+            v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
+        }
+        binding_handle(s, reference, mut v, st)
+    }
+}
+
+pub fn settings_menu(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let popup = s.value_popup ?? return
+    let current = (read_field(s,reference) ?? return).decode<heme.RenderSettings>() ?? return
+    let height = std.num.min(280.0f32, 52.0+28.0*(s.render_settings.len()+1).to_f32())
+    let top = std.num.clamp(popup.anchor.y+30.0, 8.0f32, v.height()-height-8.0)
+    let left = v.width()-panel_sizes(s, v.width(), v.height()).inspector+4.0
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.rect("dismiss-settings", ui.Box { w: .Fill, h: .Fill, style: backdrop })
+    v.on_click(.CloseValuePopup)
+    let overlay = v.style(ui.Style { overlay: true })
+    v.col("settings-position", ui.Box { pad: ui.Insets { left, top, right: 12.0 }, style: overlay }) { mut v =>
+        v.scroll("menu", ui.Box { h: .Fixed { pt: height }, style: st.panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
+            v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
+                button(mut v, "new", "New", st.button, .EditorEvent { reference, name: "new", data: text_value("") })
+                if current.id != 0 { button(mut v, "copy", "Copy", st.button, .EditorEvent { reference, name: "copy", data: text_value("") }) }
+            }
+            for i in 0..s.render_settings.len()+1 {
+                let settings = if i == 0 { heme.RenderSettings {} } else { s.render_settings[i-1].settings }
+                let label = if i == 0 { "Default" } else { s.render_settings[i-1].name.clone() }
+                v.row("option-$i", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.button_box("item-$i", label, .Fill, .Fixed { pt: 28.0 }, if settings == current { st.active } else { st.button },
+                        .EditorEvent { reference, name: "select", data: heme.schema.Value.pack(heme.SETTINGS_VALUE, settings) })
+                }
+            }
+        }
+    }
+}
+
+priv fn delete_settings(mut s: State,id: u64) -> bool {
+    for node in s.nodes {
+        for reference in node_fields(node) {
+            if read_field(s,reference) is .Some(value) && value.type_id == heme.SETTINGS_VALUE && value.decode<heme.RenderSettings>() is .Some(settings) && settings.id == id { return false }
+        }
+    }
+    s.render_settings = [item.clone() for item in s.render_settings if item.settings.id != id]
+    true
+}
+
+priv fn copy_settings(mut s: State,source: heme.RenderSettings) -> Option<u64> {
+    if !source.valid(s.preview.graph.frame) { return .None }
+    let samples = source.samples(s.preview.graph.frame)
+    let effects = source.effects(s.preview.graph.frame)
+    let id = new_settings(mut s)?
+    let copy = heme.RenderSettings { id }
+    copy.set_samples(mut s.preview.graph.frame,samples)
+    let _ = copy.set_effects(mut s.preview.graph.frame,effects)
+    .Some(id)
+}
+
+priv fn settings_event(mut s: State,id: u64,name: str,data: heme.schema.Value) {
+    let settings = heme.RenderSettings { id }
+    if !settings.valid(s.preview.graph.frame) { return }
+    if name == "rename" {
+        for item in mut s.render_settings { if item.settings == settings { item.name = data.text() ?? return } }
+        return
+    }
+    if name == "copy" {
+        let selected = s.resource_selection ?? return
+        let key = copy_settings(mut s,settings) ?? return
+        select_resource(mut s,ResourceRef { catalog: selected.catalog,key })
+        return
+    }
+    if name == "samples" {
+        let samples = (data.number() ?? return).to_u64()
+        if !heme.Renderer2D.capabilities(s.preview.graph.frame).samples.contains(samples) { return }
+        settings.set_samples(mut s.preview.graph.frame,samples)
+    } else {
+        let effects = settings.effects(s.preview.graph.frame)
+        if name == "add" {
+            if data.type_id != heme.MATERIAL_VALUE { return }
+            effects.push(data.decode<heme.Material>() ?? return)
+        } else {
+            let i = (data.number() ?? return).to_u64()
+            if i >= effects.len() { return }
+            if name == "remove" { effects = [effects[j] for j in 0..effects.len() if j != i] }
+            else {
+                let other = if name == "up" && i > 0 { i-1 } else if name == "down" && i+1 < effects.len() { i+1 } else { return }
+                let old = effects[i]
+                effects[i] = effects[other]
+                effects[other] = old
+            }
+        }
+        if !settings.set_effects(mut s.preview.graph.frame,effects) { return }
+    }
+    s.preview.render()
+}
+
+priv fn settings_inspector(s: State,id: u64,mut v: ui.View<Msg>,st: Styles) {
+    let reference = s.resource_selection ?? return
+    let settings = heme.RenderSettings { id }
+    let caps = heme.Renderer2D.capabilities(s.preview.graph.frame)
+    let effects = settings.effects(s.preview.graph.frame)
+    let samples = settings.samples(s.preview.graph.frame)
+    v.col("settings-$id",ui.Box { gap: 8.0 }) { mut v =>
+        v.row("header",ui.Box { align: .Center }) { mut v =>
+            heading(mut v,"heading","Render Settings")
+            v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+            button(mut v,"copy","Copy",st.button,.ResourceEvent { reference,name: "copy",data: text_value("") })
+        }
+        v.field("name","Settings name",resource_label(s,reference),ui.FieldSpec { h: .Fixed { pt: 28.0 },style: st.field }) { move text => .ResourceEvent { reference,name: "rename",data: text_value(text) } }
+        heading(mut v,"aa","Anti-aliasing")
+        v.row("samples",ui.Box { gap: 4.0 }) { mut v =>
+            for count in caps.samples {
+                let label = if count == 1 { "Off" } else { "$count× SSAA" }
+                button(mut v,"option-$count",label,if samples == count { st.active } else { st.button },.ResourceEvent { reference,name: "samples",data: number_value(count.to_f64()) })
+            }
+        }
+        if !caps.samples.contains(samples) { v.text("fallback","Requested AA unavailable",st.text) }
+        if caps.post_processing {
+            heading(mut v,"post","Post Processing")
+            v.text("input","Sampler 0 · Previous image",st.text)
+            if !caps.custom_shaders { v.text("cpu","Built-in shaders only",st.text) }
+            for i in 0..effects.len() {
+                let effect = effects[i]
+                let label = "Missing material"
+                for item in s.materials { if item.material == effect { label = item.name.clone() } }
+                if !caps.custom_shaders && effect.shader(s.preview.graph.frame).id >= 4 { label = "$label (skipped)" }
+                v.row("pass-$i",ui.Box { gap: 4.0,align: .Center }) { mut v =>
+                    v.text("label","${i+1}  $label",st.text)
+                    v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+                    if i > 0 { button(mut v,"up","↑",st.button,.ResourceEvent { reference,name: "up",data: number_value(i.to_f64()) }) }
+                    if i+1 < effects.len() { button(mut v,"down","↓",st.button,.ResourceEvent { reference,name: "down",data: number_value(i.to_f64()) }) }
+                    button(mut v,"remove","×",st.button,.ResourceEvent { reference,name: "remove",data: number_value(i.to_f64()) })
+                }
+            }
+            heading(mut v,"add","Add Material")
+            if s.materials.is_empty() { v.text("empty","Create a Material in Resources",st.text) }
+            for item in s.materials {
+                v.button_box("add-${item.material.id}","+  ${item.name}",.Fill,.Fixed { pt: 26.0 },st.button,.ResourceEvent { reference,name: "add",data: heme.schema.Value.pack(heme.MATERIAL_VALUE,item.material) })
+            }
+        }
+    }
+}

@@ -1,0 +1,107 @@
+namespace heme.schema
+
+pub fn number_stamp(cell: u64,i: u64,frame: heme.runtime.Frame) -> u64 { frame.cells[cell].numbers[i].to_bits() }
+priv fn flag_stamp(cell: u64,i: u64,frame: heme.runtime.Frame) -> u64 { frame.cells[cell].integers[i] }
+priv fn flag(cell: u64,i: u64,frame: heme.runtime.Frame) -> Value { bool_value(flag_stamp(cell,i,frame) != 0) }
+priv fn set_flag(cell: u64,i: u64,mut frame: heme.runtime.Frame,value: Value) -> bool {
+    let enabled = value.decode<bool>() ?? return false
+    frame.cells[cell].integers[i] = if enabled { 1 } else { 0 }
+    frame.cells[cell].revision += 1
+    true
+}
+
+pub struct Accessor {
+    pub members: Vec<Field> = []
+    pub inline_members: bool = true
+    pub related: Vec<str> = []
+    pub accepts: Option<fn(u64,u64,heme.runtime.Frame,Value) -> bool> = .None
+    pub text_choices: Option<fn(u64,u64,heme.runtime.Frame) -> Vec<(str,str)>> = .None
+    pub key: str
+    pub get: Option<fn(u64,u64,heme.runtime.Frame) -> Value> = .None
+    pub set: Option<fn(u64,u64,mut heme.runtime.Frame,Value) -> bool> = .None
+    pub version: Option<fn(u64,u64,heme.runtime.Frame) -> u64> = .None
+}
+
+pub fn properties<T: Inspect>(overrides: [Accessor] = [],types: [Type] = []) -> Vec<Property> {
+    let result = fields_from(Inspect.hints<T>(),overrides)
+    for prop in mut result {
+        for contract in types {
+            if contract.id != prop.input.field.type_id && contract.source != prop.input.field.type_id { continue }
+            if !prop.input.members.is_empty() {
+                prop.input.field.type_id = contract.id.clone()
+                prop.input.field.display = contract.display.over(prop.input.field.display)
+                prop.input.columns = std.num.max(1u64,std.num.min(prop.input.field.display.columns,prop.input.members.len()))
+                break
+            }
+            let input = contract.compound(prop.input.field)
+            input.related = prop.input.related.clone()
+            input.inline_members = prop.input.inline_members
+            prop.input = move input
+            break
+        }
+    }
+    result
+}
+
+pub fn fields_from(hints: [Hint],overrides: [Accessor]) -> Vec<Property> {
+    let result: Vec<Property> = []
+    for h in hints {
+        let field = h.bind(heme.signal_input,heme.set_signal_input,.Some(number_stamp))
+        if h.type_id == BOOL_VALUE {
+            field.read = flag
+            field.write = set_flag
+            field.version = .Some(flag_stamp)
+        }
+        if h.type_id == TEXT_VALUE {
+            field.read = heme.read_label
+            field.write = heme.write_label
+            field.version = .None
+        }
+        let members: Vec<Field> = []
+        let related: Vec<str> = []
+        let inline_members = true
+        let configured = !h.custom
+        for hook in overrides {
+            if hook.key != h.key { continue }
+            members = hook.members.clone()
+            related = hook.related.clone()
+            inline_members = hook.inline_members
+            field.accepts = hook.accepts
+            field.text_choices = hook.text_choices
+            if hook.get is .Some(getter) {
+                field.read = getter
+                field.version = .None
+            }
+            if hook.set is .Some(setter) { field.write = setter }
+            if hook.version.is_some() { field.version = hook.version }
+            configured = !h.custom || (hook.get.is_some() && (h.readonly || hook.set.is_some()))
+            break
+        }
+        if !configured { continue }
+        if h.readonly { field.write = heme.reject_output }
+        result.push(Property { label: h.label.clone(),input: Input { field,members,related,inline_members,columns: std.num.max(1u64,h.display.columns) } })
+    }
+    result
+}
+
+// Dynamic schemas and compile-time derivation share the same construction path.
+pub fn Hint.bind(h: Hint,read: fn(u64,u64,heme.runtime.Frame) -> Value,
+    write: fn(u64,u64,mut heme.runtime.Frame,Value) -> bool,
+    version: Option<fn(u64,u64,heme.runtime.Frame) -> u64> = .None,
+    accepts: Option<fn(u64,u64,heme.runtime.Frame,Value) -> bool> = .None,
+    text_choices: Option<fn(u64,u64,heme.runtime.Frame) -> Vec<(str,str)>> = .None) -> Field {
+    Field { display: h.display.clone(),key: h.key.clone(),label: h.label.clone(),role: h.role.clone(),hidden: h.hidden.clone(),group: h.group.clone(),type_id: h.type_id.clone(),
+        min: h.min,max: h.max,step: h.step,integer: h.integer,read_only: h.readonly,choices: h.choices.clone(),
+        context: h.slot,read,write: if h.readonly { heme.reject_output } else { write },version,
+        nullable: h.nullable,span: h.span,monitor: h.monitor,accepts,text_choices }
+}
+
+pub fn bound_properties<T: Inspect>(read: fn(u64,u64,heme.runtime.Frame) -> Value,
+    write: fn(u64,u64,mut heme.runtime.Frame,Value) -> bool) -> Vec<Property> {
+    [Property { label: h.label.clone(),input: Input { field: h.bind(read,write) } } for h in Inspect.hints<T>()]
+}
+
+pub fn Type.components(contract: Type,read: fn(u64,u64,heme.runtime.Frame) -> Value,
+    write: fn(u64,u64,mut heme.runtime.Frame,Value) -> bool) -> Vec<Field> {
+    [hint.bind(read,write) for hint in contract.members]
+}

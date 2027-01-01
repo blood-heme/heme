@@ -1,0 +1,81 @@
+namespace heme.editor
+
+pub fn property_editor(s: State, node: Node, index: u64, mut v: ui.View<Msg>, st: Styles, width_hint: f32 = 0.0) {
+    let property = node.properties[index]
+    let whole = FieldRef { node: node.id, part: .Value(index) }
+    let plain = v.style(ui.Style { corners: .Sharp })
+    let style = drop_style(s, whole, mut v, plain)
+    let display = s.catalog.presentation(property.input.field)
+    let descriptor = field_editor(s,whole,property.input.value_type())
+    let compound = !property.input.members.is_empty() && descriptor.is_none()
+    v.col("property-$index", ui.Box { gap: 5.0, style }) { mut v =>
+        v.row("heading", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            v.text("label", display_label(property.label,display), st.text)
+            drag_field_label(whole, mut v)
+            v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+            if compound { binding_handle(s,whole,mut v,st) }
+            else if descriptor is .Some(info) && info.compound { binding_handle(s, whole, mut v, st) }
+            v.text("type", s.catalog.type_label(property.input.field.type_id), st.muted)
+        }
+        if !display.description.is_empty() { v.text("description",display.description,st.muted) }
+        if property.input.field.monitor {
+            binding_handle(s,whole,mut v,st)
+            inspection_view(s,inspect_probe(s,.Field(whole)),mut v,st)
+        }
+        else if descriptor is .Some(info) { let draw = info.draw; draw(s, whole, mut v, st) }
+        else if !compound { draw_builtin_leaf(s, whole, mut v, st) }
+        if property.input.inline_members || compound { draw_members(s, node, index, mut v, st, width_hint) }
+    }
+}
+priv fn draw_members(s: State, node: Node, index: u64, mut v: ui.View<Msg>, st: Styles, width_hint: f32) {
+    let input = node.properties[index].input
+    let columns = std.num.max(1u64, input.columns)
+    v.col("members", ui.Box { gap: 6.0 }) { mut v =>
+        let rows = member_rows(input)
+        for row in 0..rows.len() {
+            v.row("row-$row", ui.Box { gap: 6.0, align: .End }) { mut v =>
+                for member in rows[row] {
+                    let field = input.members[member]
+                    let span = std.num.min(columns, field.span)
+                    let reference = FieldRef { node: node.id, part: .Member { property: index, member } }
+                    let available = if width_hint > 0.0 { width_hint } else { panel_sizes(s, v.width(), v.height()).inspector-18.0 }
+                    let width = (available-6.0*(columns-1).to_f32())*span.to_f32()/columns.to_f32()+6.0*(span-1).to_f32()
+                    v.col("member-$member", ui.Box { w: .Fixed { pt: width }, gap: 3.0 }) { mut v =>
+                        v.row("heading", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+                            v.text("label", display_label(field.label,s.catalog.presentation(field)), st.muted)
+                            drag_field_label(reference, mut v)
+                            v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+                            v.text("type", s.catalog.type_label(field.type_id), st.muted)
+                        }
+                        if !field.display.description.is_empty() { v.text("description",field.display.description,st.muted) }
+                        if field_editor(s,reference,field.type_id) is .Some(info) { let draw = info.draw; draw(s, reference, mut v, st) }
+                        else { draw_builtin_leaf(s, reference, mut v, st) }
+                    }
+
+                }
+            }
+        }
+    }
+}
+
+pub fn member_rows(input: heme.schema.Input) -> Vec<Vec<u64>> {
+    let rows: Vec<Vec<u64>> = []
+    let row: Vec<u64> = []
+    let used: u64 = 0
+    let columns = std.num.max(1u64, input.columns)
+    for i in 0..input.members.len() {
+        if input.members[i].hidden_in("inspector") { continue }
+        let span = std.num.min(columns, input.members[i].span)
+        if used > 0 && used+span > columns { rows.push(row.clone()); row.clear(); used = 0 }
+        row.push(i)
+        used += span
+        if used >= columns { rows.push(row.clone()); row.clear(); used = 0 }
+    }
+    if !row.is_empty() { rows.push(row) }
+    rows
+}
+pub fn member_row(input: heme.schema.Input, target: u64) -> u64 {
+    let rows = member_rows(input)
+    for i in 0..rows.len() { if rows[i].contains(target) { return i } }
+    0
+}

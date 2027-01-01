@@ -1,0 +1,76 @@
+namespace heme
+
+pub const RENDERABLE_VALUE: str = "heme.renderable"
+pub const MESH_VALUE: str = "heme.mesh"
+pub const INSTANCE_NODE: str = "heme.mesh_instance"
+
+// Each implementation supplies its own attachment policy to the shared input.
+@derive(Copy, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.renderable", label: "Renderable", opaque: true)
+pub struct Renderable { pub cell: u64, pub association: schema.Association }
+pub fn Renderable.output(value: Renderable, name: str) -> schema.Port {
+    schema.Port { name: name.clone(), input: false, kind: RENDERABLE_VALUE, type_label: "Renderable", color: 0x9da4d2,
+        cell: value.cell, exclusive: true, association: .Some(value.association) }
+}
+pub fn Sprite2D.renderable(sprite: Sprite2D) -> Renderable {
+    Renderable { cell: sprite.cell, association: schema.Association { connect: attach_sprite, disconnect: detach_sprite } }
+}
+@derive(Copy)
+pub struct MeshInstance { pub cell: u64 }
+pub fn MeshInstance.new(renderer: Renderer2D, mesh: Primitive) -> MeshInstance needs { runtime.Session } {
+    let cell = object_cell(renderer, 10)
+    runtime.Session.set_index(cell, 6, mesh.cell+1)
+    MeshInstance { cell }
+}
+pub fn MeshInstance.renderable(instance: MeshInstance) -> Renderable {
+    Renderable { cell: instance.cell, association: schema.Association { connect: attach_object, disconnect: detach_object } }
+}
+pub fn attach_mesh(source: u64, target: u64, mut frame: runtime.Frame) { frame.cells[target].integers[6] = source+1 }
+pub fn detach_mesh(_source: u64, target: u64, mut frame: runtime.Frame) { frame.cells[target].integers[6] = 0 }
+
+// A mesh references procedural geometry only. Instance state owns its transform and material.
+pub fn resolve_geometry(obj: runtime.Cell, frame: runtime.Frame) -> Option<runtime.Cell> {
+    if obj.integers[0] != 10 { return .Some(obj) }
+    let mesh = obj.integers[6]
+    if mesh == 0 || mesh > frame.cells.len() { return .None }
+    let resolved = obj
+    resolved.integers[0] = frame.cells[mesh-1].integers[0]
+    .Some(resolved)
+}
+
+pub fn Renderable.attach(item: Renderable,renderer: Renderer2D,mut frame: runtime.Frame) {
+    let connect = item.association.connect
+    connect(item.cell,renderer.cell,mut frame)
+}
+
+pub fn Text2D.renderable(text: Text2D) -> Renderable {
+    Renderable { cell: text.cell,association: schema.Association { connect: attach_sprite,disconnect: detach_sprite } }
+}
+
+pub fn attach_sprite(source: u64,destination: u64, mut frame: runtime.Frame) {
+    detach_sprite(source,destination,mut frame)
+    frame.cells[source].integers[1] = destination
+    frame.cells[source].integers[3] = std.u64.MAX
+    let head = frame.cells[destination].integers[2]
+    if head == std.u64.MAX { frame.cells[destination].integers[2] = source; return }
+    let tail = head
+    while frame.cells[tail].integers[3] != std.u64.MAX { tail = frame.cells[tail].integers[3] }
+    frame.cells[tail].integers[3] = source
+}
+
+pub fn detach_sprite(source: u64,_destination: u64, mut frame: runtime.Frame) {
+    let renderer = frame.cells[source].integers[1]
+    if renderer == schema.ROOT { return }
+    let cursor = frame.cells[renderer].integers[2]
+    let previous = std.u64.MAX
+    while cursor != std.u64.MAX {
+        let next = frame.cells[cursor].integers[3]
+        if cursor == source {
+            if previous == std.u64.MAX { frame.cells[renderer].integers[2] = next }
+            else { frame.cells[previous].integers[3] = next }
+            break
+        }
+        previous = cursor
+        cursor = next
+    }
+}

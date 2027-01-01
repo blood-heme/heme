@@ -1,0 +1,28 @@
+namespace heme.editor
+
+pub fn run_editor(catalog: Catalog) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, heme.metal.Host, std.Unsafe, heme.runtime.Storage, GestureHost, FileHost, MenuHost, heme.modules.Native, heme.schema.Constructors, ValueEffects } {
+    let executable = std.sys.Process.self_path() ?? ""
+    let binary_dir = std.path.parent(executable) ?? "."
+    let bundled = std.path.join(binary_dir, "../Resources/sprite.png")
+    let state = State.new()
+    state.catalog = catalog.clone()
+    state.base_catalog = catalog.clone()
+    if std.sys.Fs.exists(bundled) ?? false { state.preview.asset_root = std.path.join(binary_dir, "../Resources") }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        match read_globals("$home/Library/Application Support/HEME/modules.json",std.path.normalize(std.path.join(binary_dir,"../Resources/Modules"))) {
+            .Ok(globals) => { state.globals = globals.clone(); refresh_project_modules(mut state) },
+            .Err(error) => state.report(.Error, error)
+        }
+    }
+    if std.sys.Env.var("HEME_SMOKE_PREVIEW").is_none() && std.sys.Env.var("HOME") is .Some(home) {
+        state.globals.recent = read_recent("$home/Library/Application Support/HEME/recent.json",std.sys.Env.var("PWD") ?? "")
+    }
+    let arguments = std.os.args()
+    if arguments.len() == 2 && arguments[0] == "--smoke-blood-scripts" { return smoke_blood_scripts(arguments[1],state.globals) }
+    if !arguments.is_empty() && (arguments[0].ends_with(".heme") || (std.sys.Fs.exists("${arguments[0]}/project.heme") ?? false)) {
+        open_document(mut state,arguments[0])
+    } else if arguments.is_empty() || arguments[0].starts_with("-psn_") {
+        restore_recent(mut state)
+    }
+    desktop(mut state)
+}

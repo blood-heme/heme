@@ -1,0 +1,97 @@
+namespace heme.editor
+
+pub struct TextureResource { pub texture: heme.Texture2D, pub name: str }
+@derive(std.Json)
+priv struct SavedTexture { pub cell: u64, pub name: str }
+pub fn snapshot_textures(s: State) -> heme.schema.Value { heme.schema.Value.pack("heme.texture2d.resources", [SavedTexture { cell: r.texture.cell, name: r.name.clone() } for r in s.textures]) }
+pub fn restore_textures(mut s: State, data: heme.schema.Value) { if data.decode<Vec<SavedTexture>>() is .Some(items) { s.textures = [TextureResource { texture: heme.Texture2D { cell: r.cell }, name: r.name.clone() } for r in items] } }
+
+pub fn texture_resource(s: State, cell: u64) -> Option<TextureResource> {
+    for resource in s.textures { if resource.texture.cell == cell { return .Some(resource.clone()) } }
+    .None
+}
+
+pub fn field_texture(s: State, reference: FieldRef) -> Option<heme.Texture2D> {
+    let value = read_field(s, reference)?.decode<heme.schema.TextureValue>()?
+    if texture_resource(s, value.cell).is_none() { return .None }
+    .Some(heme.Texture2D { cell: value.cell })
+}
+
+pub fn texture_users(s: State, texture: heme.Texture2D) -> u64 {
+    let count: u64 = 0
+    for item in s.materials {
+        for id in item.material.samplers(s.preview.graph.frame).slots { if id == texture.cell+1 { count += 1 } }
+    }
+    for node in s.nodes {
+        for reference in node_fields(node) {
+            if read_field(s,reference) is .Some(array) && array.type_id == heme.SAMPLERS_VALUE && array.decode<heme.Samplers>() is .Some(list) {
+                for i in 1..std.num.max(1u64,list.slots.len()) { if list.slots[i] == texture.cell+1 { count += 1 } }
+            }
+            if read_field(s, reference) is .Some(value) && value.type_id == TEXTURE2D_VALUE && value.decode<heme.schema.TextureValue>() is .Some(resource) && resource.cell == texture.cell { count += 1 }
+        }
+    }
+    count
+}
+
+pub fn texture_name(s: State, base: str) -> str {
+    let name = base.clone()
+    let number: u64 = 2
+    while (s.textures.any { resource => resource.name == name }) { name = "$base $number"; number += 1 }
+    name
+}
+
+pub fn create_texture(mut s: State, name: str, path: str, asset: heme.png.TextureData) -> Option<heme.Texture2D> needs { std.Unsafe, heme.runtime.Storage } {
+    let arena = heme.runtime.Storage.allocate(heme.runtime.storage_size())
+    assert arena != 0
+    defer heme.runtime.Storage.release(arena)
+    s.preview.graph.store(arena)
+    defer heme.runtime.dispose(arena)
+    let texture = provide { heme.runtime.Live(arena) } { heme.Texture2D.png(path) }
+    s.preview.capture(arena)
+    texture.set_pixels(mut s.preview.graph.frame, asset.texture, asset.pixels)
+    let label = texture_name(s, name)
+    s.textures.push(TextureResource { texture, name: label })
+    .Some(texture)
+}
+
+pub fn copy_texture(mut s: State, reference: FieldRef) needs { std.Unsafe, heme.runtime.Storage } {
+    let source = field_texture(s, reference) ?? return
+    let resource = texture_resource(s, source.cell) ?? return
+    let cell = s.preview.graph.frame.cells[source.cell]
+    let size = heme.types.Texture { width: cell.integers[0].to_u32(), height: cell.integers[1].to_u32() }
+    let pixels = s.preview.graph.frame.texels[cell.integers[3]..cell.integers[3]+cell.integers[0]*cell.integers[1]].to_vec()
+    let texture = create_texture(mut s, "${resource.name} Copy", resource.texture.source(s.preview.graph.frame), heme.png.TextureData { texture: size, pixels }) ?? return
+    let _ = write_field(mut s, reference, texture_value(texture))
+}
+
+pub fn open_texture(mut s: State, reference: FieldRef, replace: bool) needs { std.Unsafe, heme.runtime.Storage, std.sys.Fs, FilePicker } {
+    let path = FilePicker.open_texture() ?? return
+    let asset = decode_texture(mut s, path) ?? return
+    if replace {
+        let texture = field_texture(s, reference) ?? return
+        texture.set_pixels(mut s.preview.graph.frame, asset.texture, asset.pixels)
+        let _ = texture.set_source(mut s.preview.graph.frame, path)
+    } else {
+        let parts = path.split("/")
+        let name = parts[parts.len()-1].clone()
+        let texture = create_texture(mut s, name, path, asset) ?? return
+        let _ = write_field(mut s, reference, texture_value(texture))
+    }
+    s.preview.render()
+}
+
+pub fn decode_texture(mut s: State, path: str) -> Option<heme.png.TextureData> needs { std.sys.Fs } {
+    let resolved = if path.starts_with("/") { path.clone() } else { std.path.join(s.preview.asset_root, path) }
+    let bytes = std.sys.Fs.read(resolved) catch { std.sys.IoError { .. } => { s.report(.Error, "Cannot open texture."); return .None } }
+    let asset = heme.png.decode(bytes) catch { error => { s.report(.Error, "Invalid PNG: $error"); return .None } }
+    .Some(asset.clone())
+}
+
+pub fn replace_texture_resource(mut s: State, cell: u64) needs { std.sys.Fs, FilePicker } {
+    let resource = texture_resource(s, cell) ?? return
+    let path = FilePicker.open_texture() ?? return
+    let asset = decode_texture(mut s, path) ?? return
+    resource.texture.set_pixels(mut s.preview.graph.frame, asset.texture, asset.pixels)
+    let _ = resource.texture.set_source(mut s.preview.graph.frame, path)
+    s.preview.render()
+}

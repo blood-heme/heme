@@ -1,0 +1,64 @@
+namespace heme.editor
+
+@derive(Copy, Eq, Hash)
+pub enum FieldPart { Member { property: u64, member: u64 }, Value(u64), Component { property: u64, component: u64 }, Target(u64), Channel { property: u64, channel: u32 }, Name, Image }
+@derive(Copy, Eq, Hash)
+pub struct FieldRef { pub node: u64, pub part: FieldPart }
+
+pub fn FieldPart.property(part: FieldPart) -> Option<u64> {
+    match part { .Member { property, .. } => .Some(property), .Value(i) => .Some(i), .Component { property, .. } => .Some(property), .Target(i) => .Some(i), .Channel { property, .. } => .Some(property), _ => .None }
+}
+pub fn canonical_field(s: State, reference: FieldRef) -> FieldRef {
+    let index = find_node(s.nodes, reference.node)
+    if index == ROOT || s.nodes[index].unavailable { return reference }
+    let node = s.nodes[find_node(s.nodes, reference.node)]
+    if reference.part is .Image {
+        for i in 0..node.properties.len() { if node.properties[i].input.field.key == "texture" { return FieldRef { part: .Value(i), ..reference } } }
+    }
+    let property = reference.part.property() ?? return reference
+    let input = node.properties[property].input
+    if reference.part is .Component { component, .. } {
+        let seen: u64 = 0
+        for i in 0..input.members.len() { if input.members[i].type_id == NUMBER_VALUE { if seen == component { return FieldRef { part: .Member { property, member: i }, ..reference } }; seen += 1 } }
+    }
+    if reference.part is .Target(_) { for i in 0..input.members.len() { if input.members[i].key == "target" { return FieldRef { part: .Member { property, member: i }, ..reference } } } }
+    if reference.part is .Channel { channel, .. } {
+        // A packed color without channel fields can only be bound as a whole.
+        let member = channel.to_u64()
+        if member >= input.members.len() || input.members[member].type_id != NUMBER_VALUE {
+            return FieldRef { part: .Value(property), ..reference }
+        }
+        return FieldRef { part: .Member { property, member }, ..reference }
+    }
+    reference
+}
+pub fn fields_overlap(a: FieldRef, b: FieldRef) -> bool {
+    if a.node != b.node { return false }
+    if a.part == b.part { return true }
+    a.part.property().is_some() && a.part.property() == b.part.property() && (a.part is .Value(_) || b.part is .Value(_))
+}
+pub fn read_field(s: State, reference: FieldRef) -> Option<heme.schema.Value> {
+    let index = find_node(s.nodes, reference.node)
+    if index == ROOT { return .None }
+    if reference.part is .Name { return .Some(text_value(s.nodes[index].name)) }
+    let field = extension_field(s, reference)?
+    let read = field.read
+    .Some(read(s.nodes[index].cell, field.context, s.preview.graph.frame).clone())
+}
+pub fn field_name(s: State, reference: FieldRef) -> str {
+    let node = s.nodes[find_node(s.nodes, reference.node)]
+    if reference.part is .Name { return "${node.name}.Name" }
+    let field = extension_field(s, reference) ?? return node.name.clone()
+    if reference.part is .Member { property, .. } { return "${node.name}.${node.properties[property].label}.${field.label}" }
+    "${node.name}.${field.label}"
+}
+pub fn node_fields(node: Node) -> Vec<FieldRef> {
+    if node.unavailable { return [] }
+    let fields: Vec<FieldRef> = []
+    if node.name_type.is_some() { fields.push(FieldRef { node: node.id, part: .Name }) }
+    for i in 0..node.properties.len() {
+        fields.push(FieldRef { node: node.id, part: .Value(i) })
+        for member in 0..node.properties[i].input.members.len() { fields.push(FieldRef { node: node.id, part: .Member { property: i, member } }) }
+    }
+    fields
+}

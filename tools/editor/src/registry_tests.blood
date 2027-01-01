@@ -1,0 +1,40 @@
+namespace heme.editor
+
+priv fn wrap_sample(value: heme.schema.Value) -> Option<heme.schema.Value> {
+    .Some(heme.schema.Value.pack("test.sample",value.number()?))
+}
+
+test "bound conversion runs without the registry after setup" {
+    let types: Vec<heme.schema.Type> = [heme.schema.Type { id: "test.sample",label: "Sample",
+        conversions: [heme.schema.Conversion { other: NUMBER_VALUE,incoming: true,explicit: true,convert: wrap_sample }] }]
+    assert heme.schema.resolve_conversion(NUMBER_VALUE,"test.sample",types).is_none()
+    let .Some(op) = heme.schema.resolve_conversion(NUMBER_VALUE,"test.sample",types,true) else { assert false; return }
+    types.clear()
+    for i in 0..3 {
+        let value = number_value(i.to_f64())
+        assert op.apply(value,"test.sample") == wrap_sample(value)
+    }
+}
+
+test "player executes live links after releasing all registration data" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let registry = heme.schema.Registry.new()
+        heme.Timer.register(mut registry)
+        let frame = heme.runtime.Frame { sdk: heme.sdk.host(), delta: 0.0,cells: [heme.runtime.Cell {},heme.runtime.Cell {}],pixels: [],texels: [] }
+        frame.cells[1].numbers[0] = 1.0
+        let program = heme.scene.Program { window: ROOT,samplers: [],
+            nodes: [heme.scene.Node { id: 1,kind: heme.TIMER_NODE,cell: 0 },heme.scene.Node { id: 2,kind: heme.TIMER_NODE,cell: 1 }],
+            bindings: [heme.scene.Binding { source: heme.scene.Field { node: 1,property: "elapsed" },
+                target: heme.scene.Field { node: 2,property: "rate" } }] }
+        let player = heme.scene.build_player(registry,program,frame,[],[])
+        registry.types.clear()
+        registry.values.clear()
+        assert player.program.nodes.is_empty() && player.program.bindings.is_empty()
+        for rate in [30.0f64,60.0,240.0] {
+            frame.cells[0].numbers[2] = rate
+            let _ = heme.scene.prepare_player(player,mut frame)
+            assert frame.cells[1].numbers[0] == 1.0/std.num.min(rate,120.0)
+        }
+        player.dispose(mut frame)
+    }
+}

@@ -1,0 +1,184 @@
+namespace heme.editor
+
+pub fn register_scripts(mut catalog: Catalog) {
+    let _ = catalog.register_resource(ResourceType {
+        id: heme.script.LIBRARY,label: "Script",items: script_items,draw: script_inspector,
+        value: script_value,on_event: script_event,create: .Some(new_script),snapshot: .Some(snapshot_scripts),
+        tile: .Some(script_tile),delete: .Some(delete_script),referenced: .Some(script_used) })
+}
+
+priv fn snapshot_scripts(s: State) -> heme.schema.Value {
+    heme.schema.Value.pack(heme.script.LIBRARY,s.preview.graph.frame.scripts)
+}
+
+priv fn script_items(s: State) -> Vec<ResourceItem> {
+    let items: Vec<ResourceItem> = []
+    for i in 0..s.preview.graph.frame.scripts.len() {
+        let item = s.preview.graph.frame.scripts[i]
+        let node = s.catalog.node(item.kind) ?? continue
+        let lang = node.script ?? continue
+        items.push(ResourceItem { key: i,name: item.name.clone(),detail: lang.label.clone() })
+    }
+    items
+}
+
+priv fn script_value(s: State, id: u64) -> Option<heme.schema.Value> {
+    let item = s.preview.graph.frame.scripts.get_cloned(id)?
+    .Some(heme.schema.Value.pack(item.kind,id))
+}
+
+priv fn script_tile(_s: State, _id: u64, size: f32, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { font: ui.Font.sized(size*0.32,ui.FACE_SEMIBOLD),color: .Some(ink(0x86d4ef)) })
+    v.text("script","{ }",style)
+}
+
+priv fn script_used(data: ProjectData, id: u64) -> bool {
+    let library = heme.script.library(data.resources)
+    for node in data.nodes {
+        if id < library.len() && library[id].provided.contains(node.kind) { return true }
+        if node.cell >= data.cells.len() { continue }
+        let item = data.cells[node.cell]
+        if item.integers.len() == 16 && item.integers[14] == heme.script.TAG && item.integers[0] == id+1 { return true }
+    }
+    false
+}
+
+priv fn delete_script(mut s: State, id: u64) -> bool {
+    if id >= s.preview.graph.frame.scripts.len() || script_used(snapshot_project(s,false),id) { return false }
+    s.preview.graph.frame.scripts[id] = heme.script.Asset { name: "",kind: "",source: "",slots: [] }
+    refresh_interface(mut s)
+    true
+}
+
+priv fn add_script(mut s: State, kind: str, lang: heme.script.Language) -> Option<u64> {
+    let inspect = lang.inspect
+    let id = s.preview.graph.frame.scripts.len()
+    let source = lang.example.replace("__ASSET_ID__","${id+1}")
+    let result = inspect(source)
+    if result is .Err(reason) { s.report(.Error,reason.clone()); return .None }
+    let .Ok(slots) = result else { return .None }
+    s.preview.graph.frame.scripts.push(heme.script.Asset { name: "${lang.label} Script ${id+1}",kind: kind.clone(),source: source.clone(),slots: slots.clone() })
+    .Some(id)
+}
+
+priv fn new_script(mut s: State) -> Option<u64> {
+    for node in s.catalog.nodes.clone() {
+        let lang = node.script ?? continue
+        let id = add_script(mut s,node.id,lang)?
+        refresh_interface(mut s)
+        return .Some(id)
+    }
+    .None
+}
+
+pub fn script_command(mut s: State, command: str) {
+    let node = s.nodes[find_node(s.nodes,s.selected)].clone()
+    let descriptor = s.catalog.node(node.kind) ?? return
+    let lang = descriptor.script ?? return
+    if command == "script.compile" && !lang.compiler.is_empty() { s.build_command = .Some(lang.compiler.clone()); return }
+    let id = ROOT
+    if command == "script.new" { id = add_script(mut s,node.kind,lang) ?? return }
+    else {
+        for i in 0..s.preview.graph.frame.scripts.len() {
+            if command == "script.$i" && s.preview.graph.frame.scripts[i].kind == node.kind { id = i; break }
+        }
+    }
+    if id == ROOT { return }
+    if s.preview.graph.frame.cells[node.cell].integers[0] == id+1 { s.edit_script = .Some(id); return }
+    let data = snapshot_project(s)
+    data.cells[node.cell].integers[0] = id+1
+    data.cells[node.cell].integers[2] = 0
+    refresh_saved_interface(mut s,data)
+}
+
+priv fn script_inspector(s: State, id: u64, mut v: ui.View<Msg>, st: Styles) {
+    let selected = s.resource_selection ?? return
+    let item = s.preview.graph.frame.scripts.get_cloned(id) ?? return
+    let node = s.catalog.node(item.kind) ?? return
+    heading(mut v,"kind",node.label)
+    v.field("name","Script name",item.name,ui.FieldSpec { h: .Fixed { pt: 28.0 },style: st.field }) { move text =>
+        .ResourceEvent { reference: selected,name: "rename",data: text_value(text) }
+    }
+    v.button_box("edit","Edit source…",.Fill,.Fixed { pt: 30.0 },st.active,
+        .ResourceEvent { reference: selected,name: "edit",data: text_value("") })
+    if node.script is .Some(language) && !language.compiler.is_empty() {
+        v.button_box("compile","Compile & Enable ${language.label}…",.Fill,.Fixed { pt: 30.0 },st.active,
+            .ResourceEvent { reference: selected,name: "compile",data: text_value("") })
+    }
+    if !item.provided.is_empty() {
+        heading(mut v,"exports","Registered nodes")
+        for kind in item.provided {
+            if s.catalog.node(kind) is .Some(info) && info.source_asset == .Some(id) {
+                v.button_box("node-$kind","+ ${info.label}",.Fill,.Fixed { pt: 28.0 },st.button,.Add(kind.clone()))
+            } else { v.text("node-$kind",kind,st.muted) }
+        }
+    }
+    for role in ["properties","inputs","outputs","state"] {
+        if !(item.slots.any { slot => slot.role == role }) { continue }
+        heading(mut v,role,role)
+        for slot in item.slots {
+            if slot.role == role { v.text(slot.name,"${slot.name}  ·  ${s.catalog.type_label(slot.initial.type_id)}",st.muted) }
+        }
+    }
+}
+
+priv fn script_event(mut s: State, id: u64, name: str, data: heme.schema.Value) {
+    if name == "create" {
+        let node = s.catalog.nodes.get_cloned(id) ?? return
+        let lang = node.script ?? return
+        let key = add_script(mut s,node.id,lang) ?? return
+        refresh_interface(mut s)
+        for catalog in 0..s.catalog.resources.len() {
+            if s.catalog.resources[catalog].id == heme.script.LIBRARY { select_resource(mut s,ResourceRef { catalog,key }); break }
+        }
+        s.project.dirty = true
+        return
+    }
+    if id >= s.preview.graph.frame.scripts.len() { return }
+    if name == "compile" {
+        let node = s.catalog.node(s.preview.graph.frame.scripts[id].kind) ?? return
+        let lang = node.script ?? return
+        if !lang.compiler.is_empty() { s.build_command = .Some(lang.compiler.clone()) }
+        return
+    }
+    if name == "edit" { s.edit_script = .Some(id) }
+    if name == "rename" {
+        let label = data.text() ?? return
+        s.preview.graph.frame.scripts[id].name = label.clone()
+        s.project.dirty = true
+    }
+}
+
+pub fn edit_script(mut s: State, id: u64) needs { FileHost } {
+    let item = s.preview.graph.frame.scripts.get_cloned(id) ?? return
+    let node = s.catalog.node(item.kind) ?? return
+    let lang = node.script ?? return
+    let inspect = lang.inspect
+    let source = item.source.clone()
+    let hint = "${lang.label} · ${item.name}   —   Changes apply to every instance of this script."
+    loop {
+        let length = FileHost.script(std.bytes.of_str(source),std.bytes.of_str(hint))
+        if length == 0 { return }
+        let bytes = Vec.filled(length,0u8)
+        if FileHost.shader_result(mut bytes) != length { return }
+        source = std.text.from_utf8(bytes) ?? return
+        let result = inspect(source)
+        if result is .Err(reason) { hint = reason.clone(); continue }
+        let .Ok(slots) = result else { return }
+        checkpoint(mut s)
+        let selected = s.resource_selection
+        let data = snapshot_project(s)
+        let scripts = s.preview.graph.frame.scripts.clone()
+        if source != item.source { scripts[id].provided.clear() }
+        scripts[id].source = source.clone()
+        scripts[id].slots = slots.clone()
+        for resource in mut data.resources {
+            if resource.kind == heme.script.LIBRARY { resource.data = heme.schema.Value.pack(heme.script.LIBRARY,scripts) }
+        }
+        refresh_saved_interface(mut s,data)
+        if selected is .Some(reference) { select_resource(mut s,reference) }
+        if !lang.compiler.is_empty() { s.report(.Notice,"Updated ${item.name}. Compile to enable changes.") }
+        else { s.report(.Notice,"Updated ${item.name}.") }
+        return
+    }
+}

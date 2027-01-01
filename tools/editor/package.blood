@@ -1,0 +1,16 @@
+Package {
+    name: "heme.editor"
+    version: "0.1.0"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["malloc", "free", "heme_editor_gestures_*", "heme_editor_files_*", "heme_editor_menu_*"]
+        macos: Link { c_sources: ["native/gestures.m", "native/files.m", "native/fonts.m", "native/menu.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "AVFoundation", "CoreText", "CoreGraphics"] }
+    }
+    deps: [
+        Dep { name: "heme.metal", source: .Path { path: "../../modules/metal" }, allow_ffi: true },
+        Dep { name: "heme.modules", source: .Path { path: "../../modules/native-modules" }, allow_ffi: true },
+        Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true },
+        Dep { name: "heme.png", source: .Path { path: "../../modules/png" }, allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

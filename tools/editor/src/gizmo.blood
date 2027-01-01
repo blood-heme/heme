@@ -1,0 +1,56 @@
+namespace heme.editor
+
+// Geometry and hit testing share the same segment list, in UI points.
+pub struct Gizmo { pub lines: Vec<GizmoLine> = [] }
+pub struct GizmoLine {
+    pub handle: str
+    pub a: ui.canvas.Pt
+    pub b: ui.canvas.Pt
+    pub color: u32
+    pub width: f32
+}
+pub fn Gizmo.line(mut g: Gizmo,handle: str,a: ui.canvas.Pt,b: ui.canvas.Pt,color: u32,width: f32 = 2.0) {
+    g.lines.push(GizmoLine { handle: handle.clone(),a,b,color,width })
+}
+pub fn Gizmo.ring(mut g: Gizmo,handle: str,center: ui.canvas.Pt,radius: f32,color: u32) {
+    let previous = ui.canvas.Pt.new(center.x+radius,center.y)
+    for i in 1..=48 {
+        let angle = i.to_f32()*6.2831853/48.0
+        let point = ui.canvas.Pt.new(center.x+std.f32.cos(angle)*radius,center.y+std.f32.sin(angle)*radius)
+        g.line(handle,previous,point,color)
+        previous = point
+    }
+}
+pub fn Gizmo.hit(g: Gizmo,x: f32,y: f32) -> Option<str> {
+    let result: Option<str> = .None
+    let nearest = 1.0e20f32
+    for line in g.lines {
+        if line.handle.is_empty() { continue }
+        let dx = line.b.x-line.a.x
+        let dy = line.b.y-line.a.y
+        let px = x-line.a.x
+        let py = y-line.a.y
+        let t = std.num.clamp((px*dx+py*dy)/std.num.max(0.001f32,dx*dx+dy*dy),0.0f32,1.0f32)
+        let distance = (px-t*dx)*(px-t*dx)+(py-t*dy)*(py-t*dy)
+        let radius = 5.0+line.width*0.5
+        if distance <= radius*radius && distance <= nearest { nearest = distance; result = .Some(line.handle.clone()) }
+    }
+    result
+}
+pub fn Gizmo.paint(g: Gizmo,mut ctx: ui.canvas.Ctx,active: str) {
+    for line in g.lines {
+        let color = if !active.is_empty() && active == line.handle { 0xffd174u32 } else { line.color }
+        if !line.handle.is_empty() {
+            ctx.line(line.a,line.b,ui.canvas.StrokeStyle { ink: ink(0x15171c),width: line.width+2.0 })
+        }
+        ctx.line(line.a,line.b,ui.canvas.StrokeStyle { ink: ink(color),width: line.width })
+    }
+}
+
+pub fn Gizmo.arrow(mut g: Gizmo,p: ui.canvas.Pt,handle: str,x: f32,y: f32,color: u32,length: f32 = 52.0) {
+    let tip = ui.canvas.Pt.new(p.x+x*length,p.y+y*length)
+    g.line(handle,ui.canvas.Pt.new(p.x+x*10.0,p.y+y*10.0),tip,color,3.0)
+    for sign in [-1.0f32,1.0f32] {
+        g.line(handle,tip,ui.canvas.Pt.new(tip.x-x*9.0+y*sign*5.0,tip.y-y*9.0-x*sign*5.0),color,3.0)
+    }
+}

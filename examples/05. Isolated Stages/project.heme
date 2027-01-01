@@ -1,0 +1,22 @@
+{
+  "library": {
+    "format": 1,
+    "startup": 1,
+    "entries": [
+      {
+        "id": 1,
+        "name": "Main",
+        "alternate": false
+      },
+      {
+        "id": 2,
+        "name": "Orb",
+        "alternate": false
+      }
+    ]
+  },
+  "name": "Isolated Stages",
+  "modules": [],
+  "disabled_modules": [],
+  "alternate": false
+}

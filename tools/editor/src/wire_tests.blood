@@ -1,0 +1,147 @@
+namespace heme.editor
+
+test "wires independently retarget and disconnect spawned properties across save and load" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs,heme.modules.Native } {
+        provide { BuiltinConstructors } {
+            let s = State.new()
+            let _ = new_scene(mut s)
+            switch_scene(mut s,2)
+            add_node(mut s,heme.TIMER_NODE)
+            toggle_property(mut s,FieldRef { node: s.selected,part: .Value(0) })
+            add_node(mut s,heme.TEXT_NODE)
+            let label = s.nodes[find_node(s.nodes,s.selected)].cell
+            toggle_property(mut s,FieldRef { node: s.selected,part: .Value(4) })
+            switch_scene(mut s,1)
+            add_node(mut s,heme.scene.SPAWNER)
+            let spawner = s.selected
+            assert write_field(mut s,FieldRef { node: spawner,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+            let source = Endpoint { node: spawner,port: 3 }
+            assert port_at(s,source).kind == heme.scene.SPAWNER_REF
+            let wires: Vec<u64> = []
+            for id in 2..4 {
+                add_node(mut s,heme.scene.WIRE)
+                let node = s.selected
+                wires.push(node)
+                for port in 0..2 { connect(mut s,source,Endpoint { node,port }) }
+                assert write_field(mut s,FieldRef { node,part: .Value(0) },number_value(1.0))
+                assert write_field(mut s,FieldRef { node,part: .Value(1) },number_value(id.to_f64()))
+                let .Some(field) = extension_field(s,FieldRef { node,part: .Value(4) }) else { assert false; return }
+                let .Some(options) = field.text_choices else { assert false; return }
+                let endpoints = options(s.nodes[find_node(s.nodes,node)].cell,field.context,s.preview.graph.frame)
+                assert endpoints.len() == 4
+                assert write_field(mut s,FieldRef { node,part: .Value(4) },text_value(endpoints[1].0))
+                assert write_field(mut s,FieldRef { node,part: .Value(5) },text_value("Value"))
+            }
+            assert save_folder(mut s,"/wire")
+            open_document(mut s,"/wire")
+            assert s.preview.graph.frame.wires.len() == 2
+            let port = port_at(s,Endpoint { node: spawner,port: 0 }).clone()
+            let .Some(spawn) = port.invoke else { assert false; return }
+            let rate = FieldRef { node: spawner,part: .Value(9) }
+            set_capture(mut s.monitor,.Trace)
+            for i in 1..4 {
+                assert write_field(mut s,rate,number_value(i.to_f64()*10.0))
+                let _ = spawn(0,port.cell,mut s.preview.graph.frame)
+                advance_scenes(mut s,0.2)
+            }
+            let tree = scene_branches(s)
+            assert tree.live == 3 && tree.first[0].lookup(port.cell) == .Some(0u64)
+            assert tree.next[0] == 1 && tree.next[1] == 2 && tree.next[2] == ROOT
+            assert s.children.list[1].graph.frame.cells[label].numbers[3] == 10.0
+            assert s.children.list[2].graph.frame.cells[label].numbers[3] == 10.0
+            assert write_field(mut s,FieldRef { node: wires[0],part: .Value(2) },number_value(0.0))
+            assert write_field(mut s,FieldRef { node: wires[1],part: .Value(0) },number_value(2.0))
+            advance_scenes(mut s,0.2)
+            assert !s.preview.graph.frame.wires[0].active && s.preview.graph.frame.wires[1].active
+            assert (s.monitor.stream.events.any { event => event.kind == .Connected })
+            assert (s.monitor.stream.events.any { event => event.kind == .Disconnected })
+            assert (s.monitor.stream.events.any { event => event.kind == .Binding && event.sender.is_some() && event.instance.ticket == 3 })
+            assert s.children.list[1].graph.frame.cells[label].numbers[3] == 10.0
+            assert s.children.list[2].graph.frame.cells[label].numbers[3] == 20.0
+            assert write_field(mut s,FieldRef { node: spawner,part: .Value(2) },number_value(2.0))
+            assert write_field(mut s,FieldRef { node: spawner,part: .Value(4) },number_value(1.0))
+            advance_scenes(mut s,0.2)
+            let _ = spawn(0,port.cell,mut s.preview.graph.frame)
+            advance_scenes(mut s,0.2)
+            assert !s.preview.graph.frame.wires[1].active
+        }
+    }
+}
+
+test "text draws tinted bitmap glyphs, newlines and numeric placeholders on both paths" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs } {
+        provide { BuiltinConstructors } {
+            let s = State.new()
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+            add_node(mut s,heme.TEXT_NODE)
+            let node = s.selected
+            assert write_field(mut s,FieldRef { node,part: .Value(0) },text_value("A\\n{value}"))
+            assert write_field(mut s,FieldRef { node,part: .Value(4) },number_value(42.0))
+            assert write_field(mut s,FieldRef { node,part: .Value(5) },heme.schema.color_value(0xff778899))
+            s.preview.graph.frame.recording = false
+            s.preview.render()
+            let width = s.preview.window.size(s.preview.graph.frame).width.to_u64()
+            assert s.preview.graph.frame.pixels[16*width+19] == 0xff778899
+            assert s.preview.graph.frame.pixels[16*width+16] != 0xff778899
+            s.preview.graph.frame.recording = true
+            s.preview.render()
+            let words = s.preview.graph.frame.commands
+            assert words[3] == 3 && words[8] == 0xffffffff
+            assert words[13] == 0xff778899
+            assert words[17] == 43.0f32.to_bits()
+            assert words[21] == (heme.glyph(52)&0xfffff).to_u32()
+        }
+    }
+}
+
+test "wire streams events and renderables across spawners without reselecting either copy" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs,heme.modules.Native } {
+        provide { BuiltinConstructors } {
+            let s = State.new()
+            for _i in 0..3 { let _ = new_scene(mut s) }
+            switch_scene(mut s,4)
+            add_node(mut s,heme.WINDOW_NODE)
+            switch_scene(mut s,3)
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.TIMER_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+            add_node(mut s,heme.scene.SPAWNER)
+            assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,4u64))
+            switch_scene(mut s,2)
+            add_node(mut s,heme.TIMER_NODE)
+            add_node(mut s,heme.TEXT_NODE)
+            switch_scene(mut s,1)
+            let ends: Vec<Endpoint> = []
+            for id in 2..4 {
+                add_node(mut s,heme.scene.SPAWNER)
+                let node = s.selected
+                assert write_field(mut s,FieldRef { node,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,id))
+                assert write_field(mut s,FieldRef { node,part: .Value(1) },number_value(1.0))
+                let ports = s.nodes[find_node(s.nodes,node)].ports
+                for i in 0..ports.len() { if ports[i].name == "instances" { ends.push(Endpoint { node,port: i }) } }
+            }
+            let gates: Vec<FieldRef> = []
+            for pair in [("tick","spawn"),("renderable","renderables")] {
+                add_node(mut s,heme.scene.WIRE)
+                let node = s.selected
+                for i in 0..2 { connect(mut s,ends[i],Endpoint { node,port: i }) }
+                assert write_field(mut s,FieldRef { node,part: .Value(4) },text_value(pair.0))
+                assert write_field(mut s,FieldRef { node,part: .Value(5) },text_value(pair.1))
+                gates.push(FieldRef { node,part: .Value(2) })
+            }
+            s.preview.graph.frame.recording = true
+            advance_scenes(mut s,0.1)
+            assert s.preview.graph.frame.wires[0].active && s.preview.graph.frame.wires[1].active
+            assert write_field(mut s,gates[0],number_value(0.0))
+            advance_scenes(mut s,0.1)
+            assert s.children.list[2].loaded
+            assert s.children.list[1].graph.frame.commands[3] == 4
+            assert write_field(mut s,gates[1],number_value(0.0))
+            advance_scenes(mut s,0.1)
+            advance_scenes(mut s,0.1)
+            assert s.children.list.len() == 3
+            assert s.children.list[1].graph.frame.commands[3] == 0
+        }
+    }
+}

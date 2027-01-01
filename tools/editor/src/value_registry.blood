@@ -1,0 +1,54 @@
+namespace heme.editor
+
+pub struct ValueType {
+    pub id: str
+    pub label: str
+    pub describe: Option<fn(State, heme.schema.Value) -> str> = .None
+    pub preview: Option<fn(State, heme.schema.Value, mut ui.View<Msg>)> = .None
+    pub port_summary: Option<fn(State, u64) -> str> = .None
+    pub draw: fn(State, FieldRef, mut ui.View<Msg>, Styles)
+    pub field_id: Option<fn(State, FieldRef) -> Option<ui.Id>> = .None
+    pub compound: bool = false
+    pub prepare: Option<fn(mut State, FieldRef)> = .None
+    pub wheel: Option<fn(mut State, FieldRef, f64)> = .None
+    pub on_event: Option<fn(mut State, FieldRef, str, heme.schema.Value)> = .None
+    pub draw_popup: Option<fn(State, FieldRef, mut ui.View<Msg>, Styles)> = .None
+    pub validate: Option<fn(heme.schema.Value) -> bool> = .None
+}
+
+pub struct ValuePopup { pub reference: FieldRef, pub anchor: ui.Rect }
+
+pub fn Catalog.register_value(mut catalog: Catalog, value: ValueType) -> bool {
+    for existing in catalog.values { if existing.id == value.id { return false } }
+    catalog.values.push(value.clone())
+    true
+}
+
+pub fn Catalog.value_type(catalog: Catalog, id: str) -> Option<ValueType> {
+    for value in catalog.values { if value.id == id { return .Some(value.clone()) } }
+    for contract in catalog.types {
+        if contract.id != id || contract.display.editor.is_empty() { continue }
+        for control in catalog.values {
+            if control.id != contract.display.editor { continue }
+            let result = control.clone()
+            result.id = id.clone()
+            result.label = contract.label.clone()
+            return .Some(result)
+        }
+        break
+    }
+    .None
+}
+
+pub fn value_event(mut s: State, reference: FieldRef, name: str, data: heme.schema.Value) {
+    let .Some(value) = read_field(s, reference) else { return }
+    let .Some(descriptor) = field_editor(s,reference,value.type_id) else { builtin_value_event(mut s, reference, name, data); s.preview.render(); return }
+    if descriptor.on_event is .Some(handle) { handle(mut s, reference, name, data); s.preview.render() }
+}
+
+pub fn draw_value_popup(s: State, mut v: ui.View<Msg>, st: Styles) {
+    let .Some(popup) = s.value_popup else { return }
+    let .Some(value) = read_field(s, popup.reference) else { return }
+    let .Some(descriptor) = field_editor(s,popup.reference,value.type_id) else { return }
+    if descriptor.draw_popup is .Some(draw) { draw(s, popup.reference, mut v, st) }
+}

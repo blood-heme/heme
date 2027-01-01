@@ -1,0 +1,17 @@
+namespace heme.editor
+
+pub fn context_menu(s: State, context: GraphMenu) -> ui.Menu<Msg> {
+    let menu = ui.Menu.new<Msg>()
+    menu.menu("Add Node") { mut menu => append_node_categories(mut menu, node_categories(s.catalog.nodes), context.position, true) }
+    if !(context.target is .Background) {
+        let endpoint: Option<Endpoint> = match context.target { .Port(p) => .Some(p), .Edge(edge) => .Some(edge.source), _ => .None }
+        if endpoint is .Some(p) {
+            let watch = Watch.Port(snapshot_endpoint(s,resolve_endpoint(s,p)))
+            menu.item(watch_title(s,watch),.ToggleWatch(watch))
+        }
+        menu.line()
+        menu.item("Disconnect", .Disconnect)
+        menu.enabled(context_connected(s, context.target))
+    }
+    menu
+}

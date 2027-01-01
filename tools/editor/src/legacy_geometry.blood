@@ -1,0 +1,38 @@
+namespace heme.editor
+
+// Earlier projects saved a transform on the mesh source itself. Preserve its
+// identity for mesh links and transfer drawing and transform bindings to a user.
+pub fn upgrade_geometry(mut project: ProjectData) -> Option<str> {
+    let next: u64 = 1
+    for node in project.nodes { next = std.num.max(next,node.id+1) }
+    let count = project.nodes.len()
+    for i in 0..count {
+        let old = project.nodes[i].clone()
+        if old.kind != heme.PRIMITIVE_NODE || old.module.is_some() { continue }
+        if !(old.ports.any { p => !p.input && (p.name == "primitive" || p.name == "renderable") }) { continue }
+        if old.cell >= project.cells.len() { return .Some("Invalid legacy primitive.") }
+        let cell = project.cells.len()
+        let instance = project.cells[old.cell].clone()
+        instance.integers[0] = 10
+        instance.integers[3] = 0
+        project.cells.push(instance)
+        project.nodes.push(SavedNode { id: next, graph: old.graph, kind: heme.INSTANCE_NODE, label: "Mesh Instance",
+            name: "${old.name} Instance", cell, x: old.x, y: old.y+90.0 })
+        project.nodes[i].ports = [p.clone() for p in old.ports if p.name == "mesh"]
+        project.nodes[i].properties = [prop.clone() for prop in old.properties if prop.key == "shape"]
+        for edge in mut project.edges {
+            if edge.source.node == old.id && (edge.source.port == "primitive" || edge.source.port == "renderable") {
+                edge.source.node = next
+                edge.source.port = "renderable"
+            }
+        }
+        for binding in mut project.bindings {
+            if binding.source.node == old.id && !binding.source.name && binding.source.property != "shape" { binding.source.node = next }
+            if binding.target.node == old.id && !binding.target.name && binding.target.property != "shape" { binding.target.node = next }
+        }
+        project.edges.push(SavedEdge { source: SavedEndpoint { node: old.id, port: "mesh", input: false },
+            target: SavedEndpoint { node: next, port: "mesh", input: true } })
+        next += 1
+    }
+    .None
+}

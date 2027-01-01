@@ -1,0 +1,29 @@
+namespace heme
+
+pub fn signal_node(cell: u64, kind: str, label: str, inputs: [str], outputs: [str], read: fn(u64,u64,runtime.Frame) -> schema.Value) -> schema.Description {
+    let properties: Vec<schema.Property> = []
+    for i in 0..inputs.len() {
+        properties.push(schema.Property { label: inputs[i].clone(), input: schema.Input { field: schema.Hint { key: inputs[i].clone(), label: inputs[i].clone(),
+            type_id: schema.NUMBER_VALUE, slot: i }.bind(signal_input,set_signal_input,.Some(signal_stamp)) } })
+    }
+    for i in 0..outputs.len() {
+        properties.push(schema.Property { label: outputs[i].clone(), input: schema.Input { field: schema.Hint { key: outputs[i].clone(), label: outputs[i].clone(),
+            type_id: schema.NUMBER_VALUE, slot: i, readonly: true }.bind(read,reject_output) } })
+    }
+    schema.Description { kind: kind.clone(), name: label.clone(), label: label.clone(), cell, properties, ports: [],
+        actions: [schema.Action { label: "Delete", command: "node.delete" }] }
+}
+
+pub fn reject_output(_cell: u64, _i: u64, mut _frame: runtime.Frame, _v: schema.Value) -> bool { false }
+
+priv fn signal_stamp(cell: u64,i: u64,frame: runtime.Frame) -> u64 { frame.cells[cell].numbers[i].to_bits() }
+
+pub fn signal_input(cell: u64, i: u64, frame: runtime.Frame) -> schema.Value {
+    schema.number_value(frame.cells[cell].numbers[i])
+}
+
+pub fn set_signal_input(cell: u64, i: u64, mut frame: runtime.Frame, value: schema.Value) -> bool {
+    frame.cells[cell].numbers[i] = value.number() ?? return false
+    frame.cells[cell].revision += 1
+    true
+}

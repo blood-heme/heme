@@ -4,17 +4,22 @@ namespace heme.nodes.sprite2d
 @derive(Copy)
 pub struct Sprite2D {
     pub node: heme.core.Node
-    pub position: heme.core.Property<heme.types.Vector2>
-    pub scale: u32 = 1
+    pub position: heme.core.Property<heme.types.Position>
+    pub scale: f64 = 1.0
+    pub origin: heme.types.Vector2 = heme.types.Vector2 {}
+    pub surface: heme.types.Surface = heme.types.Surface {}
+    pub uv: heme.types.UVRect = heme.types.UVRect {}
 }
 
-pub fn Sprite2D.new(id: u64, position: heme.types.Vector2, scale: u32) -> Sprite2D {
+pub fn Sprite2D.new(id: u64, position: heme.types.Position, scale: f64) -> Sprite2D {
     Sprite2D { node: heme.core.Node { id }, position: heme.core.Property.new(position), scale }
 }
 
-pub fn register(mut registry: heme.core.Registry) {
-    registry.register(heme.core.NodeType {
-        name: "Sprite2D"
-        ports: [heme.core.Port { name: "position", kind: .Property, value_type: "Vector2" }]
-    })
+
+// Origin is relative to the visible UV crop. A negative scale flips around the same pivot.
+pub fn Sprite2D.corner(sprite: Sprite2D,width: u64,height: u64) -> heme.types.Vector2 {
+    heme.types.Vector2 {
+        x: sprite.position.value.x - sprite.origin.x * width.to_f64() * sprite.scale,
+        y: sprite.position.value.y - sprite.origin.y * height.to_f64() * sprite.scale
+    }
 }

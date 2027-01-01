@@ -1,0 +1,40 @@
+namespace heme.modules
+
+// Store exclusions by filename so moving or updating the app preserves choices.
+@derive(std.Json)
+pub struct Preferences {
+    pub focus_delay_ms: u64 = 1000
+    pub paths: Vec<str>
+    pub removed: Vec<str> = []
+}
+
+pub fn defaults(directory: str) -> Result<Vec<str>,str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    if directory.is_empty() || !(std.sys.Fs.exists(directory) ?? false) { return .Ok(names) }
+    let entries = std.sys.Fs.list(directory) ?? return .Err("Cannot list bundled modules.")
+    for entry in entries {
+        if !(entry.kind is .Dir) && entry.name.ends_with(".hemod") { names.push(entry.name.clone()) }
+    }
+    .Ok(names)
+}
+
+pub fn preferences(file: str, directory: str) -> Result<Preferences,str> needs { std.sys.Fs } {
+    let prefs = Preferences { paths: [] }
+    let error = "Cannot read global module settings."
+    if !file.is_empty() && (std.sys.Fs.exists(file) ?? return .Err(error)) {
+        let text = std.sys.Fs.read_text(file) ?? return .Err(error)
+        if (try std.json.decode<Vec<str>>(text)) is .Ok(paths) { prefs.paths = paths.clone() }
+        else { prefs = std.json.decode<Preferences>(text) ?? return .Err(error) }
+    }
+    for path in prefs.paths { if !path.starts_with("/") { return .Err(error) } }
+    let .Ok(names) = defaults(directory) else { return .Err(error) }
+    for name in names {
+        let path = std.path.join(directory,name)
+        if !prefs.removed.contains(name) && !prefs.paths.contains(path) { prefs.paths.push(path.clone()) }
+    }
+    .Ok(move prefs)
+}
+
+pub fn global_paths(file: str, directory: str) -> Result<Vec<str>,str> needs { std.sys.Fs } {
+    match preferences(file,directory) { .Ok(prefs) => .Ok(prefs.paths.clone()), .Err(error) => .Err(error.clone()) }
+}

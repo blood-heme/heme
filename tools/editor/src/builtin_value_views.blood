@@ -1,0 +1,13 @@
+namespace heme.editor
+
+pub fn empty_value_view(_state: State, _reference: FieldRef, mut _view: ui.View<Msg>, _styles: Styles) {}
+
+pub fn draw_color_value(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let rgba = (read_field(s, reference) ?? return).color() ?? return
+    let index = reference.part.property() ?? return
+    v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !bound_input(s, reference, "color", field_name(s, reference), 26.0, mut v, st) { color_control(s, rgba, index, mut v, st) }
+        binding_handle(s, reference, mut v, st)
+    }
+}
+pub fn draw_builtin_color_popup(s: State, _reference: FieldRef, mut v: ui.View<Msg>, st: Styles) { color_popup(s, mut v, st) }

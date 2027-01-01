@@ -1,0 +1,104 @@
+namespace heme.editor
+
+test "click and filtered key press fire one tick per edge and do not replace the clock" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        provide { BuiltinConstructors } {
+            let s = State.new()
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.CLICK_NODE)
+            let click = s.selected
+            let c = s.nodes[find_node(s.nodes,click)].cell
+            add_node(mut s,heme.KEY_PRESS_NODE)
+            let key = s.selected
+            let k = s.nodes[find_node(s.nodes,key)].cell
+            let filter = FieldRef { node: key,part: .Value(0) }
+            assert write_field(mut s,filter,heme.schema.text_value("Space"))
+            add_node(mut s,heme.RENDERER_NODE)
+            let renderer = s.selected
+            assert s.edges.len() == 1
+            connect(mut s,Endpoint { node: click,port: 0 },Endpoint { node: renderer,port: 0 })
+            let window = s.preview.window.cell
+            advance_scenes(mut s,0.02)
+            assert s.preview.graph.frame.cells[window].integers[2] == 0
+            heme.input_event(mut s.preview.graph.frame.cells[c],20.0,35.0,1.0,-1.0)
+            heme.input_event(mut s.preview.graph.frame.cells[k],0.0,0.0,-1.0,65.0)
+            advance_scenes(mut s,0.02)
+            assert s.preview.graph.frame.cells[window].integers[2] == 1
+            assert s.preview.graph.frame.cells[c].numbers[2] == 1.0
+            assert s.preview.graph.frame.cells[c].numbers[4] == 20.0
+            assert s.preview.graph.frame.cells[k].revision == 0
+            heme.input_event(mut s.preview.graph.frame.cells[c],30.0,50.0,1.0,-1.0)
+            heme.input_event(mut s.preview.graph.frame.cells[k],0.0,0.0,-1.0,32.0)
+            advance_scenes(mut s,0.02)
+            assert s.preview.graph.frame.cells[window].integers[2] == 1
+            assert s.preview.graph.frame.cells[c].numbers[2] == 0.0
+            assert s.preview.graph.frame.cells[k].revision == 1
+            assert heme.Timer.read_tick(k,s.preview.graph.frame).delta == 0.02
+            heme.input_event(mut s.preview.graph.frame.cells[c],0.0,0.0,0.0,-1.0)
+            heme.input_event(mut s.preview.graph.frame.cells[c],30.0,50.0,1.0,-1.0)
+            heme.input_event(mut s.preview.graph.frame.cells[c],30.0,50.0,0.0,-1.0)
+            advance_scenes(mut s,0.02)
+            assert s.preview.graph.frame.cells[c+1].revision == 1
+            assert s.preview.graph.frame.cells[c].numbers[6] == 0.0
+            advance_scenes(mut s,0.02)
+            assert s.preview.graph.frame.cells[window].integers[2] == 2
+            advance_scenes(mut s,0.02)
+            assert s.preview.graph.frame.cells[c+1].revision == 2
+            assert save_folder(mut s,"/actions")
+            open_document(mut s,"/actions")
+            assert read_field(s,filter) == .Some(heme.schema.text_value("Space"))
+            advance_scenes(mut s,0.02)
+            assert s.preview.graph.frame.cells[c].revision == 0 && s.preview.graph.frame.cells[k].revision == 0
+            assert write_field(mut s,filter,heme.schema.text_value("R"))
+            heme.input_event(mut s.preview.graph.frame.cells[k],0.0,0.0,-1.0,114.0)
+            advance_scenes(mut s,0.02)
+            assert s.preview.graph.frame.cells[k].revision == 1
+        }
+    }
+}
+
+test "preview clicks select the game keyboard and scale coordinates in tiled windows" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs } {
+        provide { BuiltinConstructors, BuiltinValueEffects, NoFilePicker } {
+            let s = State.new()
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.CLICK_NODE)
+            let c = s.nodes[find_node(s.nodes,s.selected)].cell
+            add_node(mut s,heme.KEY_PRESS_NODE)
+            let k = s.nodes[find_node(s.nodes,s.selected)].cell
+            prepare_surfaces(mut s)
+            let scene = ui.Scene.open<Msg>(1024,1240.0,780.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+            let row = ui.key("shell").child("editor").child("workspace").child("viewport").child("windows").child("row-0")
+            let rect = dock_rect(scene,row.child("window-1").child("surface").child("pixels"))
+            assert rect.w > 0.0 && rect.h > 0.0
+            let event = ui.engine.HostEvent { kind: ui.engine.EV_TEXT,mods: 0,a: 0,b: 97,t_ns: 0 }
+            let .Some(key) = event.input(0.0,0.0) else { assert false; return }
+            preview_input(mut s,scene,key)
+            advance_scenes(mut s,0.01)
+            assert s.preview.graph.frame.cells[k].revision == 0
+            viewport_mode(mut s,true)
+            preview_input(mut s,scene,.Down { x: rect.x+rect.w/2.0,y: rect.y+rect.h/2.0 })
+            preview_input(mut s,scene,.Up { x: 0.0,y: 0.0 })
+            preview_input(mut s,scene,key)
+            advance_scenes(mut s,0.01)
+            assert s.preview.graph.frame.cells[c].revision == 0
+            assert s.preview.graph.frame.cells[k].revision == 0
+            viewport_mode(mut s,false)
+            preview_input(mut s,scene,.Down { x: rect.x+rect.w/2.0,y: rect.y+rect.h/2.0 })
+            preview_input(mut s,scene,.Up { x: 0.0,y: 0.0 })
+            preview_input(mut s,scene,key)
+            advance_scenes(mut s,0.01)
+            assert s.preview.graph.frame.cells[k].numbers[4] == 97.0
+            assert s.preview.graph.frame.cells[c].revision == 1
+            let x = s.preview.graph.frame.cells[c].numbers[4]
+            assert x > 319.0 && x < 321.0
+            preview_input(mut s,scene,.Down { x: 0.0,y: 0.0 })
+            preview_input(mut s,scene,key)
+            advance_scenes(mut s,0.01)
+            assert s.preview.graph.frame.cells[k].revision == 1
+        }
+    }
+}

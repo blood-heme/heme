@@ -1,0 +1,352 @@
+namespace heme.editor
+
+test "number wheels accumulate trackpad deltas respect steps and preserve bindings" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let x = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
+            let y = FieldRef { node: 3, part: .Member { property: 0, member: 1 } }
+            let start = (read_field(s, x) ?? number_value(-1.0)).number() ?? -1.0
+            wheel_value(mut s, x, -1.0, false, ui.Mods {})
+            assert read_field(s, x) == .Some(number_value(start+1.0))
+            wheel_value(mut s, x, -12.0, true, ui.Mods {})
+            assert read_field(s, x) == .Some(number_value(start+1.0))
+            wheel_value(mut s, x, -12.0, true, ui.Mods { shift: true })
+            assert read_field(s, x) == .Some(number_value(start+11.0))
+            assert bind_field(mut s, x, y)
+            wheel_value(mut s, y, 1.0, false, ui.Mods {})
+            assert read_field(s, y) == read_field(s, x)
+            assert binding_source(s, y) == .Some(x)
+        }
+    }
+}
+
+test "texture popup selects typed resources edits UVs and maps its numeric drop targets" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let image = FieldRef { node: 3, part: .Image }
+            let uv = FieldRef { node: 3, part: .Value(2) }
+            assert (read_field(s, image) ?? text_value("missing")).type_id == TEXTURE2D_VALUE
+            s.value_popup = .Some(ValuePopup { reference: image, anchor: ui.Rect.zero() })
+            prepare_value_views(mut s)
+            assert s.value_uploads.len() == 1
+            assert s.value_uploads[0].bytes == [255u8, 80, 30, 255]
+            apply_pending(mut s)
+            texture_uv_drag(mut s, image, heme.schema.Value.pack("heme.texture2d.gesture", UVGesture { phase: "start", u: 0.25, v: 0.25 }))
+            texture_uv_drag(mut s, image, heme.schema.Value.pack("heme.texture2d.gesture", UVGesture { phase: "end", u: 0.75, v: 0.75 }))
+            assert value_uv(read_field(s, uv) ?? text_value("missing")) == .Some(heme.types.UVRect { u0: 0.25, v0: 0.25, u1: 0.75, v1: 0.75 })
+            assert !write_field(mut s, uv, uv_value(heme.types.UVRect { u0: 0.9, u1: 0.1 }))
+            let scene = ui.Scene.open<Msg>(2048, 1240.0, 780.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+            let member = FieldRef { node: 3, part: .Member { property: 2, member: 0 } }
+            let rect = shown_rect(scene, field_id(s, member))
+            assert rect.w > 0.0 && rect.h > 0.0
+            assert field_at(s, scene, ui.canvas.Pt.new(rect.x+2.0, rect.y+2.0)) == .Some(member)
+            shell.core.plan_frame()
+            assert shell.core.gpu.error.is_none()
+            copy_texture(mut s, image)
+            assert field_texture(s, image) != .Some(s.preview.image)
+            assert texture_users(s, s.preview.image) == 0
+        }
+    }
+}
+
+test "sprites instance shared textures and copies isolate source edits without sharing UVs" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let original = s.preview.image
+            add_node(mut s, SPRITE_NODE)
+            let added = s.selected
+            let first = FieldRef { node: 3, part: .Image }
+            let second = FieldRef { node: added, part: .Image }
+            assert field_texture(s, first) == .Some(original)
+            assert field_texture(s, second) == .Some(original)
+            assert texture_users(s, original) == 2
+            let uv = FieldRef { node: 3, part: .Value(2) }
+            assert write_field(mut s, uv, uv_value(heme.types.UVRect { u1: 0.5 }))
+            assert s.preview.sprite.uv(s.preview.graph.frame).u1 == 0.5
+            assert heme.Sprite2D { cell: s.nodes[find_node(s.nodes, added)].cell }.uv(s.preview.graph.frame).u1 == 1.0
+            copy_texture(mut s, second)
+            let copied = field_texture(s, second) ?? heme.Texture2D { cell: ROOT }
+            assert copied.cell != ROOT && copied != original
+            assert texture_users(s, original) == 1
+            let blue = heme.types.rgba(0, 0, 255, 255)
+            original.set_pixels(mut s.preview.graph.frame, heme.types.Texture { width: 1, height: 1 }, [blue])
+            let source = s.preview.graph.frame.cells[original.cell].integers[3]
+            let separate = s.preview.graph.frame.cells[copied.cell].integers[3]
+            assert s.preview.graph.frame.texels[source] == blue
+            assert s.preview.graph.frame.texels[separate] != blue
+            value_event(mut s, second, "select", texture_value(original))
+            assert field_texture(s, second) == .Some(original)
+            assert bind_field(mut s, first, second)
+            assert write_field(mut s, first, texture_value(copied))
+            apply_field_bindings(mut s)
+            assert field_texture(s, second) == .Some(copied)
+            let count = s.textures.len()
+            open_texture(mut s, first, false)
+            assert s.textures.len() == count && field_texture(s, first) == .Some(copied)
+        }
+    }
+}
+
+test "Resources exposes shared data and drags typed references while Window fullscreen is bindable" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let cmds = ui.Cmds.new<Msg>()
+            update(mut s, .ResourceTab(true), mut cmds)
+            let resource = ResourceRef { catalog: 0, key: s.preview.image.cell }
+            update(mut s, .SelectResource(resource), mut cmds)
+            prepare_value_views(mut s)
+            let scene = ui.Scene.open<Msg>(2048, 1240.0, 780.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+            let sidebar = ui.key("shell").child("editor").child("workspace").child("viewport").child("resources").child("row-0").child("resource-0-${resource.key}")
+            assert scene.control(sidebar).is_some()
+            resource_event(mut s, resource, "rename", text_value("Atlas"))
+            assert resource_label(s, resource) == "Atlas"
+            let image = FieldRef { node: 3, part: .Image }
+            copy_texture(mut s, image)
+            assert can_drop_field(s, .Resource(resource), image)
+            drop_on_field(mut s, .Resource(resource), image, ui.canvas.Pt.new(0.0, 0.0))
+            assert field_texture(s, image) == .Some(s.preview.image)
+            let fullscreen = FieldRef { node: 1, part: .Value(1) }
+            assert write_field(mut s, fullscreen, bool_value(true))
+            assert s.preview.window.fullscreen(s.preview.graph.frame)
+            add_node(mut s, WINDOW_NODE)
+            let other = FieldRef { node: s.selected, part: .Value(1) }
+            assert bind_field(mut s, fullscreen, other)
+            assert read_field(s, other) == .Some(bool_value(true))
+            assert write_field(mut s, fullscreen, bool_value(false))
+            apply_field_bindings(mut s)
+            assert read_field(s, other) == .Some(bool_value(false))
+            shell.core.plan_frame()
+            assert shell.core.gpu.error.is_none()
+        }
+    }
+}
+
+test "dock resources create assign shade and reopen with shared material identity" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .ResourceTab(true), mut cmds)
+        update(mut s, .CreateResource(0), mut cmds)
+        assert s.textures.len() == 2 && s.project.dirty
+        update(mut s, .CreateResource(1), mut cmds)
+        let .Some(resource) = s.resource_selection else { assert false; return }
+        assert s.materials.len() == 1 && s.resource_tab && !s.graph_view
+        let .Some(index) = property_index(s.nodes[find_node(s.nodes, 3)], "material") else { assert false; return }
+        let field = FieldRef { node: 3, part: .Value(index) }
+        assert can_drop_field(s, .Resource(resource), field)
+        drop_on_field(mut s, .Resource(resource), field, ui.canvas.Pt.new(0.0, 0.0))
+        resource_event(mut s, resource, heme.SHADER_VALUE, heme.schema.Value.pack(heme.SHADER_VALUE,heme.Shader { id: 2 }))
+        let material = s.preview.sprite.material(s.preview.graph.frame)
+        assert material.id == resource.key
+        assert s.preview.graph.frame.pixels[152*640+272] == heme.types.rgba(0, 175, 225, 255)
+        assert material.surface(s.preview.graph.frame).shade(0xff0000ff) == 0xffffff00
+        resource_event(mut s, resource, heme.SHADER_VALUE, heme.schema.Value.pack(heme.SHADER_VALUE,heme.Shader { id: 3 }))
+        resource_event(mut s, resource, "Levels", number_value(6.0))
+        resource_event(mut s, resource, "rename", text_value("Silk"))
+        select_resource(mut s, resource)
+        prepare_value_views(mut s)
+        assert s.value_slots.contains("heme.material.preview.${resource.key}")
+        let scene = ui.Scene.open<Msg>(2048, 640.0, 480.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        let dock = ui.key("shell").child("editor").child("workspace").child("viewport").child("new-resources")
+        let controls = ui.key("shell").child("editor").child("workspace").child("viewport").child("resource-tools")
+        route_test_input(mut scene,mut s,.Activate { id: controls.child("new") })
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
+        assert scene.control(dock.child("new-1")).is_some()
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
+        assert save_folder(mut s, "/material")
+        let .Ok(document) = read_document("/material") else { assert false; return }
+        let data = document.data.clone()
+        let fresh = State.sprite_example(test_texture())
+        assert restore_project(mut fresh, data)
+        assert fresh.materials[0].name == "Silk" && fresh.textures.len() == 2
+        let restored = fresh.preview.sprite.material(fresh.preview.graph.frame)
+        assert restored == material && restored.surface(fresh.preview.graph.frame).shader == .Posterize
+        assert restored.surface(fresh.preview.graph.frame).levels == 6
+    }
+}
+
+test "built-in shaders create materials and drag assignment retains sampler slots" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let .Some(catalog) = resource_catalog(s,heme.SHADER_VALUE) else { assert false; return }
+            let items = s.catalog.resources[catalog].items
+            assert items(s).len() == 4 && s.catalog.resources[catalog].create.is_some()
+            let shader = ResourceRef { catalog,key: 3 }
+            s.resource_tab = true
+            s.graph_view = false
+            select_resource(mut s,shader)
+            prepare_value_views(mut s)
+            assert s.value_slots.lookup("heme.shader.3").is_some()
+            resource_event(mut s,shader,"new_material",text_value(""))
+            assert s.materials.len() == 1
+            let mat = s.materials[0].material
+            assert mat.shader(s.preview.graph.frame).id == 3
+            let .Some(selected) = s.resource_selection else { assert false; return }
+            let slots = heme.Samplers { slots: [s.preview.image.cell+1] }
+            assert mat.set_samplers(mut s.preview.graph.frame,slots)
+            let scene = ui.Scene.open<Msg>(2048,1240.0,780.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state, mut v => draw(0,state,mut v) }
+            let panel = ui.key("shell").child("editor").child("workspace").child("inspector-scroll")
+            let rect = shown_rect(scene,panel.child("resource-${selected.catalog}-${selected.key}").child("input-${heme.SHADER_VALUE}"))
+            assert rect.w > 0.0
+            s.drop_pending = .Some(FieldDrop { source: .Resource(ResourceRef { catalog,key: 2 }),point: ui.canvas.Pt.new(rect.x+2.0,rect.y+2.0) })
+            apply_drop(mut s,scene)
+            assert mat.shader(s.preview.graph.frame).id == 2
+            assert mat.samplers(s.preview.graph.frame).slots == slots.slots
+        }
+    }
+}
+
+test "WGSL inputs follow the material across copy save and GPU recording" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let .Some(catalog) = resource_catalog(s,heme.SHADER_VALUE) else { assert false; return }
+            create_resource(mut s,catalog)
+            let .Some(shader) = s.resource_selection else { assert false; return }
+            assert shader.key == 4
+            resource_event(mut s,shader,"new_material",text_value(""))
+            let .Some(selected) = s.resource_selection else { assert false; return }
+            resource_event(mut s,selected,"param-gain-1",text_value("0.25"))
+            resource_event(mut s,selected,"Red",number_value(99.0))
+            resource_event(mut s,selected,"copy",text_value(""))
+            let .Some(copy) = s.resource_selection else { assert false; return }
+            resource_event(mut s,copy,"param-gain-1",text_value("0.75"))
+            let restored = State.sprite_example(test_texture())
+            let data = std.json.decode<ProjectData>(std.json.encode(snapshot_project(s)))?
+            assert restore_project(mut restored,data)
+            assert restored.preview.graph.frame.shaders.parameter(selected.key,4,"gain",1) == 0.25
+            assert restored.preview.graph.frame.shaders.parameter(copy.key,4,"gain",1) == 0.75
+            restored.preview.graph.frame.recording = true
+            prepare_material(mut restored,copy.key)
+            assert restored.shader_previews.len() == 1
+            let preview = restored.shader_previews[0]
+            let words = preview.commands
+            assert words[15] & 0x40000000u32 != 0
+            assert words[19] == 4 && words[20] == 3 && words[22] == 0.75f32.to_bits()
+        }
+    }
+}
+
+test "Timer elapsed drives one material vector component across pause step and reload" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let .Some(catalog) = resource_catalog(s,heme.SHADER_VALUE) else { assert false; return }
+            create_resource(mut s,catalog)
+            let .Some(shader) = s.resource_selection else { assert false; return }
+            resource_event(mut s,shader,"new_material",text_value(""))
+            let .Some(selected) = s.resource_selection else { assert false; return }
+            let target = ParameterTarget { material: selected.key,shader: shader.key,name: "gain",component: 0 }
+            let elapsed = FieldRef { node: 5,part: .Value(1) }
+            link_parameter(mut s,target,.Some(elapsed))
+            resource_event(mut s,selected,"param-gain-1",text_value("0.6"))
+            let restored = State.sprite_example(test_texture())
+            let data = std.json.decode<ProjectData>(std.json.encode(snapshot_project(s)))?
+            assert restore_project(mut restored,data)
+            assert restored.parameter_links.len() == 1
+            restored.preview.playing = false
+            assert !advance_playback(mut restored,1.0)
+            apply_field_bindings(mut restored)
+            assert restored.preview.graph.frame.shaders.parameter(selected.key,shader.key,"gain",0) == 0.0
+            let cmds = ui.Cmds.new<Msg>()
+            update(mut restored,.Step,mut cmds)
+            apply_field_bindings(mut restored)
+            assert restored.preview.graph.frame.shaders.parameter(selected.key,shader.key,"gain",0) == 1.0/60.0
+            assert restored.preview.graph.frame.shaders.parameter(selected.key,shader.key,"gain",1) == 0.6
+            link_parameter(mut restored,target,.None)
+            update(mut restored,.Step,mut cmds)
+            apply_field_bindings(mut restored)
+            assert restored.preview.graph.frame.shaders.parameter(selected.key,shader.key,"gain",0) == 1.0/60.0
+        }
+    }
+}
+
+test "resource tiles reflow with zoom and preserve selection across filters and list mode" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let cmds = ui.Cmds.new<Msg>()
+            update(mut s,.ResourceTab(true),mut cmds)
+            let resource = ResourceRef { catalog: 0,key: s.preview.image.cell }
+            select_resource(mut s,resource)
+            let scene = ui.Scene.open<Msg>(2048,1640.0,780.0)
+            let shell = ui.Window.headless(.Dark)
+            let viewport = ui.key("shell").child("editor").child("workspace").child("viewport")
+            let grid = viewport.child("resources")
+            let tools = viewport.child("resource-tools")
+            let id = grid.child("row-0").child("resource-0-${resource.key}")
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+            let before = shown_rect(scene,id)
+            pinch_dock(mut s,scene,Pinch { x: before.x+8.0,y: before.y+8.0,factor: 1.6 })
+            assert s.resource_zoom == 160.0
+            scene.invalidate()
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+            assert shown_rect(scene,id).w > before.w
+            assert resource_columns(720.0,s.resource_zoom) < resource_columns(720.0,100.0)
+            route_test_input(mut scene,mut s,.Activate { id: tools.child("scale") })
+            assert s.resource_zoom == 100.0
+            route_test_input(mut scene,mut s,.Activate { id: tools.child("mode") })
+            assert s.resource_list
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+            assert shown_rect(scene,id).h == 36.0
+            route_test_input(mut scene,mut s,.Activate { id: tools.child("filter-2") })
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+            assert scene.control(id).is_none() && s.resource_selection == .Some(resource)
+            assert !s.project.dirty
+        }
+    }
+}
+
+test "custom shader thumbnails render independently and reuse the inspector preview" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        let s = State.sprite_example(test_texture())
+        let .Some(catalog) = resource_catalog(s,heme.SHADER_VALUE) else { assert false; return }
+        s.resource_tab = true
+        s.preview.graph.frame.recording = true
+        create_resource(mut s,catalog)
+        create_resource(mut s,catalog)
+        let .Some(shader) = s.resource_selection else { assert false; return }
+        prepare_value_views(mut s)
+        let builtins = heme.builtin_shaders()
+        assert s.materials.is_empty() && s.shader_previews.len() == builtins.len()+2
+        for info in builtins {
+            let id = info.resource.id
+            let .Some(slot) = s.value_slots.lookup("heme.shader.$id") else { assert false; return }
+            assert (s.shader_previews.any { p => p.slot.raw.to_u64() == slot && p.commands[12] == info.program.code() })
+        }
+        assert s.value_slots.lookup("heme.shader.4") != s.value_slots.lookup("heme.shader.5")
+        let custom: u64 = 0
+        for preview in s.shader_previews {
+            let words = preview.commands
+            if (words[15] & 0x40000000) == 0 { continue }
+            custom += 1
+            let table = words[17].to_u64()
+            assert words[table] == 0 && words[table+2] == 3
+            assert words[table+3] == 1.0f32.to_bits()
+        }
+        assert custom == 2
+        s.shader_previews.clear()
+        resource_event(mut s,shader,"new_material",text_value(""))
+        let .Some(material) = s.resource_selection else { assert false; return }
+        resource_event(mut s,material,"param-gain-0",text_value("0.25"))
+        select_resource(mut s,shader)
+        prepare_value_views(mut s)
+        assert s.shader_previews.len() == 1
+        assert s.shader_previews[0].commands[21] == 0.25f32.to_bits()
+        assert s.value_slots.lookup("heme.shader.5") != .Some(s.shader_previews[0].slot.raw.to_u64())
+    }
+}

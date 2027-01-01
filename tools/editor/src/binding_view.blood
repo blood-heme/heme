@@ -1,0 +1,114 @@
+namespace heme.editor
+
+pub fn field_style(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) -> ui.StyleId {
+    drop_style(s, reference, mut v, st.field)
+}
+
+pub fn drop_style(s: State, reference: FieldRef, mut v: ui.View<Msg>, base: ui.StyleId) -> ui.StyleId {
+    if !valid_drop_target(s, reference) { return base }
+    let hover = s.drop_hover == .Some(reference)
+    let style = v.lookup_style(base)
+    style.bg = .Some(ink(if hover { 0x304e50 } else { 0x203437 }))
+    style.border_w = 1.0
+    style.border = .Some(ink(if hover { 0xb4e0cf } else { 0x668f89 }))
+    v.style(style)
+}
+
+pub fn binding_handle(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let bound = binding_source(s, reference).is_some()
+    let style = drop_style(s, reference, mut v, if bound { st.active } else { st.button })
+    let box_style = v.lookup_style(style)
+    box_style.pad = ui.Insets.all(0.0)
+    let icon_style = v.style(box_style)
+    v.stack("binding", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 26.0 }, style: icon_style }) { mut v =>
+        v.canvas("link", ui.Size { w: 24.0, h: 26.0 }) { mut ctx, _time => link_icon(mut ctx, bound) }
+        v.decorative()
+    }
+    v.on_click(.ShowBindings(reference))
+    v.describe_click_label("Binding for ${field_name(s, reference)}")
+    v.on_drag { event => .Some(.ValueDrag { reference, event }) }
+}
+
+pub fn drag_field_label(reference: FieldRef, mut v: ui.View<Msg>) {
+    v.on_drag { event => .Some(.ValueDrag { reference, event }) }
+}
+
+pub fn field_input_drag(s: State, reference: FieldRef, mut v: ui.View<Msg>) {
+    v.on_input { move event =>
+        if event.kind is .Wheel { dy, precise, .. } {
+            if extension_field(s, reference) is .Some(field) && field.read_only { return .Pass }
+            if read_field(s, reference) is .Some(value) && field_editor(s,reference,value.type_id) is .Some(descriptor) && descriptor.wheel.is_some() {
+                return .Send(.WheelValue { reference, dy, precise, mods: event.mods })
+            }
+        }
+        if event.kind is .Down { button: .Left, .. } && event.mods.cmd { return .Send(.TransferInput { source: .Field(reference), event: move event }) }
+        if s.transfer is .Some(value) && value.source == .Field(reference) {
+            match event.kind {
+                .Move => .Send(.TransferInput { source: .Field(reference), event: move event }),
+                .Up { button: .Left } => .Send(.TransferInput { source: .Field(reference), event: move event }),
+                .Cancel => .Send(.TransferInput { source: .Field(reference), event: move event }),
+                _ => .Pass
+            }
+        } else { .Pass }
+    }
+}
+
+pub fn binding_popup(s: State, menu: BindingMenu, mut v: ui.View<Msg>, st: Styles) {
+    let left = std.num.clamp(menu.point.x, 6.0f32, std.num.max(6.0f32, v.width()-300.0))
+    let top = std.num.clamp(menu.point.y, 6.0f32, std.num.max(6.0f32, v.height()-360.0))
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.rect("binding-dismiss", ui.Box { w: .Fill, h: .Fill, style: backdrop })
+    v.on_click(.Dismiss)
+    v.on_input { move event => if event.kind is .Down { .. } { .Send(.Dismiss) } else { .Pass } }
+    let position = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("binding-position", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: position }) { mut v =>
+        let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(0x202024)), border_w: 1.0, border: .Some(ink(0x414149)), pad: ui.Insets.all(8.0), radius: 9.0, fade_enter: true })
+        v.col("binding-popup", ui.Box { w: .Fixed { pt: 290.0 }, max_h: 350.0, gap: 6.0, style: panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Dismiss)
+            v.text("target", field_name(s, menu.target), st.text)
+            let watch = Watch.Field(snapshot_field(s,menu.target))
+            button(mut v,"watch",watch_title(s,watch),st.button,.ToggleWatch(watch))
+            if graph_field_visible(s,canonical_field(s,menu.target)) {
+                button(mut v,"expose",if pinned(s,canonical_field(s,menu.target)) { "Unpin graph port" } else { "Expose on graph" },st.button,.ToggleProperty(menu.target))
+            }
+            // A binding is always removed by its destination, even when the
+            // menu was opened from the source's output socket.
+            if !menu.destinations.is_empty() {
+                if menu.destinations.len() == 1 {
+                    button(mut v,"unlink","Unlink",st.button,.Unbind(menu.destinations[0]))
+                } else {
+                    v.scroll("destinations",ui.Box { max_h: 230.0 }) { mut v =>
+                        for i in 0..menu.destinations.len() {
+                            let target = menu.destinations[i]
+                            button(mut v,"unlink-$i","Unlink · ${field_name(s,target)}",st.button,.Unbind(target))
+                        }
+                    }
+                }
+                return
+            }
+            if binding_source(s, menu.target).is_some() { button(mut v, "unlink", "Unlink", st.button, .Unbind(menu.target)) }
+            v.scroll("choices", ui.Box { max_h: 230.0 }) { mut v =>
+                if menu.choices.is_empty() { v.text("empty", "No compatible values", st.muted) }
+                for i in 0..menu.choices.len() {
+                    let source = menu.choices[i]
+                    let explicit = !can_bind_field(s,source,menu.target)
+                    let name = field_name(s,source)
+                    let label = if explicit { "Convert · $name" } else { name.clone() }
+                    button(mut v, "source-$i", label, st.button, .Bind { source, target: menu.target, explicit })
+                }
+            }
+        }
+    }
+}
+
+pub fn transfer_preview(s: State, transfer: Transfer, mut v: ui.View<Msg>, st: Styles) {
+    if !transfer.moved { return }
+    let text = match transfer.source { .Node(id) => s.nodes[find_node(s.nodes, id)].name.clone(), .Field(reference) => field_name(s, reference), .Resource(reference) => resource_label(s, reference) }
+    let width = v.width()
+    let height = v.height()
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("transfer", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.clamp(transfer.point.x+12.0, 0.0f32, std.num.max(0.0f32, width-220.0)), top: std.num.clamp(transfer.point.y+12.0, 0.0f32, std.num.max(0.0f32, height-30.0)) }, style }) { mut v =>
+        v.text("value", text, st.active)
+    }
+    v.decorative()
+}

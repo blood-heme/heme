@@ -1,0 +1,88 @@
+namespace heme.editor
+
+pub fn texture_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let texture = field_texture(s, reference) ?? heme.Texture2D { cell: ROOT }
+    let resource = texture_resource(s, texture.cell) ?? TextureResource { texture, name: "Use Material Default" }
+    v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !bound_input(s, reference, "value", "Texture2D", 26.0, mut v, st) {
+            let style = drop_style(s, reference, mut v, st.button)
+            v.button_box("value", resource.name, .Fill, .Fixed { pt: 26.0 }, style, .OpenValuePopup { reference, anchor: ui.Rect.zero() })
+            v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
+        }
+        if texture.cell != ROOT { v.text("users", "${texture_users(s, texture)}", st.muted) }
+        binding_handle(s, reference, mut v, st)
+    }
+}
+
+pub fn texture_popup(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let popup = s.value_popup ?? return
+    let texture = field_texture(s, reference) ?? heme.Texture2D { cell: ROOT }
+    let resource = texture_resource(s, texture.cell) ?? TextureResource { texture, name: "Use Material Default" }
+    let left = std.num.clamp(popup.anchor.x+popup.anchor.w-420.0, 6.0f32, std.num.max(6.0f32, v.width()-426.0))
+    let top = std.num.clamp(popup.anchor.y+popup.anchor.h+6.0, 6.0f32, std.num.max(6.0f32, v.height()-590.0))
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.rect("texture-dismiss", ui.Box { w: .Fill, h: .Fill, style: backdrop })
+    v.on_click(.CloseValuePopup)
+    v.on_input { move event => if event.kind is .Down { .. } { .Send(.CloseValuePopup) } else { .Pass } }
+    let position = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("texture-position", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: position }) { mut v =>
+        let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(0x202024)), border_w: 1.0,
+            border: .Some(ink(0x414149)), radius: 9.0, fade_enter: true, pad: ui.Insets.all(10.0) })
+        v.col("texture-popup", ui.Box { w: .Fixed { pt: 420.0 }, gap: 8.0, style: panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
+            v.row("heading", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text("title", "Texture2D", st.text)
+                v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+                if texture.cell != ROOT { v.text("users", "${texture_users(s, texture)} users", st.muted) }
+                if texture.cell != ROOT && extension_field(s,reference) is .Some(field) && field.nullable && binding_source(s,reference).is_none() {
+                    button(mut v,"clear","Clear",st.button,.EditorEvent { reference,name: "select",data: texture_value(heme.Texture2D { cell: ROOT }) })
+                }
+                button(mut v, "close", "×", st.button, .CloseValuePopup)
+            }
+            v.row("resource", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                if texture.cell != ROOT {
+                    v.field("name", "Texture name", resource.name, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st.field }) { move text => .EditorEvent { reference, name: "rename", data: text_value(text) } }
+                }
+                if binding_source(s, reference).is_none() {
+                    button(mut v, "new", "New", st.button, .EditorEvent { reference, name: "new", data: text_value("") })
+                    if texture.cell != ROOT { button(mut v, "copy", "Copy", st.button, .EditorEvent { reference, name: "copy", data: text_value("") }) }
+                    button(mut v, "open", "Open…", st.button, .EditorEvent { reference, name: "open", data: text_value("") })
+                }
+            }
+            v.row("assets", ui.Box { gap: 8.0 }) { mut v =>
+                v.scroll("instances", ui.Box { w: .Fixed { pt: 172.0 }, h: .Fixed { pt: 228.0 } }) { mut v =>
+                    for item in s.textures {
+                        let selected = item.texture.cell == texture.cell
+                        button(mut v, "texture-${item.texture.cell}", item.name, if selected { st.active } else { st.button },
+                            .EditorEvent { reference, name: "select", data: texture_value(item.texture) })
+                    }
+                }
+                texture_preview(s, reference, mut v, st)
+            }
+            if texture.cell != ROOT && !is_target(s,texture.cell) {
+                v.row("source", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.text("path", texture_source_name(resource.texture.source(s.preview.graph.frame)), st.muted)
+                    v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+                    button(mut v, "replace", "Replace…", st.button, .EditorEvent { reference, name: "replace", data: text_value("") })
+                }
+            }
+            let node = s.nodes[find_node(s.nodes, reference.node)]
+            if related_property(s, reference, UV_VALUE) is .Some(uv) {
+                v.col("uv", ui.Box { gap: 4.0 }) { mut v => property_editor(s, node, uv, mut v, st, 398.0) }
+            }
+        }
+    }
+}
+
+pub fn texture_popup_field_id(s: State, reference: FieldRef) -> Option<ui.Id> {
+    if s.value_popup.is_none() { return leaf_field_id(s, reference) }
+    let popup = s.value_popup ?? return .None
+    if reference.node != popup.reference.node { return .None }
+    let root = ui.key("shell").child("texture-position").child("texture-popup")
+    let uv = related_property(s, popup.reference, UV_VALUE) ?? return .None
+    match reference.part {
+        .Value(index) if index == uv => .Some(root.child("uv").child("property-$index")),
+        .Member { property, member } if property == uv => .Some(root.child("uv").child("property-$property").child("members").child("row-${member/2}").child("member-$member")),
+        _ => .None
+    }
+}

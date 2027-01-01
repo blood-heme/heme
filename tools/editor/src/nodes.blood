@@ -1,0 +1,37 @@
+namespace heme.editor
+
+pub const ROOT: u64 = std.u64.MAX
+pub struct Node {
+    pub unavailable: bool = false
+    pub id: u64
+    pub graph: u64 = 0
+    pub extent: Option<fn(u64,heme.runtime.Frame) -> heme.types.Vector2> = .None
+    pub spatial: Option<fn(u64, heme.runtime.Frame) -> heme.types.PositionTarget> = .None
+    pub window: Option<fn(u64, heme.runtime.Frame) -> heme.Window> = .None
+    pub renderer: Option<fn(u64, heme.runtime.Frame) -> u64> = .None
+    pub on_remove: Option<fn(u64, [heme.schema.Description], mut heme.runtime.Frame)> = .None
+    pub name_label: str = "Name"
+    pub name_type: Option<heme.schema.Type> = .Some(heme.schema.text_type())
+    pub actions: Vec<heme.schema.Action> = []
+    pub schema: Option<fn(u64, heme.runtime.Frame) -> heme.schema.Description> = .None
+    pub name: str
+    pub kind: str
+    pub type_label: str = "Node"
+    pub composite: bool = false
+    pub cell: u64 = ROOT
+    pub properties: Vec<heme.schema.Property> = []
+    pub ports: Vec<Port> = []
+    pub x: f32 = 24.0
+    pub y: f32 = 24.0
+}
+pub fn node_description(node: Node, frame: heme.runtime.Frame) -> heme.schema.Description {
+    if node.schema is .Some(describe) { let description = describe(node.cell, frame); description.name = node.name.clone(); return description.clone() }
+    heme.schema.Description { kind: node.kind.clone(), label: node.type_label.clone(), name: node.name.clone(), cell: node.cell, properties: node.properties.clone(), extent: node.extent, spatial: node.spatial, window: node.window, renderer: node.renderer }
+}
+pub fn find_node(nodes: [Node], id: u64) -> u64 { for i in 0..nodes.len() { if nodes[i].id == id { return i } }; ROOT }
+pub fn find_cell(nodes: [Node], cell: u64) -> u64 { for node in nodes { if node.cell == cell && node.cell != ROOT { return node.id } }; ROOT }
+pub fn descendant(nodes: [Node], id: u64, ancestor: u64) -> bool {
+    let cursor = id
+    while cursor != ROOT { if cursor == ancestor { return true }; let index = find_node(nodes, cursor); if index == ROOT { break }; cursor = nodes[index].graph }
+    false
+}

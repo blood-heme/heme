@@ -1,0 +1,6 @@
+Package {
+    name: "heme.dial"
+    src: "src"
+    ffi: Ffi {}
+    deps: [Dep { name: "heme", source: .Path { path: "../../.." }, allow_ffi: true }]
+}

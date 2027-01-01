@@ -1,0 +1,99 @@
+namespace heme.editor
+
+pub const PROJECT_VERSION: u64 = 1
+pub const PROJECT_RUNTIME: u64 = 1
+
+@derive(std.Json)
+pub struct ModuleRequirement { pub module_version: str = "", pub key: str = "", pub category: str = "", pub label: str = "", pub id: u64, pub path: str, pub types: Vec<str> = [], pub targets: Vec<str> = [] }
+pub enum ModuleStatus { Loaded, Missing, Failed(str) }
+@derive(std.Json)
+pub struct SavedMember { pub key: str, pub label: str, pub value: heme.schema.Value }
+@derive(std.Json)
+pub struct SavedProperty { pub key: str, pub label: str, pub value: heme.schema.Value, pub members: Vec<SavedMember> = [] }
+@derive(std.Json)
+pub struct SavedPort { pub name: str, pub input: bool, pub kind: str, pub label: str, pub color: u32, pub cell: u64, pub many: bool = false, pub exclusive: bool = false }
+@derive(std.Json)
+pub struct SavedNode {
+    pub editor_only: bool = false,
+    pub id: u64, pub graph: u64, pub kind: str, pub label: str, pub name: str, pub cell: u64
+    pub module: Option<u64> = .None
+    pub composite: bool = false
+    pub x: f32, pub y: f32
+    pub properties: Vec<SavedProperty> = []
+    pub ports: Vec<SavedPort> = []
+}
+@derive(Eq, std.Json)
+pub struct SavedEndpoint { pub node: u64, pub port: str, pub input: bool }
+@derive(std.Json)
+pub struct SavedEdge { pub source: SavedEndpoint, pub target: SavedEndpoint }
+@derive(Eq, std.Json)
+pub struct SavedField { pub node: u64, pub name: bool = false, pub property: str = "", pub member: Option<str> = .None }
+@derive(std.Json)
+pub struct SavedBinding { pub explicit: bool = false, pub source: SavedField, pub target: SavedField }
+@derive(std.Json)
+pub struct PreviewHandles { pub window: u64 = ROOT }
+pub fn snapshot_cell(cell: heme.runtime.Cell) -> heme.scene.Cell { heme.scene.Cell { integers: [n for n in cell.integers], numbers: [n for n in cell.numbers], bytes: [b for b in cell.bytes], revision: cell.revision } }
+pub fn restore_cell(saved: heme.scene.Cell) -> heme.runtime.Cell {
+    let cell = heme.runtime.Cell { revision: saved.revision }
+    for i in 0..16 { cell.integers[i] = saved.integers[i]; cell.numbers[i] = saved.numbers[i] }
+    for i in 0..256 { cell.bytes[i] = saved.bytes[i] }
+    cell
+}
+@derive(std.Json)
+pub struct ProjectData {
+    pub sockets: Vec<heme.scene.Socket> = []
+    pub scene_links: Vec<ParameterLink> = []
+    pub disabled_stdlib: Vec<str> = []
+    pub disabled_modules: Vec<str> = []
+    pub watches: Vec<Watch> = []
+    pub exposed: Vec<SavedField> = []
+    pub version: u64 = PROJECT_VERSION
+    pub runtime: u64 = PROJECT_RUNTIME
+    pub name: str = "Untitled"
+    pub modules: Vec<ModuleRequirement> = []
+    pub nodes: Vec<SavedNode> = []
+    pub cells: Vec<heme.scene.Cell> = []
+    pub samplers: Vec<Vec<u64>> = []
+    pub texels: Vec<u32> = []
+    pub published: Vec<heme.runtime.Resource> = []
+    pub resources: Vec<heme.scene.Resource> = []
+    pub edges: Vec<SavedEdge> = []
+    pub bindings: Vec<SavedBinding> = []
+    pub preview: PreviewHandles = PreviewHandles {}
+}
+
+@derive(std.Json)
+pub struct Folder {
+    pub library: heme.scene.Library
+    pub name: str
+    pub modules: Vec<ModuleRequirement> = []
+    pub disabled_modules: Vec<str> = []
+    pub alternate: bool = false
+}
+
+pub struct StoredScene { pub id: u64, pub data: ProjectData }
+
+pub enum ProjectCommand { LoadScene(u64), UnloadScene, New, Open, OpenRecent(str), Save, SaveAs, AddGlobal, LocateGlobal(u64), RemoveGlobal(u64), AddModule, LocateModule(u64), RetryModules, RemoveModule(u64), CheckModules }
+pub struct Project {
+    pub library: heme.scene.Library = heme.scene.Library {}
+    pub active: u64 = 1
+    pub stored: Vec<StoredScene> = []
+    pub folder: bool = false
+    pub alternate: bool = false
+    pub disabled_modules: Vec<str> = []
+    pub watches: Vec<Watch> = []
+    pub exposed: Vec<SavedField> = []
+    pub path: Option<str> = .None
+    pub name: str = "Untitled"
+    pub modules: Vec<ModuleRequirement> = []
+    pub statuses: Vec<ModuleStatus> = []
+    pub retained: Vec<SavedNode> = []
+    pub resources: Vec<heme.scene.Resource> = []
+    pub inactive_bindings: Vec<SavedBinding> = []
+    pub inactive_edges: Vec<SavedEdge> = []
+    pub dirty: bool = false
+}
+
+pub fn project_directory(project: Project) -> str { if project.path is .Some(path) { std.path.parent(path) ?? "." } else { "." } }
+pub fn module_path(project: Project, requirement: ModuleRequirement) -> str { if requirement.path.starts_with("/") { requirement.path.clone() } else { std.path.normalize(std.path.join(project_directory(project), requirement.path)) } }
+pub fn saved_node(project: Project, id: u64) -> Option<SavedNode> { for node in project.retained { if node.id == id { return .Some(node.clone()) } }; .None }

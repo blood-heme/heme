@@ -1,0 +1,40 @@
+namespace heme
+
+pub const SHADER_VALUE: str = "heme.shader"
+
+// Stable built-in resource IDs match the shader references in v1 projects.
+@derive(Copy, Eq, std.Json, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.shader", label: "Shader", opaque: true)
+pub struct Shader { pub id: u64 }
+
+pub struct ShaderInfo {
+    pub resource: Shader
+    pub name: str
+    pub program: types.Shader
+    pub description: str
+    pub strength: bool = true
+    pub levels: bool = false
+}
+
+pub fn builtin_shaders() -> Vec<ShaderInfo> {
+    [ShaderInfo { resource: Shader { id: 0 }, name: "Unlit", program: .Unlit, description: "Preserves the input colors before tinting.", strength: false },
+     ShaderInfo { resource: Shader { id: 1 }, name: "Grayscale", program: .Grayscale, description: "Blends the input colors toward grayscale." },
+     ShaderInfo { resource: Shader { id: 2 }, name: "Invert", program: .Invert, description: "Inverts the red, green and blue channels." },
+     ShaderInfo { resource: Shader { id: 3 }, name: "Posterize", program: .Posterize, description: "Reduces each channel to discrete color levels.", levels: true }]
+}
+
+pub fn Shader.info(shader: Shader) -> Option<ShaderInfo> {
+    for item in builtin_shaders() { if item.resource == shader { return .Some(item.clone()) } }
+    .None
+}
+
+pub fn Material.shader(material: Material, frame: runtime.Frame) -> Shader {
+    if material.id == 0 || !material.valid(frame) { return Shader { id: 0 } }
+    Shader { id: frame.cells[material.id-1].integers[1] }
+}
+pub fn Material.set_shader(material: Material, mut frame: runtime.Frame, shader: Shader) -> bool {
+    if material.id == 0 || !material.valid(frame) || (shader.id >= 4 && shader.id-4 >= frame.shaders.assets.len()) { return false }
+    frame.cells[material.id-1].integers[1] = shader.id
+    frame.cells[material.id-1].revision += 1
+    true
+}

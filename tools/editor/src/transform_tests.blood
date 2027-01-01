@@ -1,0 +1,61 @@
+namespace heme.editor.transform
+
+test "transform tools go through the same register, capture and undo path as providers" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { heme.editor.BuiltinConstructors, heme.editor.BuiltinValueEffects, heme.editor.NoFilePicker } {
+            let s = heme.editor.State.new()
+            assert !register(mut s.catalog)
+            heme.editor.configure_modules(mut s,["heme.transform"],true)
+            heme.editor.add_node(mut s,heme.WINDOW_NODE)
+            heme.editor.add_node(mut s,heme.RENDERER_NODE)
+            heme.editor.create_resource(mut s,0)
+            heme.editor.add_node(mut s,heme.SPRITE_NODE)
+            let id = s.selected
+            let n = s.nodes[heme.editor.find_node(s.nodes,id)]
+            let .Some(ref) = heme.editor.tool_field(s,n,"transform.position2d") else { assert false; return }
+            let .Some(before) = heme.editor.read_field(s,ref) else { assert false; return }
+            let .Some(p) = before.position() else { assert false; return }
+            heme.editor.viewport_mode(mut s,true)
+            let scene = ui.Scene.open<heme.editor.Msg>(1024,1240.0,780.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => heme.editor.draw(0,state,mut v) }
+            let rect = heme.editor.tool_rect(s,scene)
+            let pixels = s.preview.window.size(s.preview.graph.frame)
+            let x = rect.x+rect.w*p.x.to_f32()/pixels.width.to_f32()
+            let y = rect.y+rect.h*p.y.to_f32()/pixels.height.to_f32()
+            let count = s.undo.len()
+            assert heme.editor.tool_input(mut s,scene,.Down { x,y })
+            assert heme.editor.tool_input(mut s,scene,.Move { x: x+8.0,y })
+            assert heme.editor.tool_input(mut s,scene,.Up { x: x+16.0,y })
+            assert s.undo.len() == count+1
+            assert heme.editor.read_field(s,ref) != .Some(before.clone())
+            heme.editor.travel(mut s,false)
+            assert heme.editor.read_field(s,ref) == .Some(before.clone())
+            heme.editor.add_node(mut s,heme.INSTANCE_NODE)
+            let mesh = s.nodes[heme.editor.find_node(s.nodes,s.selected)].clone()
+            assert movable(s,mesh) && scalable(s,mesh) && rotatable(s,mesh)
+            assert !pivotable(s,mesh)
+            let .Some(size) = heme.editor.tool_field(s,mesh,"transform.scale3d") else { assert false; return }
+            let .Some(original) = heme.editor.read_field(s,size) else { assert false; return }
+            let history = s.undo.len()
+            heme.editor.sync_tool(mut s)
+            let cx = rect.x+rect.w*0.5
+            let cy = rect.y+rect.h*0.5
+            assert heme.editor.tool_input(mut s,scene,.Down { x: cx+35.0,y: cy-35.0 })
+            assert heme.editor.tool_input(mut s,scene,.Move { x: cx+70.0,y: cy-35.0 })
+            assert heme.editor.read_field(s,size) != .Some(original.clone())
+            assert heme.editor.tool_input(mut s,scene,.Cancel)
+            assert heme.editor.read_field(s,size) == .Some(original.clone())
+            assert s.undo.len() == history
+            let .Some(yaw) = heme.editor.tool_field(s,mesh,"transform.yaw") else { assert false; return }
+            let old_yaw = heme.editor.read_field(s,yaw)
+            assert heme.editor.tool_input(mut s,scene,.Down { x: cx-38.0,y: cy })
+            assert heme.editor.tool_input(mut s,scene,.Up { x: cx+50.0,y: cy+6.0 })
+            assert heme.editor.read_field(s,yaw) != old_yaw
+            assert s.undo.len() == history+1
+            heme.editor.viewport_mode(mut s,false)
+            assert heme.editor.active_tool(s).is_none()
+            assert !heme.editor.tool_input(mut s,scene,.Down { x: cx,y: cy })
+        }
+    }
+}

@@ -1,0 +1,63 @@
+namespace heme.editor
+
+pub struct RecentProjects {
+    pub file: str = ""
+    pub directory: str = ""
+    pub paths: Vec<str> = []
+}
+
+priv fn remember(mut recent: RecentProjects,path: str) {
+    let normalized = std.path.normalize(if path.starts_with("/") { path.clone() } else { std.path.join(recent.directory,path) })
+    let paths: Vec<str> = [normalized.clone()]
+    for entry in recent.paths {
+        if paths.len() == 5 { break }
+        if entry != normalized { paths.push(entry.clone()) }
+    }
+    recent.paths = move paths
+}
+
+pub fn read_recent(file: str,directory: str) -> RecentProjects needs { std.sys.Fs } {
+    let recent = RecentProjects { file: file.clone(),directory: directory.clone() }
+    let data = std.sys.Fs.read_text(file) ?? return recent
+    let paths = std.json.decode<Vec<str>>(data) ?? return recent
+    for path in paths {
+        if recent.paths.len() == 5 { break }
+        if !path.starts_with("/") || !path.ends_with(".heme") || recent.paths.contains(path) { continue }
+        if std.sys.Fs.exists(path) ?? false { recent.paths.push(path.clone()) }
+    }
+    recent
+}
+
+priv fn persist(recent: RecentProjects) needs { std.sys.Fs } {
+    if recent.file.is_empty() { return }
+    let directory = std.path.parent(recent.file) ?? return
+    std.sys.Fs.make_dir_all(directory) ?? return
+    std.sys.Fs.write_atomic(recent.file,std.bytes.of_str(std.json.encode(recent.paths))) ?? return
+}
+
+pub fn remember_project(mut recent: RecentProjects,path: str) needs { std.sys.Fs } {
+    if recent.file.is_empty() { return }
+    remember(mut recent,path)
+    persist(recent)
+}
+
+pub fn forget_project(mut recent: RecentProjects,path: str) needs { std.sys.Fs } {
+    recent.paths = [entry.clone() for entry in recent.paths if entry != path]
+    persist(recent)
+}
+
+pub fn restore_recent(mut s: State) needs { std.sys.Fs,heme.modules.Native,std.Unsafe } {
+    let paths = s.globals.recent.paths.clone()
+    for path in paths {
+        let .Ok(document) = read_document(path) else { forget_project(mut s.globals.recent,path); continue }
+        install_document(mut s,document)
+        return
+    }
+}
+
+pub fn recent_label(path: str) -> str {
+    let project = if (std.path.file_name(path) ?? "") == "project.heme" { std.path.parent(path) ?? path.clone() } else { path.clone() }
+    let name = std.path.file_name(project) ?? project.clone()
+    let folder = std.path.parent(project) ?? ""
+    "$name    —    $folder"
+}

@@ -1,0 +1,156 @@
+namespace heme.editor
+
+pub fn register_scenes(mut catalog: Catalog) {
+    let _ = catalog.register_resource(ResourceType { referenced: .Some(uses_scene), id: heme.scene.VALUE, label: "Scene", create: .Some(new_scene), delete: .Some(delete_scene),
+        items: scene_items, value: scene_value, draw: scene_inspector, on_event: scene_event, prepare_thumbnails: .Some(prepare_scene_tiles), tile: .Some(scene_tile) })
+    let _ = catalog.register_value(ValueType { id: "heme.control.scene", label: "Scene", draw: scene_control,
+        draw_popup: .Some(scene_menu), on_event: .Some(pick_popup_value), field_id: .Some(leaf_field_id) })
+}
+
+pub fn scene_name(s: State, id: u64) -> str {
+    let i = s.project.library.find(id) ?? return "None"
+    s.project.library.entries[i].name.clone()
+}
+
+pub fn new_scene(mut s: State) -> Option<u64> {
+    let id: u64 = 1
+    while s.project.library.find(id).is_some() || (s.project.stored.any { item => item.id == id }) { id += 1 }
+    s.project.library.entries.push(heme.scene.Entry { id,name: "Scene $id" })
+    .Some(id)
+}
+
+priv fn scene_items(s: State) -> Vec<ResourceItem> {
+    let items: Vec<ResourceItem> = []
+    for entry in s.project.library.entries {
+        let detail = if entry.id == s.project.active { "Active" } else { "Scene" }
+        items.push(ResourceItem { key: entry.id,name: entry.name.clone(),detail: if entry.id == s.project.library.startup { "$detail · Startup" } else { detail.clone() } })
+    }
+    items
+}
+
+priv fn scene_value(_s: State, id: u64) -> Option<heme.schema.Value> { .Some(heme.schema.Value.pack(heme.scene.VALUE,id)) }
+
+priv fn scene_event(mut s: State, id: u64, name: str, data: heme.schema.Value) {
+    let i = s.project.library.find(id) ?? return
+    if name == "rename" { s.project.library.entries[i].name = data.text() ?? return }
+    if name == "startup" { s.project.library.startup = id }
+}
+
+priv fn prepare_scene_tiles(mut s: State) {
+    if !s.preview.graph.frame.recording || s.resource_list { return }
+    let seen = Set.new<u64>()
+    for item in s.children.list {
+        if !item.loaded || item.graph.frame.commands.len() < 4 || !seen.insert(item.id) { continue }
+        let commands = item.graph.frame.commands.clone()
+        let slot = s.external_slot("scene-tile-${item.id}")
+        s.shader_previews.push(ShaderPreview { slot,commands })
+    }
+}
+
+priv fn scene_tile(s: State, id: u64, size: f32, mut v: ui.View<Msg>) {
+    let active = id == s.project.active
+    if active && s.preview.graph.frame.recording {
+        let window = s.preview.window.size(s.preview.graph.frame)
+        let scale = std.num.min(size/window.width.to_f32(),size/window.height.to_f32())
+        v.image("live",ui.Size { w: window.width.to_f32()*scale,h: window.height.to_f32()*scale },ui.ImageId.external(PREVIEW_SLOT))
+        return
+    }
+    if s.value_slots.lookup("scene-tile-$id") is .Some(raw) {
+        for item in s.children.list {
+            if item.id != id || !item.loaded || item.graph.frame.commands.len() < 4 { continue }
+            let width = item.graph.frame.commands[0].to_f32()
+            let height = item.graph.frame.commands[1].to_f32()
+            let scale = std.num.min(size/width,size/height)
+            v.image("instance",ui.Size { w: width*scale,h: height*scale },ui.ImageId.external(ui.ExternalSlot { raw: raw.to_u32() }))
+            return
+        }
+    }
+    let style = v.style(ui.Style { font: ui.Font.sized(size*0.17,ui.FACE_MEDIUM),color: .Some(ink(if active { 0xff7777 } else { 0xbabac6 })) })
+    v.text("scene",if active { "▶  Active" } else if id == s.project.library.startup { "Startup" } else { "Scene" },style)
+}
+
+priv fn scene_inspector(s: State, id: u64, mut v: ui.View<Msg>, st: Styles) {
+    let selected = s.resource_selection ?? return
+    heading(mut v,"title","Scene")
+    v.field("name","Scene name",scene_name(s,id),ui.FieldSpec { h: .Fixed { pt: 28.0 },style: st.field }) { move text => .ResourceEvent { reference: selected,name: "rename",data: text_value(text) } }
+    if id != s.project.active && id != s.project.library.startup { action_button(mut v,"delete","Delete Scene",.Danger,.DeleteResource) }
+    if id == s.project.active { action_button(mut v,"unload","Unload Scene",.Secondary,.ProjectRequest(.UnloadScene)) }
+    else { action_button(mut v,"load","Load Scene",.Primary,.ProjectRequest(.LoadScene(id))) }
+    if id == s.project.library.startup { v.text("startup","Startup scene",st.muted) }
+    else { action_button(mut v,"startup","Set as Startup",.Secondary,.ResourceEvent { reference: selected,name: "startup",data: text_value("") }) }
+}
+
+pub fn scene_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let current = (read_field(s, reference) ?? return).decode<u64>() ?? return
+    v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !bound_input(s, reference, "value", "Scene", 26.0, mut v, st) {
+            let label = scene_name(s,current)
+            let style = drop_style(s, reference, mut v, st.button)
+            v.button_box("value", "$label  ▾", .Fill, .Fixed { pt: 26.0 }, style, .OpenValuePopup { reference, anchor: ui.Rect.zero() })
+            v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
+        }
+        binding_handle(s, reference, mut v, st)
+    }
+    let cell = s.nodes[find_node(s.nodes,reference.node)].cell
+    if instance_surface(s,cell) is .Some(surface) {
+        slot_preview(s,.Some(surface.slot),surface.size.width.to_u64(),surface.size.height.to_u64(),mut v)
+    }
+}
+
+// The surface belongs to a live instance. Its latest image remains valid
+// between render ticks, including while paused or using CPU rendering.
+pub fn instance_surface(s: State,cell: u64) -> Option<EmbeddedSurface> {
+    for surface in s.surfaces {
+        let index = surface.owner ?? continue
+        if index >= s.children.list.len() { continue }
+        let item = s.children.list[index]
+        if item.loaded && item.selected && item.parent.is_none() && item.owner == cell { return .Some(surface.clone()) }
+    }
+    .None
+}
+
+pub fn scene_menu(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    let popup = s.value_popup ?? return
+    let current = (read_field(s,reference) ?? return).decode<u64>() ?? return
+    let height = std.num.min(280.0f32, 52.0+28.0*(s.project.library.entries.len()+1).to_f32())
+    let top = std.num.clamp(popup.anchor.y+30.0, 8.0f32, v.height()-height-8.0)
+    let left = v.width()-panel_sizes(s, v.width(), v.height()).inspector+4.0
+    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.rect("dismiss-scene", ui.Box { w: .Fill, h: .Fill, style: backdrop })
+    v.on_click(.CloseValuePopup)
+    let overlay = v.style(ui.Style { overlay: true })
+    v.col("scene-position", ui.Box { pad: ui.Insets { left, top, right: 12.0 }, style: overlay }) { mut v =>
+        v.scroll("menu", ui.Box { h: .Fixed { pt: height }, style: st.panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
+            let items = scene_items(s)
+            items.push(ResourceItem { key: 0,name: "None" })
+            for item in items {
+                if item.key == s.project.active { continue }
+                button(mut v,"scene-${item.key}",item.name,if current == item.key { st.active } else { st.button },
+                    .EditorEvent { reference,name: "select",data: heme.schema.Value.pack(heme.scene.VALUE,item.key) })
+            }
+        }
+    }
+}
+
+priv fn delete_scene(mut s: State, id: u64) -> bool {
+    if id == s.project.active || id == s.project.library.startup { return false }
+    for node in s.nodes {
+        for reference in node_fields(node) {
+            if read_field(s,reference) is .Some(value) && value.type_id == heme.scene.VALUE && value.decode<u64>() == .Some(id) { return false }
+        }
+    }
+    s.project.library.entries = [entry.clone() for entry in s.project.library.entries if entry.id != id]
+    true
+}
+
+priv fn uses_scene(scene: ProjectData, id: u64) -> bool {
+    for node in scene.nodes {
+        if node.cell < scene.cells.len() && heme.scene.target(node.kind,restore_cell(scene.cells[node.cell])) == .Some(id) { return true }
+        for property in node.properties {
+            let value = property.value
+            if value.type_id == heme.scene.VALUE && value.decode<u64>() == .Some(id) { return true }
+        }
+    }
+    false
+}

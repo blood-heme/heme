@@ -1,0 +1,130 @@
+namespace heme.editor
+
+// Built-ins have stable IDs and are always available, even in empty projects.
+pub fn register_shader_resources(mut catalog: Catalog) {
+    let _ = catalog.register_resource(ResourceType { referenced: .Some(uses_shader), delete: .Some(delete_shader), id: heme.SHADER_VALUE, label: "Shader",
+        create: .Some(new_shader),snapshot: .Some(snapshot_shaders),restore: .Some(restore_shaders),
+        items: shader_items, value: shader_value, draw: shader_inspector, on_event: shader_event,
+        thumbnail: .Some(shader_chip), tile: .Some(shader_tile), prepare: .Some(prepare_shader), prepare_thumbnails: .Some(prepare_shader_chips) })
+}
+
+pub fn resource_catalog(s: State, type_id: str) -> Option<u64> {
+    for i in 0..s.catalog.resources.len() { if s.catalog.resources[i].id == type_id { return .Some(i) } }
+    .None
+}
+
+priv fn shader_items(s: State) -> Vec<ResourceItem> {
+    let items = [ResourceItem { key: info.resource.id, name: info.name.clone(), detail: "Built-in" } for info in heme.builtin_shaders()]
+    for i in 0..s.preview.graph.frame.shaders.assets.len() {
+        let asset = s.preview.graph.frame.shaders.assets[i]
+        if asset.code.source.is_empty() { continue }
+        items.push(ResourceItem { key: i+4, name: asset.name.clone(), detail: "WGSL" })
+    }
+    items
+}
+priv fn shader_value(s: State, id: u64) -> Option<heme.schema.Value> {
+    let shader = heme.Shader { id }
+    if id >= 4 && id-4 >= s.preview.graph.frame.shaders.assets.len() { return .None }
+    .Some(heme.schema.Value.pack(heme.SHADER_VALUE,shader))
+}
+priv fn shader_event(mut s: State, id: u64, name: str, data: heme.schema.Value) {
+    if id >= 4 && id-4 < s.preview.graph.frame.shaders.assets.len() {
+        if name == "edit" { s.edit_shader = .Some(id); return }
+        if name == "rename" { s.preview.graph.frame.shaders.assets[id-4].name = data.text() ?? return; return }
+    }
+    if name != "new_material" { return }
+    let value = shader_value(s,id) ?? return
+    let catalog = resource_catalog(s,heme.MATERIAL_VALUE) ?? return
+    create_resource(mut s,catalog)
+    let selected = s.resource_selection ?? return
+    if selected.catalog == catalog { resource_event(mut s,selected,heme.SHADER_VALUE,value) }
+}
+priv fn prepare_shader(mut s: State, id: u64) {
+    if s.preview.graph.frame.recording { prepare_wgsl(mut s,id,heme.Material {}); return }
+    let info = heme.Shader { id }.info() ?? return
+    prepare_sphere(mut s,"heme.shader.$id",1,heme.types.Surface { shader: info.program },.None)
+}
+priv fn prepare_shader_chips(mut s: State) {
+    for info in heme.builtin_shaders() { prepare_shader(mut s,info.resource.id) }
+    // Share the standalone inspector render with tiles and list thumbnails.
+    if !s.preview.graph.frame.recording { return }
+    for i in 0..s.preview.graph.frame.shaders.assets.len() { if !s.preview.graph.frame.shaders.assets[i].code.source.is_empty() { prepare_shader(mut s,4+i) } }
+}
+priv fn shader_chip(s: State, id: u64, mut v: ui.View<Msg>) {
+    if s.value_slots.lookup("heme.shader.$id") is .Some(raw) {
+        v.image("shader-icon",ui.Size { w: 26.0,h: 26.0 },ui.ImageId.external(ui.ExternalSlot { raw: raw.to_u32() }))
+    }
+}
+
+pub fn shader_selector(s: State, selected: ResourceRef, shader: heme.Shader, mut v: ui.View<Msg>, st: Styles) {
+    let catalog = resource_catalog(s,heme.SHADER_VALUE) ?? return
+    let current = ResourceRef { catalog,key: shader.id }
+    let expanded = s.shader_picker == .Some(selected)
+    let highlight = s.transfer is .Some(drag) && drag.moved && drag.source is .Resource(source) && source.catalog == catalog
+    v.col("input-${heme.SHADER_VALUE}",ui.Box { gap: 4.0 }) { mut v =>
+        v.text("label","Shader",st.muted)
+        v.row("selection",ui.Box { gap: 5.0,align: .Center }) { mut v =>
+            shader_chip(s,shader.id,mut v)
+            let name = resource_label(s,current)
+            v.button_box("picker","$name  ▾",.Fill,.Fixed { pt: 28.0 },if expanded || highlight { st.active } else { st.button },
+                .ShaderPicker(if expanded { .None } else { .Some(selected) }))
+            button(mut v,"inspect","Inspect",st.button,.SelectResource(current))
+        }
+        if expanded {
+            let items = s.catalog.resources[catalog].items
+            for item in items(s) {
+                let value = resource_value(s,ResourceRef { catalog,key: item.key }) ?? continue
+                v.button_box("option-${item.key}",item.name,.Fill,.Fixed { pt: 26.0 },if item.key == shader.id { st.active } else { st.button },
+                    .ResourceEvent { reference: selected,name: heme.SHADER_VALUE,data: value })
+            }
+        }
+    }
+}
+
+priv fn shader_inspector(s: State, id: u64, mut v: ui.View<Msg>, st: Styles) {
+    let selected = s.resource_selection ?? return
+    v.col("shader-$id",ui.Box { gap: 8.0 }) { mut v =>
+        let name = resource_label(s,selected)
+        if (heme.Shader { id }).info() is .Some(info) {
+            v.row("title",ui.Box { align: .Center }) { mut v =>
+                heading(mut v,"name",info.name)
+                v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+                ui.kit.badge(mut v,"type","Built-in",.Neutral,.Dark)
+            }
+            resource_preview(s,"heme.shader.$id",160,160,mut v)
+            v.text("about",info.description,st.muted)
+            v.text("inputs","Sampler [0]",st.text)
+            v.text("parameters",if info.levels { "Tint, opacity, strength, levels" } else if info.strength { "Tint, opacity, strength" } else { "Tint, opacity" },st.muted)
+        } else if id >= 4 && id-4 < s.preview.graph.frame.shaders.assets.len() {
+            heading(mut v,"type","WGSL Shader")
+            if s.preview.graph.frame.recording { resource_preview(s,"heme.shader.$id",160,160,mut v) }
+            v.field("name","Shader name",name,ui.FieldSpec { h: .Fixed { pt: 28.0 },style: st.field }) { move text =>
+                .ResourceEvent { reference: selected,name: "rename",data: text_value(text) }
+            }
+            v.button_box("source","Edit WGSL…",.Fill,.Fixed { pt: 30.0 },st.active,
+                .ResourceEvent { reference: selected,name: "edit",data: text_value("") })
+            heading(mut v,"params","Material inputs")
+            let inputs = s.preview.graph.frame.shaders.assets[id-4].code.inputs
+            if inputs.is_empty() { v.text("none","No custom inputs",st.muted) }
+            for input in inputs {
+                let kind = if input.width == 1 { "f32" } else { "vec${input.width}f" }
+                v.text(input.name,"${input.name}  ·  $kind",st.text)
+            }
+        }
+        v.button_box("new","+ Material with $name",.Fill,.Fixed { pt: 30.0 },st.button,
+            .ResourceEvent { reference: selected,name: "new_material",data: text_value("") })
+        let catalog = resource_catalog(s,heme.MATERIAL_VALUE) ?? return
+        heading(mut v,"users","Used by")
+        let users = [item.clone() for item in s.materials if item.material.shader(s.preview.graph.frame).id == id]
+        if users.is_empty() { v.text("empty","No materials yet",st.muted) }
+        for item in users {
+            v.button_box("material-${item.material.id}",item.name,.Fill,.Fixed { pt: 28.0 },st.button,
+                .SelectResource(ResourceRef { catalog,key: item.material.id }))
+        }
+    }
+}
+
+priv fn uses_shader(scene: ProjectData, id: u64) -> bool {
+    for link in scene.scene_links { if link.target.shader == id { return true } }
+    false
+}

@@ -1,0 +1,67 @@
+namespace heme.editor
+
+pub fn boundary_rect(s: State, input: bool) -> Option<ui.Rect> {
+    if s.scope == 0 { return .None }
+    let ports = s.nodes[find_node(s.nodes, s.scope)].ports
+    let count: u64 = 0
+    for port in ports { if port.input == input { count += 1 } }
+    if count == 0 { return .None }
+    let left: f32 = 24.0
+    let top: f32 = 36.0
+    let right: f32 = 400.0
+    for node in s.nodes {
+        if !graph_visible(s, node) { continue }
+        left = std.num.min(left, node.x)
+        top = std.num.min(top, node.y)
+        right = std.num.max(right, node.x+card_width(node))
+    }
+    .Some(ui.Rect { x: if input { left-300.0 } else { right+80.0 }, y: top, w: 240.0, h: TITLE_HEIGHT+count.to_f32()*PORT_HEIGHT+4.0 })
+}
+
+pub fn boundary_point(s: State, endpoint: Endpoint, input: bool) -> Option<ui.canvas.Pt> {
+    let .Some(rect) = boundary_rect(s, input) else { return .None }
+    let row: u64 = 0
+    for port in s.nodes[find_node(s.nodes, s.scope)].ports {
+        if port.input != input { continue }
+        if port.binding == .Some(endpoint) { return .Some(ui.canvas.Pt.new(if input { rect.x+rect.w-12.0 } else { rect.x+12.0 }, rect.y+TITLE_HEIGHT+1.0+row.to_f32()*PORT_HEIGHT+PORT_HEIGHT*0.5)) }
+        row += 1
+    }
+    .None
+}
+
+pub fn display_edge(s: State, edge: Edge) -> Option<(ui.canvas.Pt, ui.canvas.Pt)> {
+    let source = visible_endpoint(s, edge.source)
+    let target = visible_endpoint(s, edge.target)
+    if source is .Some(a) && target is .Some(b) {
+        if a.node == b.node { return .None }
+        return .Some((port_point(s, a), edge_end(s, b, edge)))
+    }
+    if s.scope == 0 { return .None }
+    if source is .Some(a) && boundary_point(s, edge.source, false) is .Some(b) { return .Some((port_point(s, a), b)) }
+    if target is .Some(b) && boundary_point(s, edge.target, true) is .Some(a) { return .Some((a, edge_end(s, b, edge))) }
+    .None
+}
+
+pub fn paint_boundaries(s: State, mut v: ui.View<Msg>) {
+    for input in [true, false] {
+        let .Some(rect) = boundary_rect(s, input) else { continue }
+        let zoom = s.camera.zoom
+        let point = s.camera.screen(ui.canvas.Pt.new(rect.x, rect.y))
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: point.x, y: point.y, w: rect.w*zoom, h: rect.h*zoom }, radius: 7.0*zoom, fill: ink(0x202024), border_w: 1.0, border_color: ink(0x52525b) })
+        let font = ui.Font { face: ui.FACE_MEDIUM, explicit_face: true, size_pt: 12.0*zoom }
+        let _ = v.paint_text(if input { "Inputs" } else { "Outputs" }, ui.PaintText { at: ui.Rect { x: point.x+7.0*zoom, y: point.y+5.0*zoom, w: 220.0*zoom, h: 18.0*zoom }, color: ink(0xe4e4e7), font })
+        let row: u64 = 0
+        for port in s.nodes[find_node(s.nodes, s.scope)].ports {
+            if port.input != input { continue }
+            let at = ui.Rect { x: point.x+7.0*zoom, y: point.y+(TITLE_HEIGHT+4.0+row.to_f32()*PORT_HEIGHT)*zoom, w: 226.0*zoom, h: 17.0*zoom }
+            let label = ui.Rect { x: at.x+(if input { 55.0*zoom } else { 0.0 }), y: at.y, w: at.w-55.0*zoom, h: at.h }
+            let _ = v.paint_text(if input { "${port.title()} ●" } else { "○ ${port.title()}" }, ui.PaintText { at: label, color: ink(0xd4d4d8), font: ui.Font { align: if input { .Right } else { .Left }, ..font } })
+            let _ = v.paint_text(port_hint(port), ui.PaintText { at: ui.Rect { x: if input { at.x } else { at.x+at.w-55.0*zoom }, y: at.y+zoom, w: 55.0*zoom, h: at.h }, color: ink(0xa1a1aa), font: ui.Font { face: ui.FACE_REGULAR, explicit_face: true, size_pt: 9.0*zoom, align: if input { .Left } else { .Right } } })
+            row += 1
+        }
+    }
+}
+
+pub fn implicit_link(s: State, edge: Edge) -> bool {
+    s.scope != 0 && visible_endpoint(s, edge.source).is_some() != visible_endpoint(s, edge.target).is_some()
+}

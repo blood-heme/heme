@@ -1,0 +1,20 @@
+namespace heme.schema
+
+// Per consumer, never shared by two scene instances. A revision is an optional
+// fast path. Computed fields without a reliable revision use exact value equality.
+pub struct Sample {
+    pub value: Option<Value> = .None
+    pub stamp: Option<u64> = .None
+}
+
+pub fn Sample.update(mut sample: Sample,value: Value) -> bool {
+    if sample.value is .Some(old) && old == value { return false }
+    sample.value = .Some(value.clone())
+    true
+}
+
+pub struct BindingState {
+    pub source: Sample = Sample {}
+    pub target: Sample = Sample {}
+    pub result: Option<Value> = .None
+}

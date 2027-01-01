@@ -1,0 +1,8 @@
+namespace heme.editor
+
+pub fn run_node_command(mut s: State, command: str) {
+    if command.starts_with("script.") { script_command(mut s,command) }
+    else if command == "node.delete" { remove_selection(mut s) }
+    else if command == "graph.open" { open_graph(mut s, s.selected, 700.0, 400.0) }
+    else if command == "graph.ungroup" { ungroup(mut s, s.selected) }
+}

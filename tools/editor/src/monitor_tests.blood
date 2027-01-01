@@ -1,0 +1,93 @@
+namespace heme.editor
+
+test "observation keeps simulation results and a bounded newest-first event stream" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs } {
+        provide { NoFilePicker,BuiltinConstructors,BuiltinValueEffects } {
+        let s = State.sprite_example(test_texture())
+        let plain = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        send(mut s,.ActivityTab,mut cmds)
+        send(mut s,.Record(.Trace),mut cmds)
+        let key = LiveNode { index: 0,scene: s.project.active,node: s.nodes[1].id,ticket: 0 }
+        send(mut s,.LiveSelect(key),mut cmds)
+        let count = s.nodes.len()
+        send(mut s,.Remove,mut cmds)
+        assert s.nodes.len() == count && s.selection.is_empty()
+        send(mut s,.Select(key.node),mut cmds)
+        assert s.monitor.selected.is_none() && s.selected == key.node
+        send(mut s,.LiveSelect(key),mut cmds)
+        s.monitor.stream.capacity = 9
+        for _step in 0..8 {
+            advance_scenes(mut s,0.05)
+            advance_scenes(mut plain,0.05)
+        }
+        assert plain.monitor.stream.events.is_empty() && plain.monitor.stream.stages.is_empty()
+        assert s.preview.graph.frame.pixels == plain.preview.graph.frame.pixels
+        assert s.monitor.stream.steps == 8 && s.monitor.stream.total > 9
+        assert s.monitor.stream.events.len() == 9
+        for i in 0..9 {
+            let .Some(event) = s.monitor.stream.recent(i) else { assert false; return }
+            assert event.serial == s.monitor.stream.total-i
+        }
+        assert s.monitor.stream.recent(9).is_none()
+        let output = s.preview.renderer.rendered.cell
+        let .Some(rendered) = port_name(s,0,output,false) else { assert false; return }
+        assert rendered.name == "rendered"
+        assert (s.monitor.stream.events.any { event => event.kind == .Delivery })
+        let scene = ui.Scene.open<Msg>(2048,1240.0,780.0)
+        let shell = ui.Window.headless(.Dark)
+        for mode in [Capture.Trace,Capture.Counters,Capture.Off] {
+            if mode != .Trace { send(mut s,.Record(mode),mut cmds) }
+            advance_scenes(mut s,0.05)
+            if mode == .Counters {
+                assert s.monitor.stream.total == 1
+                assert (s.monitor.stream.stages[0].cells.any { c => c.calls > 0 })
+            }
+            scene.invalidate()
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+            shell.core.plan_frame()
+            assert shell.core.gpu.error.is_none()
+        }
+        assert s.monitor.stream.total == 0 && s.monitor.stream.stages.is_empty()
+        }
+    }
+}
+
+test "a reloaded instance gets a new generation without changing its sibling" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs,heme.modules.Native } {
+        provide { BuiltinConstructors } {
+        let s = State.new()
+        let _ = new_scene(mut s)
+        switch_scene(mut s,2)
+        add_node(mut s,heme.WINDOW_NODE)
+        switch_scene(mut s,1)
+        for _i in 0..2 {
+            add_node(mut s,heme.scene.INSTANCE)
+            assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+        }
+        set_capture(mut s.monitor,.Trace)
+        advance_scenes(mut s,0.1)
+        assert s.monitor.stream.loads == 3
+        assert (s.monitor.stream.events.any { event => event.kind == .Created && event.instance.index == 1 })
+        let window = s.children.list[0].program.nodes[s.children.list[0].program.nodes.len()-1].clone()
+        let key = LiveNode { index: 1,scene: 2,ticket: 0,node: window.id }
+        s.monitor.selected = .Some(key)
+        advance_scenes(mut s,0.1)
+        s.children.list[0].graph.frame.cells[window.cell].integers[0] = 731
+        advance_scenes(mut s,0.1)
+        assert (s.monitor.stream.events.any { event => event.kind == .Property && event.instance.index == 1 && event.before != event.after })
+        let first = s.monitor.stream.stages[1].id.generation
+        let second = s.monitor.stream.stages[2].id.generation
+        let loaded = FieldRef { node: s.selected,part: .Value(1) }
+        assert write_field(mut s,loaded,heme.schema.bool_value(false))
+        advance_scenes(mut s,0.1)
+        assert s.monitor.stream.unloads == 1 && !s.monitor.stream.stages[2].active
+        assert write_field(mut s,loaded,heme.schema.bool_value(true))
+        advance_scenes(mut s,0.1)
+        assert s.monitor.stream.stages[1].id.generation == first
+        assert s.monitor.stream.stages[2].id.generation != second
+        close_capture(mut s)
+        assert s.monitor.stream.loads == s.monitor.stream.unloads
+        }
+    }
+}

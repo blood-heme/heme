@@ -1,0 +1,26 @@
+namespace heme.script
+
+// Keep one undo snapshot per touched VM. A failed recording can be retried
+// with a larger buffer without consuming events or retiring live instances.
+@derive(Copy)
+pub struct Change {
+    pub live: u64
+    pub saved: u64
+    pub closing: bool = false
+    pub restore: fn(u64,u64)
+    pub release: fn(u64)
+}
+
+pub fn settle(changes: [Change], commit: bool) {
+    for change in changes {
+        let release = change.release
+        if commit {
+            if change.saved != 0 { release(change.saved) }
+            if change.closing { release(change.live) }
+        } else if change.saved == 0 { release(change.live) }
+        else {
+            let restore = change.restore
+            restore(change.live,change.saved)
+        }
+    }
+}

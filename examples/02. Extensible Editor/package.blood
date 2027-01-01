@@ -1,0 +1,14 @@
+Package {
+    name: "dial_module"
+    version: "0.1.0"
+    entry: "dial_module.entry"
+    src: "src"
+    ffi: Ffi { symbols: ["heme_module_*"] }
+    deps: [
+        Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true },
+        Dep { name: "heme.editor", source: .Path { path: "../../tools/editor" }, allow_ffi: true },
+        Dep { name: "heme.sample_extension", source: .Path { path: "../shared/editor-extension" }, allow_ffi: true },
+        Dep { name: "heme.dial", source: .Path { path: "../shared/dial" }, allow_ffi: true },
+        Dep { name: "heme.modules", source: .Path { path: "../../modules/native-modules" }, allow_ffi: true }
+    ]
+}

@@ -28,11 +28,58 @@ pub fn asset_path(address: u64, mut bytes: [u8]) -> u32 needs { std.Unsafe } {
 }
 
 pub fn frame_count(address: u64) -> u64 needs { std.Unsafe } {
-    let id = heme.runtime.lookup(address, heme.PRIMARY_WINDOW)
+    let id = selected_stage(address)
+    if id == std.u64.MAX { return 0 }
     heme.runtime.read_cell(address, id).integers[2]
 }
 
 pub fn window_dimension(address: u64, dimension: u64) -> u32 needs { std.Unsafe } {
-    let id = heme.runtime.lookup(address, heme.PRIMARY_WINDOW)
+    let id = selected_stage(address)
+    if id == std.u64.MAX { return 0 }
     heme.runtime.read_cell(address, id).integers[dimension].to_u32()
+}
+
+pub fn set_window_fullscreen(address: u64, enabled: bool) needs { std.Unsafe } {
+    let id = selected_stage(address)
+    if id == std.u64.MAX { return }
+    let window = heme.runtime.read_cell(address, id)
+    window.integers[3] = if enabled { 1 } else { 0 }
+    window.revision += 1
+    heme.runtime.write_cell(address, id, window)
+}
+
+priv fn selected_stage(address: u64) -> u64 needs { std.Unsafe } {
+    let selected = heme.runtime.read<heme.runtime.Header>(address).stage
+    if selected != std.u64.MAX { return selected }
+    heme.runtime.lookup(address,heme.PRIMARY_WINDOW)
+}
+
+pub fn stages(address: u64, select: u64) -> u32 needs { std.Unsafe } {
+    let header = heme.runtime.read<heme.runtime.Header>(address)
+    let count: u64 = 0
+    for i in 0..header.resources {
+        let item = heme.runtime.read<heme.runtime.Resource>(header.resource_data.base+i*std.mem.size_of<heme.runtime.Resource>())
+        if item.key != heme.PRIMARY_WINDOW || item.cell >= header.cells { continue }
+        if count == select {
+            header.stage = item.cell
+            heme.runtime.write(address,header)
+        }
+        count += 1
+    }
+    count.to_u32()
+}
+
+// Stage indices stay stable while individual surfaces come and go.
+pub fn window_loaded(address: u64) -> bool needs { std.Unsafe } {
+    let selected = selected_stage(address)
+    let header = heme.runtime.read<heme.runtime.Header>(address)
+    let owner = std.u64.MAX
+    for i in 0..header.resources {
+        let item = heme.runtime.read<heme.runtime.Resource>(header.resource_data.base+i*std.mem.size_of<heme.runtime.Resource>())
+        if item.key == heme.scene.INSTANCE_MARKER { owner = item.cell }
+        if item.key == heme.PRIMARY_WINDOW && item.cell == selected {
+            return owner == std.u64.MAX || heme.runtime.read_cell(address,owner).revision != 0
+        }
+    }
+    false
 }

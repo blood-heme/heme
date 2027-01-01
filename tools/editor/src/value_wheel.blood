@@ -1,0 +1,31 @@
+namespace heme.editor
+
+@derive(Copy)
+pub struct ValueWheel { pub reference: FieldRef, pub remainder: f32 = 0.0 }
+
+pub fn wheel_value(mut s: State, reference: FieldRef, dy: f32, precise: bool, mods: ui.Mods) {
+    if binding_source(s, reference).is_some() { return }
+    let value = read_field(s, reference) ?? return
+    let descriptor = field_editor(s,reference,value.type_id) ?? return
+    let step = descriptor.wheel ?? return
+    let amount: f64 = 0.0
+    if precise {
+        let previous = if s.value_wheel is .Some(wheel) && wheel.reference == reference { wheel.remainder } else { 0.0 }
+        let accumulated = previous-dy/24.0
+        let whole = accumulated.to_i64()
+        s.value_wheel = .Some(ValueWheel { reference, remainder: accumulated-whole.to_f32() })
+        amount = whole.to_f64()
+    } else { s.value_wheel = .None; amount = if dy < 0.0 { 1.0 } else if dy > 0.0 { -1.0 } else { 0.0 } }
+    if amount == 0.0 { return }
+    if mods.shift { amount *= 10.0 }
+    if mods.opt { amount *= 0.1 }
+    step(mut s, reference, amount)
+}
+
+pub fn builtin_number_wheel(mut s: State, reference: FieldRef, amount: f64) {
+    let value = (read_field(s, reference) ?? return).number() ?? return
+    let increment = (extension_field(s, reference) ?? return).step
+    let _ = write_field(mut s, reference, number_value(value+amount*increment))
+    let _ = s.editor_data.remove(reference)
+    s.preview.render()
+}

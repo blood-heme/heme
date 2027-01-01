@@ -1,0 +1,126 @@
+namespace heme
+
+// Orthographic rays travel down -Z. Distances are in local size units.
+@derive(Copy)
+priv struct SolidField {
+    kind: u64
+    sp: f64
+    cp: f64
+    sy: f64
+    cy: f64
+}
+
+priv fn SolidField.distance(f: SolidField, x: f64, y: f64, z: f64) -> f64 {
+    if f.kind == 4 { return std.f64.sqrt(x*x+y*y+z*z)-1.0 }
+    let h = y*f.cp-z*f.sp
+    let w = y*f.sp+z*f.cp
+    let u = std.f64.abs(x*f.cy-w*f.sy)
+    let v = std.f64.abs(x*f.sy+w*f.cy)
+    let side = std.num.max(u,v)
+    if f.kind == 5 { return std.num.max(side,std.f64.abs(h))-0.7 }
+    if f.kind == 8 {
+        let r = std.f64.sqrt(u*u+v*v)-0.71
+        return std.f64.sqrt(r*r+h*h)-0.29
+    }
+    let base = if f.kind == 6 { std.num.max(side,(u+v)*0.70710678) } else { side }
+    std.num.max(h-0.8,(base-0.45*(h+1.0))*0.91)
+}
+
+priv fn SolidField.normal(f: SolidField, x: f64, y: f64, z: f64) -> types.Vector3 {
+    let e = 0.002
+    let a = f.distance(x+e,y,z)-f.distance(x-e,y,z)
+    let b = f.distance(x,y+e,z)-f.distance(x,y-e,z)
+    let c = f.distance(x,y,z+e)-f.distance(x,y,z-e)
+    let length = std.num.max(0.000001,std.f64.sqrt(a*a+b*b+c*c))
+    types.Vector3 { x: a/length, y: b/length, z: c/length }
+}
+
+priv fn illuminate(lights: [runtime.Cell], n: types.Vector3, x: f64, y: f64, z: f64) -> u32 {
+    let rgb = [0.15f64,0.15,0.15]
+    if lights.is_empty() {
+        let amount = 0.85*std.num.max(0.0,(n.z-0.5*n.x-0.7*n.y)/std.f64.sqrt(1.74))
+        for i in 0..3 { rgb[i] += amount }
+    }
+    for light in lights {
+        let a = light.numbers[0]-x
+        let b = light.numbers[1]-y
+        let c = light.numbers[2]-z
+        let d = std.num.max(a*a+b*b+c*c,0.001)
+        let power = std.num.max(0.0,(n.x*a+n.y*b+n.z*c)/std.f64.sqrt(d))*light.numbers[3]/(1.0+d/250000.0)
+        for i in 0..3 { rgb[i] += power*((light.integers[2] >> (i*8))&255).to_f64()/255.0 }
+    }
+    let color = 0xff000000u32
+    for i in 0..3 { color |= (std.num.min(rgb[i],1.0)*255.0+0.5).to_u32() << (i.to_u32()*8) }
+    color
+}
+
+pub fn software_objects(view: View3D, head: u64, width: u64, height: u64, clear: u32, mut frame: runtime.Frame) {
+    if width*height > frame.pixels.len() { return }
+    let lights: Vec<runtime.Cell> = []
+    let solids: Vec<(u64,runtime.Cell)> = []
+    let link = head
+    while link != 0 {
+        let obj = frame.cells[link-1]
+        if !scene.available(link-1,frame) { link = obj.integers[3]; continue }
+        if obj.integers[0] == 9 { lights.push(obj) } else if resolve_geometry(obj, frame) is .Some(resolved) { solids.push((link-1,resolved)) }
+        link = obj.integers[3]
+    }
+    if solids.is_empty() { return }
+    let depth: Vec<f64> = Vec.filled(width*height,-1.0e30)
+    for solid in solids {
+        let obj = solid.1
+        let size = obj.numbers[3]
+        let pitch = obj.numbers[4]*0.017453292519943295
+        let yaw = obj.numbers[5]*0.017453292519943295
+        let f = SolidField { kind: obj.integers[0], sp: std.f64.sin(pitch), cp: std.f64.cos(pitch), sy: std.f64.sin(yaw), cy: std.f64.cos(yaw) }
+        let binding = MaterialUse.from_cell(solid.0,frame)
+        let texture = binding.resolve(frame).get(0)
+        let surface = binding.material.surface(frame)
+        let half_w = width.to_f64()*0.5
+        let half_h = height.to_f64()*0.5
+        let perspective = view.focal > 0.0
+        let cx = half_w+(obj.numbers[0]-view.x)*view.zoom
+        let cy = half_h+(obj.numbers[1]-view.y)*view.zoom
+        let radius = size*1.4*view.zoom
+        let left = if perspective { 0u64 } else { std.num.clamp(cx-radius,0.0,width.to_f64()).to_u64() }
+        let right = if perspective { width } else { std.num.clamp(cx+radius+1.0,0.0,width.to_f64()).to_u64() }
+        let top = if perspective { 0u64 } else { std.num.clamp(cy-radius,0.0,height.to_f64()).to_u64() }
+        let bottom = if perspective { height } else { std.num.clamp(cy+radius+1.0,0.0,height.to_f64()).to_u64() }
+        let start = std.num.min(1.4,(view.z-obj.numbers[2])/size)
+        if start < -1.4 { continue }
+        for row in top..bottom {
+            let py = row.to_f64()+0.5-half_h
+            let dy = if perspective { py/view.focal } else { 0.0 }
+            for col in left..right {
+                let px = col.to_f64()+0.5-half_w
+                let dx = if perspective { px/view.focal } else { 0.0 }
+                let index = row*width+col
+                let z = start
+                let step = 1.0/std.f64.sqrt(1.0+dx*dx+dy*dy)
+                for _step in 0..72 {
+                    let world = obj.numbers[2]+z*size
+                    if z < -1.4 || world <= depth[index] { break }
+                    let wx = view.x+(if perspective { dx*(view.z-world) } else { px/view.zoom })
+                    let wy = view.y+(if perspective { dy*(view.z-world) } else { py/view.zoom })
+                    let x = (wx-obj.numbers[0])/size
+                    let y = (wy-obj.numbers[1])/size
+                    let d = f.distance(x,y,z)
+                    if d < 0.001 {
+                        depth[index] = world
+                        let light = illuminate(lights, f.normal(x,y,z), wx, wy, world)
+                        if texture is .Some(image) {
+                            let h = y*f.cp-z*f.sp
+                            let w = y*f.sp+z*f.cp
+                            let uv = mesh_uv(f.kind,x*f.cy-w*f.sy,h,x*f.sy+w*f.cy)
+                            light = sample_color(frame.cells[image],frame.texels,uv,light)
+                        }
+                        let color = surface.shade(light)
+                        frame.pixels[index] = nodes.renderer2d.blend(color,clear,color >> 24)
+                        break
+                    }
+                    z -= d*step
+                }
+            }
+        }
+    }
+}

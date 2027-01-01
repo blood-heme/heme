@@ -1,0 +1,132 @@
+namespace heme.editor
+
+@derive(Copy)
+pub struct SamplerPanel { pub owner: u64 = ROOT, pub start: u64 = 0, pub pick: u64 = ROOT }
+priv const PAGE_SLOTS: u64 = 6
+
+@derive(std.Json)
+pub struct SamplerEdit { pub index: u64, pub texture: u64 = ROOT, pub operation: str = "set" }
+
+pub fn sampler_data(edit: SamplerEdit) -> heme.schema.Value { heme.schema.Value.pack("heme.sampler.edit",edit) }
+
+@derive(Copy)
+priv enum SamplerTarget { Material(ResourceRef), Object(FieldRef) }
+priv fn SamplerTarget.edit(target: SamplerTarget, change: SamplerEdit) -> Msg {
+    let data = sampler_data(change)
+    match target {
+        .Material(reference) => .ResourceEvent { reference, name: "samplers", data },
+        .Object(reference) => .EditorEvent { reference, name: "samplers", data }
+    }
+}
+
+pub fn edit_samplers(mut s: State, owner: u64, mut list: heme.Samplers, inherited: u64, data: heme.schema.Value) -> bool {
+    let edit = data.decode<SamplerEdit>() ?? return false
+    let i = edit.index
+    let n = std.num.max(inherited,list.slots.len())
+    if i > n { return false }
+    if edit.operation == "remove" {
+        if i >= list.slots.len() { return false }
+        if i < inherited { list.slots[i] = 0 }
+        else { list.slots = [list.slots[j] for j in 0..list.slots.len() if j != i] }
+    } else if edit.operation == "up" || edit.operation == "down" {
+        if i >= list.slots.len() || i < inherited { return false }
+        if (edit.operation == "up" && i == inherited) || (edit.operation == "down" && i+1 >= list.slots.len()) { return false }
+        let other = if edit.operation == "up" { i-1 } else { i+1 }
+        let old = list.slots[i]
+        list.slots[i] = list.slots[other]
+        list.slots[other] = old
+    } else {
+        if texture_resource(s,edit.texture).is_none() { return false }
+        if list.slots.len() <= i {
+            list.slots.reserve(i+1-list.slots.len())
+            while list.slots.len() <= i { list.slots.push(0) }
+        }
+        list.slots[i] = edit.texture+1
+    }
+    while !list.slots.is_empty() && list.slots[list.slots.len()-1] == 0 { let _ = list.slots.pop() ?? return false }
+    s.sampler_panel = SamplerPanel { owner, start: i/PAGE_SLOTS*PAGE_SLOTS }
+    true
+}
+
+pub fn sampler_event(mut s: State, reference: FieldRef, _name: str, data: heme.schema.Value) {
+    if binding_source(s,reference).is_some() { return }
+    let field = extension_field(s,reference) ?? return
+    let owner = s.nodes[find_node(s.nodes,reference.node)].cell+field.context
+    if owner >= s.preview.graph.frame.cells.len() { return }
+    let binding = heme.MaterialUse.from_cell(owner,s.preview.graph.frame)
+    let inherited = binding.material.samplers(s.preview.graph.frame).slots.len()
+    let list = binding.overrides.clone()
+    if edit_samplers(mut s,owner,mut list,inherited,data) {
+        let _ = write_field(mut s,reference,heme.schema.Value.pack(heme.SAMPLERS_VALUE,list))
+    }
+}
+
+pub fn sampler_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    if bound_input(s,reference,"value","Samplers",26.0,mut v,st) { return }
+    let field = extension_field(s,reference) ?? return
+    let owner = s.nodes[find_node(s.nodes,reference.node)].cell+field.context
+    if owner >= s.preview.graph.frame.cells.len() { return }
+    let binding = heme.MaterialUse.from_cell(owner,s.preview.graph.frame)
+    sampler_rows(s,owner,.Object(reference),binding.overrides,binding.material.samplers(s.preview.graph.frame),mut v,st)
+}
+
+pub fn material_samplers(s: State, selected: ResourceRef, mut v: ui.View<Msg>, st: Styles) {
+    let material = heme.Material { id: selected.key }
+    v.text("samplers","Samplers",st.text)
+    sampler_rows(s,material.id-1,.Material(selected),material.samplers(s.preview.graph.frame),heme.Samplers {},mut v,st)
+}
+
+priv fn sampler_rows(s: State, owner: u64, target: SamplerTarget, list: heme.Samplers, defaults: heme.Samplers, mut v: ui.View<Msg>, st: Styles) {
+    let n = std.num.max(defaults.slots.len(),list.slots.len())
+    let panel = if s.sampler_panel.owner == owner { s.sampler_panel } else { SamplerPanel { owner } }
+    let last = if n > 0 { (n-1)/PAGE_SLOTS*PAGE_SLOTS } else { 0u64 }
+    let start = std.num.min(last,panel.start)
+    let end = std.num.min(n,start+PAGE_SLOTS)
+    v.col("sampler-list",ui.Box { gap: 4.0 }) { mut v =>
+        for i in start..end {
+            let inherited = i < defaults.slots.len()
+            let own = list.get(i)
+            let cell = own ?? (defaults.get(i) ?? ROOT)
+            let name = if texture_resource(s,cell) is .Some(resource) { resource.name.clone() } else { "Empty" }
+            v.row("slot-$i",ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                v.text("index","[$i]",st.muted)
+                v.button_box("choose",name,.Fill,.Fixed { pt: 26.0 },if panel.pick == i { st.active } else { st.button },
+                    .SamplerPanel(SamplerPanel { owner,start,pick: if panel.pick == i { ROOT } else { i } }))
+                if inherited && own.is_none() { v.text("inherited","Default",st.muted) }
+                else {
+                    if !inherited && i > defaults.slots.len() { button(mut v,"up","↑",st.button,target.edit(SamplerEdit { index: i,operation: "up" })) }
+                    if !inherited && i+1 < n { button(mut v,"down","↓",st.button,target.edit(SamplerEdit { index: i,operation: "down" })) }
+                    button(mut v,"remove",if inherited { "Reset" } else { "×" },st.button,target.edit(SamplerEdit { index: i,operation: "remove" }))
+                }
+            }
+        }
+        v.row("controls",ui.Box { gap: 4.0,align: .Center }) { mut v =>
+            v.button_box("add","+ Sampler",.Fill,.Fixed { pt: 26.0 },if panel.pick == n { st.active } else { st.button },
+                .SamplerPanel(SamplerPanel { owner,start,pick: if panel.pick == n { ROOT } else { n } }))
+        }
+        if n > PAGE_SLOTS {
+            v.row("pages",ui.Box { gap: 4.0,align: .Center }) { mut v =>
+                if start > PAGE_SLOTS { button(mut v,"first","«",st.button,.SamplerPanel(SamplerPanel { owner })) }
+                if start > 0 { button(mut v,"prev","‹",st.button,.SamplerPanel(SamplerPanel { owner,start: start-PAGE_SLOTS })) }
+                v.spacer("before",.Fill,.Fixed { pt: 1.0 })
+                v.text("count","$start–${end-1} of $n",st.muted)
+                v.spacer("after",.Fill,.Fixed { pt: 1.0 })
+                if end < n { button(mut v,"next","›",st.button,.SamplerPanel(SamplerPanel { owner,start: end })) }
+                if end < last { button(mut v,"last","»",st.button,.SamplerPanel(SamplerPanel { owner,start: last })) }
+            }
+        }
+        if panel.pick <= n {
+            v.text("prompt","Texture for [${panel.pick}]",st.muted)
+            if s.textures.is_empty() { v.text("empty","Create a texture in Resources.",st.muted) }
+            else {
+                let height = std.num.min(144.0f32,s.textures.len().to_f32()*30.0)
+                v.scroll("choices",ui.Box { h: .Fixed { pt: height } }) { mut v =>
+                    for item in s.textures {
+                        v.button_box("choice-${item.texture.cell}",item.name,.Fill,.Fixed { pt: 28.0 },st.button,
+                            target.edit(SamplerEdit { index: panel.pick,texture: item.texture.cell }))
+                    }
+                }
+            }
+        }
+    }
+}

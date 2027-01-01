@@ -1,0 +1,81 @@
+namespace heme.scene
+
+pub const WIRE: str = "heme.scene.wire"
+pub const SPAWNER_REF: str = "heme.scene.spawner_ref"
+
+pub fn register_wire(mut registry: heme.schema.Registry) {
+    let _ = registry.register_type(heme.schema.ValueType.contract<heme.schema.SpawnerType>())
+    let _ = registry.register(heme.schema.NodeType { id: WIRE,label: "Scene Wire",category: "Scene",cells: 2,
+        construct: .Some(make_wire),describe: describe_wire })
+}
+
+priv fn make_wire(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    let state = heme.runtime.Cell {}
+    state.numbers[2] = 1.0
+    .Ok(heme.schema.Blueprint { node: describe_wire(c.frame.cells.len(),c.frame),cells: [state,heme.runtime.Cell {}] })
+}
+
+@derive(heme.schema.Inspect)
+priv struct WireProperties {
+    @heme.schema.Inspect(key: "From ID", min: 0, integer: true)
+    pub from_id: f64
+    @heme.schema.Inspect(key: "To ID", min: 0, integer: true)
+    pub to_id: f64
+    @heme.schema.Inspect(key: "Enabled", min: 0, integer: true)
+    pub enabled: f64
+    @heme.schema.Inspect(key: "Connected", min: 0, integer: true, readonly: true)
+    pub connected: f64
+    @heme.schema.Inspect(key: "Output", custom: true, slot: 0)
+    pub output: str
+    @heme.schema.Inspect(key: "Input", custom: true, slot: 1)
+    pub input: str
+}
+
+priv fn describe_wire(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
+    let node = heme.signal_node(cell,WIRE,"Scene Wire",[],[],heme.signal_input)
+    let selectors = [heme.schema.Accessor { key: key.clone(),get: .Some(heme.read_label),
+        set: .Some(heme.write_label),text_choices: .Some(wire_choices) } for key in ["Output","Input"]]
+    node.properties = heme.schema.properties<WireProperties>(selectors)
+    node.ports = [
+        heme.schema.Port { name: "from",input: true,cell,kind: SPAWNER_REF,type_label: "Spawner",
+            association: .Some(heme.schema.Association { connect: from_link,disconnect: from_unlink }) },
+        heme.schema.Port { name: "to",input: true,cell,kind: SPAWNER_REF,type_label: "Spawner",
+            association: .Some(heme.schema.Association { connect: to_link,disconnect: to_unlink }) }]
+    node
+}
+
+priv fn wire_choices(cell: u64,index: u64,frame: heme.runtime.Frame) -> Vec<(str,str)> {
+    let choices: Vec<(str,str)> = []
+    let input = index == 1
+    for wire in frame.wires {
+        if wire.cell != cell { continue }
+        let owner = if input { wire.target } else { wire.source }
+        if owner >= frame.cells.len() { break }
+        for socket in frame.sockets {
+            if socket.owner != owner || socket.scene != frame.cells[owner].integers[0] { continue }
+            if socket.property {
+                if input && socket.read_only { continue }
+            } else {
+                if socket.input != input || socket.kind == "heme.frame" || socket.kind == SPAWNER_REF { continue }
+                if input && !socket.event && socket.kind != heme.RENDERABLE_VALUE { continue }
+            }
+            choices.push((socket.name(),socket.label.clone()))
+        }
+    }
+    choices
+}
+
+priv fn from_link(source: u64,cell: u64,mut frame: heme.runtime.Frame) { set_endpoint(cell,true,source,mut frame) }
+priv fn from_unlink(_source: u64,cell: u64,mut frame: heme.runtime.Frame) { set_endpoint(cell,true,heme.schema.ROOT,mut frame) }
+priv fn to_link(source: u64,cell: u64,mut frame: heme.runtime.Frame) { set_endpoint(cell,false,source,mut frame) }
+priv fn to_unlink(_source: u64,cell: u64,mut frame: heme.runtime.Frame) { set_endpoint(cell,false,heme.schema.ROOT,mut frame) }
+
+priv fn set_endpoint(cell: u64,from: bool,source: u64,mut frame: heme.runtime.Frame) {
+    let wire = Wire { cell }
+    for item in frame.wires { if item.cell == cell { wire = item; break } }
+    if from { wire.source = source } else { wire.target = source }
+    wire.active = false
+    frame.cells[cell].numbers[3] = 0.0
+    frame.wires = [item for item in frame.wires if item.cell != cell]
+    if wire.source != heme.schema.ROOT || wire.target != heme.schema.ROOT { frame.wires.push(wire) }
+}

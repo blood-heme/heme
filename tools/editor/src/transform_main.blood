@@ -1,0 +1,25 @@
+namespace heme.editor.transform
+
+pub fn register(mut catalog: heme.editor.Catalog) -> bool {
+    catalog.register_tool(heme.editor.ViewportTool { id: "heme.transform",label: "Transform",supports,draw,input: interact })
+}
+
+pub fn supports(s: heme.editor.State,n: heme.editor.Node) -> bool {
+    movable(s,n) || scalable(s,n) || rotatable(s,n)
+}
+
+priv fn has(s: heme.editor.State,n: heme.editor.Node,role: str,writable: bool = true) -> bool {
+    heme.editor.tool_field(s,n,"transform.$role",writable).is_some()
+}
+priv fn movable(s: heme.editor.State,n: heme.editor.Node) -> bool {
+    has(s,n,"position2d") || (has(s,n,"x") && has(s,n,"y")) || has(s,n,"position3d")
+}
+priv fn scalable(s: heme.editor.State,n: heme.editor.Node) -> bool {
+    ((has(s,n,"position2d",false) || (has(s,n,"x",false) && has(s,n,"y",false))) && has(s,n,"scale2d")) || (has(s,n,"position3d",false) && has(s,n,"scale3d"))
+}
+priv fn rotatable(s: heme.editor.State,n: heme.editor.Node) -> bool {
+    (has(s,n,"position3d",false) && has(s,n,"pitch") && has(s,n,"yaw")) || (has(s,n,"position2d",false) && has(s,n,"rotation2d"))
+}
+priv fn pivotable(s: heme.editor.State,n: heme.editor.Node) -> bool {
+    has(s,n,"position2d") && has(s,n,"origin2d") && n.extent.is_some()
+}

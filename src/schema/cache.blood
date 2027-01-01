@@ -1,0 +1,7 @@
+namespace heme.schema
+
+// Descriptors are only needed while wiring the graph.
+pub fn Registry.ops(registry: Registry,id: str) -> Option<NodeType> {
+    for node in registry.types { if node.id == id { return .Some(node.clone()) } }
+    .None
+}

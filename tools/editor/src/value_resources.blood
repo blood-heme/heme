@@ -1,0 +1,31 @@
+namespace heme.editor
+
+pub struct ValueUpload { pub slot: ui.ExternalSlot, pub width: u64, pub height: u64, pub bytes: Vec<u8> }
+
+pub fn State.external_slot(mut s: State, key: str) -> ui.ExternalSlot {
+    if s.value_slots.lookup(key) is .Some(raw) { return ui.ExternalSlot { raw: raw.to_u32() } }
+    let raw = s.next_value_slot
+    s.next_value_slot += 1
+    s.value_slots.insert(key.clone(), raw)
+    ui.ExternalSlot { raw: raw.to_u32() }
+}
+
+pub fn prepare_value_views(mut s: State) {
+    if s.resource_tab {
+        for descriptor in s.catalog.resources.clone() {
+            if descriptor.prepare_thumbnails is .Some(prepare) { prepare(mut s) }
+        }
+    }
+    if s.resource_selection is .Some(reference) {
+        let descriptor = s.catalog.resources.get_cloned(reference.catalog) ?? return
+        if descriptor.prepare is .Some(prepare) { prepare(mut s, reference.key) }
+        return
+    }
+    if s.selection.len() != 1 { return }
+    let node = s.nodes[find_node(s.nodes, s.selected)].clone()
+    for reference in node_fields(node) {
+        let value = read_field(s, reference) ?? continue
+        let descriptor = s.catalog.value_type(value.type_id) ?? continue
+        if descriptor.prepare is .Some(prepare) { prepare(mut s, reference) }
+    }
+}

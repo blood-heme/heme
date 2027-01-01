@@ -1,0 +1,65 @@
+namespace heme.editor
+
+test "direct API draws a font into a render texture without an editor or window" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let address = heme.runtime.Storage.allocate(heme.runtime.storage_size())
+        assert address != 0
+        defer heme.runtime.Storage.release(address)
+        heme.runtime.initialize(address)
+        defer heme.runtime.dispose(address)
+        let result = provide { heme.runtime.Live(address) } {
+            let renderer = heme.Renderer2D.offscreen()
+            (heme.runtime.Graph.capture(address),renderer)
+        }
+        let graph = result.0
+        let renderer = result.1
+        let atlas = Vec.filled(heme.FONT_WIDTH*heme.FONT_HEIGHT+95,0xffffffffu32)
+        for i in 0..95 { atlas[heme.FONT_WIDTH*heme.FONT_HEIGHT+i] = 12 }
+        let font = heme.Font.from_atlas(mut graph.frame,atlas) ?? heme.Font { cell: heme.schema.ROOT }
+        let image = heme.Texture2D.render_target(mut graph.frame,16,16) ?? heme.Texture2D { cell: heme.schema.ROOT }
+        let label = heme.Text2D.create(mut graph.frame,renderer,"{value}") ?? heme.Text2D { cell: heme.schema.ROOT }
+        assert font.cell != heme.schema.ROOT && image.cell != heme.schema.ROOT && label.cell != heme.schema.ROOT
+        label.set_value(mut graph.frame,42.0)
+        label.layout(mut graph.frame,0.0,0.0,4.0,0xffffffff)
+        assert label.set_font(mut graph.frame,.Some(font))
+        assert renderer.set_target(mut graph.frame,.Some(image))
+        renderer.draw(mut graph.frame)
+        assert graph.frame.texels[heme.FONT_WIDTH*heme.FONT_HEIGHT] == 0xffffffff
+        graph.frame.recording = true
+        renderer.draw(mut graph.frame)
+        assert graph.frame.targets.len() == 1 && graph.frame.targets[0].commands[3] == 2
+        assert renderer.set_target(mut graph.frame,.None)
+        assert graph.frame.targets.is_empty()
+    }
+}
+
+test "every built-in contract constructs on an owned graph without editor state" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        provide { heme.BuiltinNodes } {
+            let registry = heme.schema.Registry.new()
+            heme.register_builtins(mut registry)
+            let graph = heme.runtime.Graph { running: true,drivers: [],reactions: [],
+                frame: heme.runtime.Frame { sdk: heme.sdk.host(),delta: 0.0,cells: [],texels: [],pixels: [] } }
+            let image = heme.Texture2D.render_target(mut graph.frame,1,1) ?? heme.Texture2D { cell: heme.schema.ROOT }
+            let defaults = Map.new<str,u64>()
+            defaults.insert("texture",image.cell)
+            let nodes: Vec<heme.schema.Description> = []
+            for descriptor in registry.types {
+                let result = descriptor.instantiate(mut graph,nodes,heme.schema.ROOT,defaults)
+                if result is .Ok(bp) {
+                    assert bp.node.kind == descriptor.id
+                    if descriptor.id == heme.TEXT_NODE {
+                        assert bp.node.set("text",mut graph.frame,heme.schema.text_value("API"))
+                        assert bp.node.get("text",graph.frame) == .Some(heme.schema.text_value("API"))
+                        assert bp.node.port("renderable",false).is_some()
+                    }
+                    for key in ["window","renderer"] {
+                        if bp.node.capabilities.lookup(key) is .Some(cell) { defaults.insert(key.clone(),cell) }
+                    }
+                    nodes.push(bp.node.clone())
+                }
+            }
+            assert nodes.len() == registry.types.len()
+        }
+    }
+}

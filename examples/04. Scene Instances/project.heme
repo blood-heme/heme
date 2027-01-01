@@ -1,0 +1,22 @@
+{
+  "library": {
+    "format": 1,
+    "startup": 1,
+    "entries": [
+      {
+        "id": 1,
+        "name": "Tidal Opal",
+        "alternate": true
+      },
+      {
+        "id": 2,
+        "name": "Companion",
+        "alternate": true
+      }
+    ]
+  },
+  "name": "Scene Instances",
+  "modules": [],
+  "disabled_modules": [],
+  "alternate": true
+}

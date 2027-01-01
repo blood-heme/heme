@@ -1,0 +1,45 @@
+namespace heme.editor
+
+pub fn remove_node(mut s: State) {
+    cancel_transfer(mut s)
+    s.binding_menu = .None
+    let index = find_node(s.nodes, s.selected)
+    let owner = s.nodes[index].graph
+    if s.selected == 0 { return }
+    s.project.dirty = true
+    let removed = [n.id for n in s.nodes if descendant(s.nodes, n.id, s.selected)]
+    let retiring = [heme.scene.Node { id: n.id,kind: n.kind.clone(),cell: n.cell } for n in s.nodes if removed.contains(n.id) && !n.unavailable]
+    for i in 0..s.children.list.len() {
+        if s.children.list[i].parent.is_some() { continue }
+        let cell = s.children.list[i].owner
+        if (retiring.any { n => n.cell == cell }) { heme.scene.unload_instances(mut s.children.list,.Some(i),mut s.preview.graph.frame) }
+    }
+    heme.scene.notify(heme.scene.listeners(retiring,s.catalog.nodes),mut s.preview.graph.frame)
+    let descriptions = [node_description(n, s.preview.graph.frame) for n in s.nodes if removed.contains(n.id)]
+    for node in s.nodes { if !removed.contains(node.id) && node.on_remove is .Some(release) { release(node.cell, descriptions, mut s.preview.graph.frame) } }
+    s.bindings.links = [link for link in s.bindings.links if !removed.contains(link.source.node) && !removed.contains(link.target.node)]
+    s.live_bindings = [b.clone() for b in s.live_bindings if !removed.contains(b.source.node) && !removed.contains(b.target.node)]
+    s.parameter_links = [link.clone() for link in s.parameter_links if !removed.contains(link.source.node)]
+    resolve_parameters(mut s)
+    s.hover_probe = .None
+    s.project.watches = [w.clone() for w in s.project.watches if !removed.contains(w.owner())]
+    let cells = [n.cell for n in s.nodes if removed.contains(n.id)]
+    for edge in s.edges.clone() {
+        if removed.contains(edge.source.node) || removed.contains(edge.target.node) { disconnect_edge(mut s, edge) }
+    }
+    s.preview.graph.drivers = [j for j in s.preview.graph.drivers if !cells.contains(j.context)]
+    s.preview.passes = [p for p in s.preview.passes if !cells.contains(p.context)]
+    if removed.contains(s.scope) { s.scope = owner; s.camera = Camera {} }
+    s.nodes = [n.clone() for n in s.nodes if !removed.contains(n.id)]
+    select_stage(mut s,s.preview.window.cell)
+    s.show_color = false
+    s.color_property = ROOT
+    s.selected = owner
+    s.selection = [owner]
+    s.pending_source = .None
+    s.gesture = .None
+    s.context = .None
+    s.refresh_inputs()
+    s.preview.render()
+    refresh_composites(mut s)
+}

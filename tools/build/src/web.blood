@@ -27,10 +27,13 @@ pub fn web(root: str, project: Staged, tools: Toolchain) needs { std.sys.Fs, std
     let assets = Map.new<str, str>()
     asset_bundle("${project.application}/assets", "assets", mut assets)?
     let bundle = std.json.encode(assets).replace("<", "\\u003c")
-    let script = read_text("$root/modules/app/hosts/web.js")?
-    copy_file("$root/modules/app/hosts/web.js", "$output/web.js")?
+    let script = read_text("$root/modules/app/hosts/webgpu.js")?
+    script.push("\n")
+    script.push(read_text("$root/modules/app/hosts/web.js")?)
+    write_text("$output/web.js", script)?
+    let title = player_title(project)?.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
     let html = read_text("$root/modules/app/templates/index.html")?
-        .replace("01. Display Sprite", project.package)
+        .replace("__GAME_TITLE__",title)
         .replace("<script type=\"module\" src=\"web.js\"></script>", """
             <script id="heme-wasm" type="application/wasm">$module</script>
             <script id="heme-assets" type="application/json">$bundle</script>

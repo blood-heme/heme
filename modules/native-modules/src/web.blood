@@ -1,0 +1,121 @@
+namespace heme.modules.web
+
+// JSON messages keep Wasm memory and function tables private to the module.
+// Live object handles belong to this module instance. The host returns them with the frame.
+pub fn call(registry: heme.schema.Registry, bytes: [u8], mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let request = try std.json.decode<Request>(text)
+    let changes: Vec<heme.script.Change> = []
+    let response = if request is .Ok(value) { perform(registry, value,mut changes).clone() } else { Response { ok: false, error: "Invalid module request." } }
+    let encoded = std.bytes.of_str(std.json.encode(response))
+    heme.script.settle(changes,output.len() >= encoded.len())
+    if output.len() >= encoded.len() { for i in 0..encoded.len() { output[i] = encoded[i] } }
+    encoded.len()
+}
+
+pub fn dispatch(registry: heme.schema.Registry, request: Request) -> Response {
+    let changes: Vec<heme.script.Change> = []
+    let response = perform(registry,request,mut changes).clone()
+    heme.script.settle(changes,true)
+    response
+}
+
+priv fn perform(registry: heme.schema.Registry, request: Request, mut changes: Vec<heme.script.Change>) -> Response {
+    if request.api != API { return Response { ok: false, error: "Unsupported WebAssembly module API." } }
+    if request.op == "catalog" {
+        return Response { nodes: [NodeType { id: n.id.clone(), label: n.label.clone(), category: n.category.clone(), cells: n.cells } for n in registry.types], types: [ValueType { display: t.display.clone(),members: t.members.clone(),id: t.id.clone(), label: t.label.clone(), base: t.base.clone(), accept_base: t.accept_base,
+            conversions: [Conversion { other: rule.other.clone(), incoming: rule.incoming, explicit: rule.explicit } for rule in t.conversions] } for t in registry.values] }
+    }
+    if request.op == "convert" {
+        let value = request.value ?? return Response { ok: false,error: "Missing value." }
+        let result = value.for_type(request.kind,registry.values,request.explicit) ?? return Response { ok: false,error: "Incompatible value." }
+        return Response { value: .Some(move result) }
+    }
+    let frame = restore_frame(request.frame) ?? return Response { ok: false, error: "Invalid frame storage." }
+    frame.transactional = true
+    for descriptor in registry.types {
+        if descriptor.id != request.kind { continue }
+        if request.op == "script" && descriptor.script is .Some(language) {
+            let inspect = language.inspect
+            let source = if request.key.is_empty() { language.example.clone() } else { request.key.clone() }
+            let result = inspect(source)
+            if result is .Err(reason) { return Response { ok: false,error: reason.clone() } }
+            if result is .Ok(slots) {
+                frame.scripts.push(heme.script.Asset { name: descriptor.label.clone(),kind: descriptor.id.clone(),source: source.clone(),slots: slots.clone() })
+                return Response { changed: true,frame: .Some(snapshot_frame(frame)) }
+            }
+        }
+        if request.op == "construct" {
+            if descriptor.plain {
+                let cell = frame.cells.len()
+                for _ in 0..descriptor.cells { frame.cells.push(heme.runtime.Cell {}) }
+                let describe_node = descriptor.describe
+                let node = describe_node(cell,frame).clone()
+                return Response { changed: true, node: .Some(describe(node,frame)), frame: .Some(snapshot_frame(frame)) }
+            }
+            let construct = descriptor.construct ?? return Response { ok: false, error: "Node has no portable constructor." }
+            let context = heme.schema.Context { selected: request.selected, defaults: request.defaults.clone(), nodes: [context_node(n) for n in request.nodes], frame: frame.clone() }
+            let blueprint = match construct(context) { .Ok(node) => node.clone(), .Err(error) => return Response { ok: false, error: error.clone() } }
+            for cell in blueprint.cells { frame.cells.push(cell) }
+            if blueprint.initialize is .Some(initialize) { initialize(blueprint.node.cell, mut frame) }
+            return Response { changed: true, node: .Some(describe(blueprint.node, frame)), frame: .Some(snapshot_frame(frame)), links: [Link { source: l.source, output: l.output.clone(), target: l.target, input: l.input.clone() } for l in blueprint.links] }
+        }
+        if request.cell >= frame.cells.len() && request.cell != heme.schema.ROOT { return Response { ok: false, error: "Unknown node cell." } }
+        let describe_node = descriptor.describe
+        let node = describe_node(request.cell, frame).clone()
+        let response = Response {}
+        if request.op == "unload" && request.cell < frame.cells.len() {
+            if descriptor.finish is .Some(finish) { finish(request.cell,mut frame) }
+            if descriptor.on_unload is .Some(invoke) { invoke(mut frame.cells[request.cell]) }
+            response.changed = true
+        } else if request.op == "write" {
+            let found = false
+            for property in node.properties {
+                if property.input.field.key != request.key { continue }
+                let field = property.input.field.clone()
+                if request.member is .Some(key) {
+                    let member = false
+                    for candidate in property.input.members { if candidate.key == key { field = candidate.clone(); member = true; break } }
+                    if !member { return Response { ok: false, error: "Unknown member field." } }
+                }
+                found = true
+                response.changed = field.set(request.cell, mut frame, request.value ?? return Response { ok: false, error: "Missing field value." },registry.values)
+                break
+            }
+            if !found { return Response { ok: false, error: "Unknown property field." } }
+        } else if request.op == "action" {
+            let found = false
+            for action in node.actions { if action.label == request.key { found = true; response.command = action.command.clone(); if action.invoke is .Some(invoke) { invoke(request.cell, mut frame); response.changed = true }; break } }
+            if !found { return Response { ok: false, error: "Unknown action." } }
+        } else if request.op == "port" || request.op == "connect" || request.op == "disconnect" {
+            let found = false
+            for port in node.ports {
+                if port.name != request.key || !port.input { continue }
+                found = true
+                if request.source >= frame.cells.len() { return Response { ok: false, error: "Unknown source cell." } }
+                if request.op == "port" && port.invoke is .Some(invoke) { let _ = invoke(request.source, port.cell, mut frame); response.changed = true }
+                else if port.association is .Some(association) { let invoke = if request.op == "disconnect" { association.disconnect } else { association.connect }; invoke(request.source, port.cell, mut frame); response.changed = true }
+                break
+            }
+            if !found { return Response { ok: false, error: "Unknown input port." } }
+        } else if request.op == "activate" || request.op == "tick" {
+            if node.activate is .Some(activate) {
+                let scratch = frame.clone()
+                let jobs = activate(request.cell, mut scratch).clone()
+                if request.op == "activate" { frame = scratch.clone(); response.changed = true }
+                else {
+                    for i in 0..jobs.reactions.len() { if i < request.seen.len() { jobs.reactions[i].seen = request.seen[i] } }
+                    response.changed = heme.runtime.dispatch(mut frame, jobs.drivers, mut jobs.reactions)
+                    response.seen = [job.seen for job in jobs.reactions]
+                }
+            }
+        } else if request.op == "preview" {
+            if node.preview is .Some(render) { response.changed = render(0, request.cell, mut frame) }
+        } else if request.op != "describe" { return Response { ok: false, error: "Unknown module operation." } }
+        changes = frame.changes.clone()
+        response.node = .Some(describe(describe_node(request.cell, frame), frame))
+        response.frame = .Some(snapshot_frame(frame))
+        return response
+    }
+    Response { ok: false, error: "Unknown node type." }
+}

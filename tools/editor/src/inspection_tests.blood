@@ -1,0 +1,35 @@
+namespace heme.editor
+
+test "Any retains concrete payloads and conversions remain directional" {
+    let custom = heme.schema.Value.pack("extension.value",42u64)
+    assert custom.for_type(heme.schema.ANY_VALUE,[]) == .Some(custom.clone())
+    assert custom.for_type(NUMBER_VALUE,[]).is_none()
+    assert compact_inspection("ééé",3) == "é…"
+}
+
+test "watches follow live fields and ports by name and restore without schema copies" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        let s = State.sprite_example(test_texture())
+        let field = FieldRef { node: 3, part: .Value(1) }
+        let port = Endpoint { node: 5,port: 0 }
+        let w = Watch.Field(snapshot_field(s,field))
+        toggle_watch(mut s,w)
+        toggle_watch(mut s,.Port(snapshot_endpoint(s,port)))
+        assert write_field(mut s,field,number_value(3.5))
+        let saved = snapshot_project(s)
+        for node in saved.nodes { assert node.ports.is_empty() && node.properties.is_empty() }
+        let copy = State.sprite_example(test_texture())
+        let decoded = std.json.decode<ProjectData>(std.json.encode(saved))?
+        assert restore_project(mut copy,decoded)
+        assert copy.project.watches.len() == 2
+        let .Some(probe0) = copy.project.watches[0].resolve(copy) else { assert false; return }
+        assert inspect_probe(copy,probe0).value == .Some(number_value(3.5))
+        let .Some(probe1) = copy.project.watches[1].resolve(copy) else { assert false; return }
+        assert inspect_probe(copy,probe1).summary.starts_with("Tick ")
+        toggle_watch(mut copy,w)
+        assert copy.project.watches.len() == 1
+        copy.selected = 5
+        remove_node(mut copy)
+        assert copy.project.watches.is_empty()
+    }
+}

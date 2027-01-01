@@ -37,13 +37,3 @@ pub fn Timer.advance(mut timer: Timer, delta: f64) {
         index: previous.index + steps
     })
 }
-
-pub fn register(mut registry: heme.core.Registry) {
-    registry.register(heme.core.NodeType {
-        name: "Timer"
-        ports: [
-            heme.core.Port { name: "advance", kind: .Input, value_type: "Seconds" },
-            heme.core.Port { name: "tick", kind: .Output, value_type: "Tick" }
-        ]
-    })
-}

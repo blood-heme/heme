@@ -2,10 +2,24 @@ namespace heme
 
 pub const PRIMARY_IMAGE: u64 = 1
 
-@derive(Copy)
-pub struct Image { pub cell: u64 }
+@derive(Copy, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "heme.texture2d", label: "Texture2D", opaque: true, editor: "heme.control.texture")
+pub struct Texture2D { pub cell: u64 }
 
-pub fn Image.png(path: str) -> Image needs { runtime.Session } {
+pub fn Texture2D.set_pixels(image: Texture2D, mut frame: runtime.Frame, texture: types.Texture, pixels: [u32]) {
+    assert pixels.len() == texture.width.to_u64() * texture.height.to_u64()
+    frame.cells[image.cell].integers[3] = frame.texels.len()
+    image.set_size(mut frame, texture)
+    for pixel in pixels { frame.texels.push(pixel) }
+}
+
+pub fn Texture2D.set_size(image: Texture2D, mut frame: runtime.Frame, size: types.Texture) {
+    frame.cells[image.cell].integers[0] = size.width.to_u64()
+    frame.cells[image.cell].integers[1] = size.height.to_u64()
+    frame.cells[image.cell].revision += 1
+}
+
+pub fn Texture2D.png(path: str) -> Texture2D needs { runtime.Session } {
     assert path.len() <= 256
     let state = runtime.Cell {}
     state.integers[0] = 16
@@ -14,5 +28,5 @@ pub fn Image.png(path: str) -> Image needs { runtime.Session } {
     for i in 0..path.len() { state.bytes[i] = path.byte(i) }
     let cell = runtime.Session.create(state)
     runtime.Session.publish(PRIMARY_IMAGE, cell)
-    Image { cell }
+    Texture2D { cell }
 }

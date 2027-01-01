@@ -1,0 +1,37 @@
+namespace heme.modules
+
+pub fn script_key(items: [heme.script.Asset],kind: str) -> str {
+    let data = "Blood-0.0.30-macos-arm64-$ABI-$UI_ABI-$NATIVE_API-$RUNTIME_API-$kind-v4"
+    for i in 0..items.len() {
+        if items[i].kind == kind { data.push("$i:"); data.push(heme.script.fingerprint(items[i])) }
+    }
+    let key = ""
+    std.enc.push_hex(mut key,std.hash.blake3(std.bytes.of_str(data)),32)
+    key
+}
+
+pub fn script_cache() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    "$home/Library/Caches/HEME/Blood"
+}
+
+pub fn sdk_directory() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    "$home/Library/Application Support/HEME/SDK/0.0.30-$ABI-$UI_ABI"
+}
+
+pub fn shared_sdk() -> str needs { std.sys.Env,std.sys.Fs } {
+    let base = sdk_directory()
+    let key = std.sys.Fs.read_text("$base/current") ?? return ""
+    if key.len() != 64 { return "" }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return "" }
+    }
+    "$base/$key"
+}
+
+pub fn sdk_ready() -> bool needs { std.sys.Fs,std.sys.Env } {
+    let path = shared_sdk()
+    !path.is_empty() && (std.sys.Fs.exists("$path/installed") ?? false) && (std.sys.Fs.exists("$path/packages/heme/package.blood") ?? false)
+}

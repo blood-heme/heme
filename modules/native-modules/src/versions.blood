@@ -1,0 +1,44 @@
+namespace heme.modules
+
+pub const FORMAT: u64 = 2
+pub const NATIVE_API: u64 = 5
+pub const UI_ABI: u64 = 0x48454d450030102b
+pub const RUNTIME_API: u64 = 3
+
+pub fn valid_version(text: str) -> bool {
+    (try semver.Version.parse(text)) is .Ok(_)
+}
+
+pub fn requirement_error(key: str, required: str, id: str, installed: str) -> Option<str> {
+    if !key.is_empty() && key != id { return .Some("Expected $key, found $id.") }
+    if required.is_empty() { return .None }
+    if !valid_version(required) { return .Some("Invalid saved version for $id.") }
+    let range = semver.VersionReq.parse("^$required") ?? return .Some("Invalid requirement for $id.")
+    let version = semver.Version.parse(installed) ?? return .Some("Invalid release for $id.")
+    if !range.matches(version) { return .Some("$id requires ^$required. Found $installed. Locate a compatible release.") }
+    .None
+}
+
+// Check only the interface being consumed. A portable runtime or Wasm
+// target can remain compatible across a native layout change.
+pub fn compatibility(bundle: Bundle, target: str) -> Option<str> {
+    if bundle.version != FORMAT { return .Some("Archive format ${bundle.version}, expected $FORMAT. Rebuild the .hemod with this HEME toolchain.") }
+    if bundle.id.trim().is_empty() || !valid_version(bundle.module_version) || !valid_version(bundle.engine_version) {
+        return .Some("Invalid module ID or release version. Rebuild the .hemod.")
+    }
+    let name = "${bundle.id} v${bundle.module_version}"
+    if target == "runtime" {
+        if bundle.runtime_api != RUNTIME_API { return .Some("$name runtime API ${bundle.runtime_api}, expected $RUNTIME_API. Rebuild the module.") }
+        return .None
+    }
+    for entry in bundle.targets {
+        if entry.name != target { continue }
+        let expected = if target == "wasm32" { web.API } else { NATIVE_API }
+        if entry.api != expected { return .Some("$name $target API ${entry.api}, expected $expected. Rebuild the module.") }
+        if target != "wasm32" {
+            if bundle.native_abi != "$ABI" { return .Some("$name native ABI mismatch (HEME ${bundle.engine_version}). Rebuild the module.") }
+            if !bundle.editor_abi.is_empty() && bundle.editor_abi != "$UI_ABI" { return .Some("$name editor ABI mismatch. Rebuild the module.") }
+        }
+    }
+    .None
+}

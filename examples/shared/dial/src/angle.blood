@@ -1,0 +1,44 @@
+namespace heme.dial
+
+pub const ANGLE_TYPE: str = "sample.angle"
+pub const DIAL_NODE: str = "sample.dial"
+
+@derive(std.Json, Eq, heme.schema.ValueType)
+@heme.schema.ValueType(id: "sample.angle", label: "Angle", units: "°", port_color: 0xc5a47d, description: "Rotation in degrees")
+pub struct Angle {
+    @heme.schema.ValueType(label: "Degrees", units: "°", precision: 2)
+    pub degrees: f64
+}
+
+pub fn angle_value(degrees: f64) -> heme.schema.Value { heme.schema.Value.pack(ANGLE_TYPE, Angle { degrees }) }
+
+pub fn valid_angle(value: heme.schema.Value) -> bool {
+    value.type_id == ANGLE_TYPE && value.decode<Angle>() is .Some(angle) && std.f64.is_finite(angle.degrees)
+}
+
+pub fn read_angle(cell: u64, _context: u64, preview: heme.runtime.Frame) -> heme.schema.Value { angle_value(preview.cells[cell].numbers[0]) }
+
+pub fn write_angle(cell: u64, _context: u64, mut preview: heme.runtime.Frame, value: heme.schema.Value) -> bool {
+    if !valid_angle(value) { return false }
+    let angle = value.decode<Angle>() ?? return false
+    let degrees = angle.degrees-std.f64.floor(angle.degrees/360.0)*360.0
+    if preview.cells[cell].numbers[0] == degrees { return false }
+    preview.cells[cell].numbers[0] = degrees
+    preview.cells[cell].revision += 1
+    true
+}
+
+pub fn read_degrees(cell: u64, _context: u64, preview: heme.runtime.Frame) -> heme.schema.Value { heme.schema.number_value(preview.cells[cell].numbers[0]) }
+
+pub fn write_degrees(cell: u64, context: u64, mut preview: heme.runtime.Frame, value: heme.schema.Value) -> bool {
+    write_angle(cell, context, mut preview, angle_value(value.number() ?? return false))
+}
+
+pub fn set_angle_event(source: u64, destination: u64, mut frame: heme.runtime.Frame) -> bool {
+    let degrees = frame.cells[source].numbers[0]
+    if frame.cells[destination].numbers[0] != degrees {
+        frame.cells[destination].numbers[0] = degrees
+        frame.cells[destination].revision += 1
+    }
+    false
+}

@@ -1,14 +1,25 @@
 namespace heme
 
 @derive(Copy)
-pub struct Timer { pub tick: Output<nodes.timer.Tick> }
+pub struct Timer { pub cell: u64, pub tick: Output<nodes.timer.Tick> }
+
+pub fn Timer.from_cell(cell: u64, frame: runtime.Frame) -> Timer {
+    Timer { cell, tick: Output { cell: if cell == schema.ROOT { schema.ROOT } else { frame.cells[cell].integers[0] } } }
+}
 
 pub fn Timer.new(interval: f64) -> Timer needs { runtime.Session } {
     assert interval > 0.0
     let tick = Output.new<nodes.timer.Tick>()
     let clock = runtime.Session.create(clock_state(interval, tick.cell))
     runtime.Session.drive(runtime.Job { context: clock, invoke: advance_clock })
-    Timer { tick }
+    Timer { cell: clock, tick }
+}
+
+pub fn Timer.interval(timer: Timer, frame: runtime.Frame) -> f64 { frame.cells[timer.cell].numbers[0] }
+
+pub fn Timer.set_interval(timer: Timer, mut frame: runtime.Frame, seconds: f64) {
+    assert seconds > 0.0
+    frame.cells[timer.cell].numbers[0] = seconds
 }
 
 priv fn advance_clock(_source: u64, clock: u64, mut frame: runtime.Frame) -> bool {
