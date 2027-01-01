@@ -7,6 +7,8 @@ for (const path of seen) {
   if (!res.headers.get('content-type').includes('text/html')) { await res.body.cancel(); continue; }
   const html = await res.text();
   if (path==='/') {
+    assert.match(html,/href="https:\/\/github\.com\/blood-heme\/[^"]+">GitHub</);
+    assert.match(html,/class="button" href="[^"]+macOS-arm64\.zip"/);
     assert.match(html,/multimedia engine/i);
     assert.doesNotMatch(html,/<video|<iframe|game engine/i);
     assert.match(html,/<canvas[^>]*aria-label="Ion Wake"/);

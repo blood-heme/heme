@@ -10,7 +10,10 @@ const guides = [
   ['scripting','Lua and modules','Write a script or package a native extension.'],
   ['export','Export a game','Build for Apple Silicon and WebGPU.']
 ];
-const read = path => readFileSync(path,'utf8');
+const github = 'https://github.com/blood-heme/heme';
+const version = '0.1.0-alpha.1';
+const download = github + '/releases/download/v' + version + '/HEME-' + version + '-macOS-arm64.zip';
+const read = path => readFileSync(path,'utf8').replaceAll('__DOWNLOAD__',download).replaceAll('__VERSION__',version);
 const link = slug => '/docs/'+(slug ? slug+'/' : '');
 const head = (path,title,description) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -19,9 +22,9 @@ const head = (path,title,description) => `<!doctype html>
 <meta property="og:image" content="https://heme.jameslandrum.com/ion.png"><link rel="stylesheet" href="/style.css"></head>
 <body><a href="#main" class="skip">Skip to content</a><header><nav class="wrap">
 <a class="brand" href="/"><img width="32" height="32" src="/mark.svg" alt="">HEME</a>
-<a href="/docs/">Docs</a><a href="/#engine">Engine</a><a class="play" href="/demo/">Play Ion Wake ↗</a>
+<a href="/docs/">Docs</a><a href="/#engine">Engine</a><a href="${github}">GitHub</a><a class="play" href="/demo/">Play Ion Wake ↗</a>
 </nav></header>`;
-const foot = `<footer class="wrap"><span>HEME &nbsp; / &nbsp; Alpha</span><a href="/docs/export/">Build targets</a><a href="https://github.com/anomalyco/blood">Blood ↗</a></footer></body></html>`;
+const foot = `<footer class="wrap"><span>HEME &nbsp; / &nbsp; Alpha</span><a href="${github}/releases">Releases</a><a href="/docs/export/">Build targets</a><a href="https://github.com/anomalyco/blood">Blood ↗</a></footer></body></html>`;
 cpSync('public','dist',{recursive:true});
 writeFileSync('dist/index.html',head('/','A multimedia engine built in Blood','Build interactive scenes with graphics, sound and input. Play Ion Wake and explore the HEME engine guides.')+read('home.html')+foot);
 mkdirSync('dist/demo',{recursive:true});

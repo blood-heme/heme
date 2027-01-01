@@ -72,3 +72,7 @@ figcaption{gap:16px;line-height:1.6;font-size:13px}
 figcaption a{flex:none}
 .pipeline p{font-size:14px}
 @media(max-width:650px){.hero,.arcade{padding:32px 0}.actions{margin-bottom:26px}.brand{font-size:18px}.brand img{width:21px}figcaption{flex-wrap:wrap;gap:6px}}
+
+.hero .actions{margin-bottom:12px}
+.hero .release{font-size:13px;color:var(--muted);margin-bottom:32px}
+@media(max-width:480px){header nav{gap:10px}.play{font-size:0}.play:after{content:'Demo ↗';font-size:12px}}
