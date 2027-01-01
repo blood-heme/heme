@@ -1,0 +1,47 @@
+Development
+-----------
+Read the installed Blood skill before editing Blood source. Keep generated
+workspaces and bootstraps in build/. The build tool lives in tools/build/.
+Add user-visible changes, compatibility notes and migrations to Unreleased
+in CHANGELOG alongside the code. Leave internal refactors out of release notes.
+
+Release policy
+--------------
+Group related changes into tested milestones. Cut an alpha when a workflow
+is ready for testers or a serious regression needs a fix. Batch minor fixes
+and cosmetic changes. Use X.Y.Z-alpha.N, increasing N for each new preview.
+Never replace published artifacts. Use patch versions for compatible fixes,
+minor versions for features and major versions for breaking stable changes.
+
+Fetch tags and check GitHub Releases before choosing a version. Move the
+relevant notes below Unreleased into a new X.Y.Z-alpha.N (YYYY-MM-DD) section.
+Keep Unreleased ready for the next change. Commit and verify a clean checkout.
+
+    git fetch --tags
+    bash tools/build/release-check.sh
+    ./heme test
+    ./heme check
+    ./heme lint
+    ./heme editor --build
+    ./heme build "examples/13. Ion Wake"
+    node "examples/13. Ion Wake/test.mjs"
+
+Run bash tools/build/package-alpha.sh X.Y.Z-alpha.N on macOS. Smoke-test
+the extracted editor and bundled game. Publish a GitHub prerelease at the
+tested commit with the matching notes, ZIP and SHA-256 file. Verify the
+public download, update the website links and Homebrew tap version and
+source checksum, then verify installation and upgrade from the previous tag.
+
+Website
+-------
+Always regenerate the ignored demo export from the repository root first.
+The site includes a single player with both CPU and WebGPU backends.
+
+    bash website/prepare.sh
+    docker build -t heme-site:alpha website
+    docker run --rm -d -p 127.0.0.1:18736:8080 heme-site:alpha
+    node website/test.mjs
+
+Check the demo with both backends. Deploy from website/ with
+fly deploy --ha=false and verify from the root with
+node website/test.mjs https://heme.jameslandrum.com/

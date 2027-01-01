@@ -6,8 +6,15 @@ AGENTIC.md
 
 # Build and distribution directories
 build/
-!tools/build/
-!tools/build/**
+!/tools/build/
+target/
+node_modules/
+.cache/
+/website/public/ion-wake.js
+*.hemod
+*.hemod.zip
+*.zip.sha256
+*.log
 dist/
 out/
 

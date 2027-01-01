@@ -1,0 +1,22 @@
+Unreleased
+----------
+- Fixed slow editor updates with dense graphs. Ion Wake now shares property
+  layout work across wires and cards and skips offscreen painting.
+- Shader-only links no longer clutter graph cards. Hold Control over a node
+  to reveal its fields or pin individual properties in the inspector.
+- Added a Homebrew source installation option for Apple Silicon.
+
+0.1.0-alpha.3 (2027-01-01)
+--------------------------
+- Added the HEME macOS app icon at Finder and Dock sizes.
+
+0.1.0-alpha.2 (2027-01-01)
+--------------------------
+- Shared Ion Wake drawing commands across CPU and WebGPU.
+- Allowed sprites without an assigned texture.
+- Restricted numeric scrolling to focused fields and corrected step sizes.
+
+0.1.0-alpha.1 (2027-01-01)
+--------------------------
+- First public Apple Silicon editor preview with Ion Wake, a playable
+  browser demo, and multimedia engine guides.

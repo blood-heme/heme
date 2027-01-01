@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync, cpSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, cpSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 process.chdir(fileURLToPath(new URL('.',import.meta.url)));
+if (!existsSync('public/ion-wake.js')) throw new Error('Run bash website/prepare.sh from the repository root before building the site.');
 const guides = [
   ['','Getting started','Open the editor and build your first scene.'],
   ['graph','Nodes and events','Connect properties, route events and watch live values.'],

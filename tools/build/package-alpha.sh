@@ -2,8 +2,14 @@
 # Run ./heme editor --build first. Package the editor without the developer checkout.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-build=3
-version=0.1.0-alpha.$build
+version=${1:?Pass a version such as 0.1.0-alpha.4}
+if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-alpha\.([1-9][0-9]*)$ ]]; then
+    echo "Expected X.Y.Z-alpha.N" >&2
+    exit 1
+fi
+base=${BASH_REMATCH[1]}
+build=${BASH_REMATCH[2]}
+bash tools/build/release-check.sh "$version"
 mkdir -p build/releases
 stage=$(mktemp -d "$PWD/build/releases/stage.XXXXXX")
 folder="$stage/HEME"
@@ -12,13 +18,13 @@ zip="HEME-$version-macOS-arm64.zip"
 mkdir -p "$folder/Ion Wake/Modules"
 ditto --noextattr --noqtn build/editor/HEMEEditor.app "$app"
 unlink "$app/Contents/Resources/BuilderRoot"
-plutil -replace CFBundleShortVersionString -string 0.1.0 "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$base" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$build" "$app/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string 15.0 "$app/Contents/Info.plist"
 for file in "$app/Contents/Resources/Blood/blood" "$app"/Contents/MacOS/* "$app"; do
     codesign --force --sign - "$file"
 done
-for item in project.heme Scenes Resources Arena.lua Wake.wgsl Wake.cpu.js README.md; do
+for item in project.heme Scenes Resources Arena.lua Wake.wgsl Wake.cpu.js; do
     ditto --noextattr --noqtn "examples/13. Ion Wake/$item" "$folder/Ion Wake/$item"
 done
 cat > "$folder/Read Me.txt" <<END
