@@ -76,3 +76,11 @@ figcaption a{flex:none}
 .hero .actions{margin-bottom:12px}
 .hero .release{font-size:13px;color:var(--muted);margin-bottom:32px}
 @media(max-width:480px){header nav{gap:10px}.play{font-size:0}.play:after{content:'Demo ↗';font-size:12px}}
+
+.game-title,.renderers{display:flex;align-items:center}
+.game-title{justify-content:space-between;flex-wrap:wrap;margin:14px 0;gap:14px}
+.game-title h1{margin:0}
+.renderers{border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.renderers a{padding:9px 15px;font-size:14px}
+.renderers [aria-current]{background:var(--warm);color:var(--paper)}
+#mode-note{color:var(--muted);font-size:13px;line-height:1.6;margin-bottom:18px}

@@ -18,9 +18,12 @@ Visit http://127.0.0.1:18736/. Check the demo using a WebGPU and JSPI capable br
 ./heme build "examples/13. Ion Wake"
 node "examples/13. Ion Wake/test.mjs"
 cp "examples/13. Ion Wake/build/project.heme/build/web/game.js" website/public/ion-wake.js
+python3 website/cpu-demo.py
+./heme build build/ion-cpu web
+cp build/ion-cpu/build/project.heme/build/web/game.js website/public/ion-cpu.js
 ```
 
-The single file includes the player, shaders and assets. Keep the gameplay clip, poster and editor screenshot in `public/` in sync with the featured release. Review the exported game before publishing. It includes its playable content.
+Each file contains a standalone player and assets. The CPU build converts Ion Wake’s shader field to regular Sprite2D nodes, keeping the Lua simulation, controls, text, particle emitters and audio. Open /demo/?renderer=cpu to test it. Keep the gameplay clip, poster and editor screenshot in `public/` in sync with the featured release. Review the exported game before publishing. It includes its playable content.
 
 ## Production
 

@@ -1,10 +1,14 @@
 <main id="main" class="wrap arcade">
 <div class="eyebrow">Playable example / 13</div>
-<h1>Ion Wake</h1>
+<div class="game-title"><h1>Ion Wake</h1>
+<nav class="renderers" aria-label="Renderer">
+<a href="/demo/" data-mode="webgpu">WebGPU</a><a href="/demo/?renderer=cpu" data-mode="cpu">CPU</a>
+</nav></div>
+<div id="mode-note" aria-live="polite"></div>
 <figure>
 <div class="monitor"><canvas width="800" height="500" aria-label="Ion Wake" aria-describedby="controls"></canvas></div>
 <figcaption id="controls"><span>Click to launch · WASD to move · Mouse to aim and fire · Space to pulse</span><a href="/docs/export/">Embed ↗</a></figcaption>
 </figure>
-<p>Destroy five drones to charge a pulse. Hit Space when the arena gets crowded.</p>
+<p>Destroy five drones to charge a pulse. Hit Space when the arena gets crowded. Switching renderers restarts the game.</p>
 </main>
 <script type="module" src="/play.js"></script>
