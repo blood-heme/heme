@@ -113,6 +113,7 @@ priv fn perform(registry: heme.schema.Registry, request: Request, mut changes: V
             if node.preview is .Some(render) { response.changed = render(0, request.cell, mut frame) }
         } else if request.op != "describe" { return Response { ok: false, error: "Unknown module operation." } }
         changes = frame.changes.clone()
+        response.sounds = std.mem.take(mut frame.sounds)
         response.node = .Some(describe(describe_node(request.cell, frame), frame))
         response.frame = .Some(snapshot_frame(frame))
         return response

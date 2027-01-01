@@ -1,5 +1,7 @@
 Unreleased
 ----------
+- Added the Blood Audio standard module with Synth Voice, Sound Effect and
+  UI Sound. Portable module calls return generated audio in the sounds array.
 - Fixed slow editor updates with dense graphs. Ion Wake now shares property
   layout work across wires and cards and skips offscreen painting.
 - Shader-only links no longer clutter graph cards. Hold Control over a node

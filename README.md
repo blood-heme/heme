@@ -884,6 +884,38 @@ shape the envelope. The public `SoundEffect.samples(noise,seed)` API generates
 24 kHz mono PCM. `SoundEffect.play` queues it in `frame.sounds` for this step.
 Consume that queue before advancing a custom host again.
 
+### Blood Audio
+
+The [Blood Audio module](stdlib/audio/) ships as `heme.audio.hemod` and
+uses Blood's `audio` and `audio.sfx` packages. Its nodes appear under **Audio**.
+Disable the module in project settings to exclude it from that project.
+Existing Tone, Noise Burst and Pitch Sweep nodes continue to work independently.
+
+| Node | Controls |
+| --- | --- |
+| Synth Voice | Sine, saw, pulse or triangle, frequency, pulse width, gate length, ADSR envelope and resonant low-pass filter |
+| Sound Effect | Glide, noise sweep, sub drop or chime, duration and frequency. Chime uses only the start frequency. |
+| UI Sound | Click, key tick, tab switch, pop, stamp or page flip |
+
+Connect a single event to **play**, or bind a counter such as Click Count to
+**Trigger count**. A rising count starts one sound. A held value stays quiet.
+Each trigger renders a one-shot using the current settings, so changing a
+setting affects subsequent sounds. Gate length and release are in milliseconds.
+
+Direct Blood callers can depend on `heme.audio` and generate the same 24 kHz
+mono samples without an editor or audio device.
+
+```blood
+let voice = heme.audio.Voice { frequency: 330.0, gate: 120.0 }
+let click = heme.audio.Cue {}
+frame.sounds.push(voice.samples(0.15))
+frame.sounds.push(click.samples(0.1))
+```
+
+The portable module API returns generated clips in `response.sounds` for
+the current call. Play each buffer once. Desktop and web players handle
+the queue automatically.
+
 ## Inline viewport tools
 
 The **Edit / Interact** switch above the workspace controls input independently

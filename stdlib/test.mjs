@@ -18,6 +18,26 @@ async function check(kind, inputs, output, expected) {
 }
 
 {
+    const audio = await loadArchive(await readFile(new URL('heme.audio.hemod', directory)));
+    for (const [kind, key, count] of [['heme.synth_voice', 'waveform', 4], ['heme.sound_effect', 'preset', 4], ['heme.ui_sound', 'preset', 6]]) {
+        const initial = audio.call({op: 'construct', kind});
+        const choice = initial.node.properties.find(p => p.field.key === key).field;
+        assert.equal(choice.choices.length, count);
+        for (let i = 0; i < count; ++i) {
+            const value = {...choice.value, data: String(i)};
+            const {frame} = audio.call({op: 'write', kind, cell: 0, frame: initial.frame, key, value});
+            const played = audio.call({op: 'port', kind, cell: 0, source: 0, frame, key: 'play'});
+            assert.equal(played.sounds.length, 1);
+            const [pcm] = played.sounds;
+            assert.ok(pcm[0] === 0 && pcm.at(-1) === 0);
+            assert.ok(pcm.every(n => Number.isFinite(n) && Math.abs(n) <= 1));
+            assert.ok(pcm.some(n => Math.abs(n) > 0.001), kind + ' preset ' + i);
+            assert.equal(audio.call({op: 'describe', kind, cell: 0, frame: played.frame}).sounds.length, 0);
+        }
+    }
+}
+
+{
     const animation = await loadArchive(await readFile(new URL('heme.animation.hemod', directory)));
     const kind = 'heme.tween';
     let tween = animation.call({op: 'construct', kind});

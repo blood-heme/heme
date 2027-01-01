@@ -1,0 +1,13 @@
+Package {
+    name: "heme.audio"
+    version: "0.1.0"
+    entry: "heme.audio.entry"
+    src: "src"
+    ffi: Ffi { symbols: ["heme_module_*"] }
+    deps: [
+        Dep { name: "audio", source: .Blood },
+        Dep { name: "audio.sfx", source: .Blood },
+        Dep { name: "heme", source: .Path { path: "../.." }, allow_ffi: true },
+        Dep { name: "heme.modules", source: .Path { path: "../../modules/native-modules" }, allow_ffi: true }
+    ]
+}

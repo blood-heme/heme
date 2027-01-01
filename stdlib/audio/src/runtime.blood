@@ -1,0 +1,239 @@
+namespace heme.audio
+
+pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+    let registry = heme.schema.Registry { label: "Blood Audio",category: "Audio" }
+    let add = api.add_node
+    let _ = add(mut registry,heme.schema.NodeType { id: "heme.synth_voice",label: "Synth Voice",category: "Audio",cells: 1,describe: voice,construct: .Some(make_voice) })
+    let _ = add(mut registry,heme.schema.NodeType { id: "heme.sound_effect",label: "Sound Effect",category: "Audio",cells: 1,describe: effect,construct: .Some(make_effect) })
+    let _ = add(mut registry,heme.schema.NodeType { id: "heme.ui_sound",label: "UI Sound",category: "Audio",cells: 1,describe: cue,construct: .Some(make_cue) })
+    registry
+}
+
+@derive(Copy,heme.schema.Inspect)
+pub struct Playback {
+    @heme.schema.Inspect(label: "Trigger count",group: "Playback",slot: 0,min: 0)
+    pub trigger: f64 = 0.0
+    @heme.schema.Inspect(label: "Gain",group: "Playback",slot: 1,min: 0,max: 1,step: "0.01")
+    pub gain: f64 = 0.2
+}
+
+@derive(heme.schema.Inspect)
+pub struct Voice {
+    @heme.schema.Inspect(label: "Waveform",group: "Oscillator",slot: 2,choices: "Sine|Saw|Pulse|Triangle")
+    pub waveform: f64 = 0.0
+    @heme.schema.Inspect(label: "Frequency (Hz)",group: "Oscillator",slot: 3,min: 20,max: 10000)
+    pub frequency: f64 = 440.0
+    @heme.schema.Inspect(label: "Pulse width",group: "Oscillator",slot: 4,minimum: "0.05",maximum: "0.95",step: "0.01")
+    pub width: f64 = 0.5
+    @heme.schema.Inspect(label: "Gate (ms)",group: "Envelope",slot: 5,min: 5,max: 5000)
+    pub gate: f64 = 200.0
+    @heme.schema.Inspect(label: "Attack (ms)",group: "Envelope",slot: 6,min: 1,max: 2000)
+    pub attack: f64 = 5.0
+    @heme.schema.Inspect(label: "Decay (ms)",group: "Envelope",slot: 7,min: 1,max: 2000)
+    pub decay: f64 = 80.0
+    @heme.schema.Inspect(label: "Sustain",group: "Envelope",slot: 8,min: 0,max: 1,step: "0.01")
+    pub sustain: f64 = 0.65
+    @heme.schema.Inspect(label: "Release (ms)",group: "Envelope",slot: 9,min: 1,max: 2000)
+    pub release: f64 = 150.0
+    @heme.schema.Inspect(label: "Cutoff (Hz)",group: "Low pass",slot: 10,min: 20,max: 10000)
+    pub cutoff: f64 = 8000.0
+    @heme.schema.Inspect(label: "Resonance",group: "Low pass",slot: 11,min: 0,max: 1,step: "0.01")
+    pub resonance: f64 = 0.0
+}
+
+priv fn bound(n: f64,lo: f64,hi: f64) -> f64 {
+    if std.f64.is_finite(n) { std.num.clamp(n,lo,hi) } else { lo }
+}
+
+pub fn Voice.samples(v: Voice,gain: f64 = 0.2) -> Vec<f32> {
+    let shape: audio.OscShape = match bound(v.waveform,0.0,3.0).to_u64() {
+        1 => .Saw, 2 => .Pulse, 3 => .Tri, _ => .Sine
+    }
+    let hz = bound(v.frequency,20.0,10000.0).to_f32()
+    let width = bound(v.width,0.05,0.95).to_f32()
+    let gate = audio.ns_to_frame(audio.ms_to_ns(bound(v.gate,5.0,5000.0)),heme.EFFECT_RATE.to_u32())
+    let release = bound(v.release,1.0,2000.0)
+    let length = gate + audio.ns_to_frame(audio.ms_to_ns(release),heme.EFFECT_RATE.to_u32())
+    let osc = audio.PolyBlepOsc.new(0.0)
+    let env = audio.AdsrEnv {}
+    env.set_rates(bound(v.attack,1.0,2000.0).to_f32(),bound(v.decay,1.0,2000.0).to_f32(),bound(v.sustain,0.0,1.0).to_f32(),release.to_f32(),audio.SR_F32)
+    env.gate_on(true)
+    let filter = audio.LadderFilter.new(bound(v.cutoff,20.0,10000.0).to_f32(),bound(v.resonance,0.0,1.0).to_f32(),1.0)
+    let out: Vec<f32> = []
+    out.reserve(length)
+    let volume = bound(gain,0.0,1.0).to_f32()
+    // Blood's oscillator runs at 48 kHz. Filter before reducing to the 24 kHz host rate.
+    let ratio = audio.SR.to_u64()/heme.EFFECT_RATE
+    for i in 0..length {
+        if i == gate { env.gate_off() }
+        let value: f32 = 0.0
+        for _j in 0..ratio { value += filter.step(osc.step(shape,hz,width))*env.step() }
+        out.push(finish(value/ratio.to_f32(),volume,i,length-i))
+    }
+    out
+}
+
+priv fn finish(value: f32,gain: f32,index: u64,left: u64) -> f32 {
+    if !std.f32.is_finite(value) { return 0.0 }
+    std.num.clamp(value*gain,-1.0f32,1.0f32)*std.num.min(1.0f32,index.to_f32()/12.0)*std.num.min(1.0f32,(left-1).to_f32()/48.0)
+}
+
+@derive(Copy,heme.schema.Inspect)
+pub struct Effect {
+    @heme.schema.Inspect(label: "Effect",group: "Sound",slot: 2,choices: "Glide|Noise Sweep|Sub Drop|Chime")
+    pub preset: f64 = 0.0
+    @heme.schema.Inspect(label: "Duration (ms)",group: "Sound",slot: 3,min: 5,max: 5000)
+    pub duration: f64 = 300.0
+    @heme.schema.Inspect(label: "Start (Hz)",group: "Sound",slot: 4,min: 20,max: 10000)
+    pub start: f64 = 880.0
+    @heme.schema.Inspect(label: "End (Hz)",group: "Sound",slot: 5,min: 20,max: 10000)
+    pub end: f64 = 110.0
+}
+
+priv fn mono(track: audio.sfx.Track,gain: f64) -> Vec<f32> {
+    let volume = bound(gain,0.0,1.0).to_f32()
+    let count = track.frames()
+    let out: Vec<f32> = []
+    out.reserve(count)
+    for i in 0..count { out.push(finish((track.samples[i*2]+track.samples[i*2+1])*0.5,volume,i,count-i)) }
+    out
+}
+
+pub fn Effect.samples(e: Effect,gain: f64 = 0.2) -> Vec<f32> {
+    let ms = bound(e.duration,5.0,5000.0)
+    let a = bound(e.start,20.0,10000.0)
+    let b = bound(e.end,20.0,10000.0)
+    let track = audio.sfx.Track.new(audio.ms_to_ns(ms),heme.EFFECT_RATE.to_u32())
+    match bound(e.preset,0.0,3.0).to_u64() {
+        1 => track.sweep(0,ms,a,b,1.0,0.0,0.0,1.0),
+        2 => track.sub_lock(0,a,b,ms,1.0),
+        3 => track.chime(0,a,ms,0.25,0.0,1.0),
+        _ => track.glide_tone(0,ms,a,b,0.0,0.0,1.0)
+    }
+    mono(track,gain)
+}
+
+@derive(Copy,heme.schema.Inspect)
+pub struct Cue {
+    @heme.schema.Inspect(label: "Sound",group: "Sound",slot: 2,choices: "Click|Key Tick|Tab Switch|Pop|Stamp|Page Flip")
+    pub preset: f64 = 0.0
+}
+
+pub fn Cue.samples(c: Cue,gain: f64 = 0.2) -> Vec<f32> {
+    let track = audio.sfx.Track.new(audio.ms_to_ns(500.0),heme.EFFECT_RATE.to_u32())
+    match bound(c.preset,0.0,5.0).to_u64() {
+        1 => track.key_tick(0,0.0,1.0),
+        2 => track.tab_switch(0,0.0,1.0),
+        3 => track.modal_pop(0,1.0),
+        4 => track.stamp_thunk(0,0.0,1.0),
+        5 => track.page_flip(0,0.0,1.0),
+        _ => track.mouse_click(0,0.0,1.0)
+    }
+    mono(track,gain)
+}
+
+priv fn node(cell: u64,kind: str,label: str,fields: Vec<heme.schema.Property>,
+    activate: fn(u64,mut heme.runtime.Frame) -> heme.schema.Activation,
+    play: fn(u64,u64,mut heme.runtime.Frame) -> bool) -> heme.schema.Description {
+    let properties = heme.schema.properties<Playback>()
+    for field in fields { properties.push(field.clone()) }
+    heme.schema.Description { cell,kind: kind.clone(),name: label.clone(),label: label.clone(),properties,activate: .Some(activate),
+        actions: [heme.schema.Action { label: "Delete",command: "node.delete" }],
+        ports: [heme.schema.Port { name: "play",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(play) }] }
+}
+
+priv fn blueprint(description: heme.schema.Description,values: [f64]) -> Result<heme.schema.Blueprint,str> {
+    let data = heme.runtime.Cell {}
+    data.numbers[1] = Playback {}.gain
+    for i in 0..values.len() { data.numbers[2+i] = values[i] }
+    .Ok(heme.schema.Blueprint { node: description.clone(),cells: [data] })
+}
+
+priv fn watch(cell: u64,mut frame: heme.runtime.Frame,job: heme.runtime.Job) -> heme.schema.Activation {
+    frame.cells[cell].numbers[15] = frame.cells[cell].numbers[0]
+    heme.schema.Activation { drivers: [job] }
+}
+
+priv fn rising(mut data: heme.runtime.Cell) -> bool {
+    let previous = data.numbers[15]
+    data.numbers[15] = data.numbers[0]
+    data.numbers[0] > previous
+}
+
+priv fn make_voice(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    let v = Voice {}
+    blueprint(voice(c.frame.cells.len(),c.frame),[v.waveform,v.frequency,v.width,v.gate,v.attack,v.decay,v.sustain,v.release,v.cutoff,v.resonance])
+}
+
+priv fn voice(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
+    node(cell,"heme.synth_voice","Synth Voice",heme.schema.properties<Voice>(),activate_voice,play_voice)
+}
+
+priv fn activate_voice(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.Activation {
+    watch(cell,mut frame,heme.runtime.Job { context: cell,invoke: poll_voice })
+}
+
+priv fn poll_voice(source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    if !rising(mut frame.cells[cell]) { return false }
+    play_voice(source,cell,mut frame)
+}
+
+priv fn play_voice(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    let n = frame.cells[cell].numbers
+    if n[1] <= 0.0 { return false }
+    let v = Voice { waveform: n[2],frequency: n[3],width: n[4],gate: n[5],attack: n[6],decay: n[7],sustain: n[8],release: n[9],cutoff: n[10],resonance: n[11] }
+    frame.sounds.push(v.samples(n[1]))
+    true
+}
+
+priv fn make_effect(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    let v = Effect {}
+    blueprint(effect(c.frame.cells.len(),c.frame),[v.preset,v.duration,v.start,v.end])
+}
+
+priv fn effect(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
+    node(cell,"heme.sound_effect","Sound Effect",heme.schema.properties<Effect>(),activate_effect,play_effect)
+}
+
+priv fn activate_effect(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.Activation {
+    watch(cell,mut frame,heme.runtime.Job { context: cell,invoke: poll_effect })
+}
+
+priv fn poll_effect(source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    if !rising(mut frame.cells[cell]) { return false }
+    play_effect(source,cell,mut frame)
+}
+
+priv fn play_effect(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    let n = frame.cells[cell].numbers
+    if n[1] <= 0.0 { return false }
+    let v = Effect { preset: n[2],duration: n[3],start: n[4],end: n[5] }
+    frame.sounds.push(v.samples(n[1]))
+    true
+}
+
+priv fn make_cue(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    let v = Cue {}
+    blueprint(cue(c.frame.cells.len(),c.frame),[v.preset])
+}
+
+priv fn cue(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
+    node(cell,"heme.ui_sound","UI Sound",heme.schema.properties<Cue>(),activate_cue,play_cue)
+}
+
+priv fn activate_cue(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.Activation {
+    watch(cell,mut frame,heme.runtime.Job { context: cell,invoke: poll_cue })
+}
+
+priv fn poll_cue(source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    if !rising(mut frame.cells[cell]) { return false }
+    play_cue(source,cell,mut frame)
+}
+
+priv fn play_cue(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    let n = frame.cells[cell].numbers
+    if n[1] <= 0.0 { return false }
+    let v = Cue { preset: n[2] }
+    frame.sounds.push(v.samples(n[1]))
+    true
+}

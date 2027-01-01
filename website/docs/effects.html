@@ -4,4 +4,10 @@
 <pre><code>Pitch Sweep   234 → 42 Hz    0.214 s   gain 0.18
 Noise Burst  4100 → 185 Hz   0.289 s   gain 0.31</code></pre>
 <p>Pitch Sweep changes oscillator frequency. Noise Burst moves the cutoff of a low-pass filter. Both generate mono samples at 24 kHz. For a sustained sound, use Tone and control its gain.</p>
+<h2>Blood Audio</h2>
+<p>The standard <code>heme.audio.hemod</code> module adds three nodes under Audio. Connect a Click event to <code>play</code> or bind Click Count to <b>Trigger count</b>. A held value stays quiet until the count rises again.</p>
+<ul><li><b>Synth Voice</b> plays a sine, saw, pulse or triangle wave. Start with 330 Hz and a 120 ms gate. Adjust attack, decay, sustain, release and the low-pass filter to shape each note.</li>
+<li><b>Sound Effect</b> makes a glide, noise sweep, sub drop or chime. Try a glide from 880 to 110 Hz over 150 ms.</li>
+<li><b>UI Sound</b> plays a click, key tick, tab switch, pop, stamp or page flip.</li></ul>
+<p>Each sound uses the settings at the moment it starts. Start with low gain when layering sounds. The browser needs a user gesture before playback.</p>
 <h2>Inspect the demo</h2><p>Open Ion Wake and select a Debris node. The drone’s position drives the emitter, and its fade value triggers the burst when it crosses above zero. The wave engine also increments an event counter bound to the sounds’ Trigger count fields. The grid shader handles distortion while the emitter simulates each fragment.</p>

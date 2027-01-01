@@ -59,6 +59,7 @@ pub struct Request {
 }
 @derive(std.Json)
 pub struct Response {
+    pub sounds: Vec<Vec<f32>> = []
     pub value: Option<heme.schema.Value> = .None
     pub api: u64 = API
     pub ok: bool = true

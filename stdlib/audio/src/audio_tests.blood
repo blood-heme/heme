@@ -1,0 +1,30 @@
+namespace heme.audio
+
+test "synth renders a finite mono envelope at the host rate" {
+    let v = Voice { gate: 100.0,release: 50.0 }
+    let samples = v.samples()
+    assert samples.len() == heme.EFFECT_RATE*15/100
+    assert samples[samples.len()-1] == 0.0
+    let crossings: u64 = 0
+    for i in 1..heme.EFFECT_RATE/10 {
+        if samples[i-1] <= 0.0 && samples[i] > 0.0 { crossings += 1 }
+    }
+    assert crossings >= 43 && crossings <= 45
+}
+
+test "audio triggers fire on increases, respect mute and support overlapping play events" {
+    let frame = heme.runtime.Frame { sdk: heme.sdk.host(),delta: 0.016,cells: [heme.runtime.Cell {}],texels: [],pixels: [] }
+    frame.cells[0].numbers[0] = 3.0
+    frame.cells[0].numbers[1] = 0.25
+    let _ = activate_cue(0,mut frame)
+    assert !poll_cue(0,0,mut frame)
+    frame.cells[0].numbers[0] = 4.0
+    assert poll_cue(0,0,mut frame)
+    assert !poll_cue(0,0,mut frame)
+    frame.cells[0].numbers[0] = 0.0
+    assert !poll_cue(0,0,mut frame)
+    assert play_cue(0,0,mut frame)
+    frame.cells[0].numbers[1] = 0.0
+    assert !play_cue(0,0,mut frame)
+    assert frame.sounds.len() == 2
+}
