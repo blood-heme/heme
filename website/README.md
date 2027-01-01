@@ -17,7 +17,7 @@ Visit http://127.0.0.1:18736/. Check the demo using a WebGPU and JSPI capable br
 ```sh
 ./heme build "examples/13. Ion Wake"
 node "examples/13. Ion Wake/test.mjs"
-cp "examples/13. Ion Wake/build/project.heme/build/web/index.html" website/public/demo/index.html
+cp "examples/13. Ion Wake/build/project.heme/build/web/game.js" website/public/ion-wake.js
 ```
 
 The single file includes the player, shaders and assets. Keep the gameplay clip, poster and editor screenshot in `public/` in sync with the featured release. Review the exported game before publishing. It includes its playable content.

@@ -1,15 +1,38 @@
-const allocations = new Map();
-const surface = document.querySelector('#surface');
+const owners = new WeakSet();
 
-try {
-  const embedded = document.querySelector('#heme-wasm');
-  const bytes = embedded
-    ? Uint8Array.from(atob(embedded.textContent.trim()), character => character.charCodeAt(0))
-    : await loadModule();
+async function mountGame(surface, module, assets, options = {}) {
+  if (!(surface instanceof HTMLCanvasElement)) throw new TypeError('Expected a canvas');
+  if (owners.has(surface)) throw new Error('Canvas already mounted');
+  const allocations = new Map();
+  const bytes = Uint8Array.from(atob(module), c => c.charCodeAt(0));
   if (!WebAssembly.Suspending || !WebAssembly.promising)
     throw new Error('This player requires WebAssembly JS Promise Integration (JSPI).');
-  const anchor = document.createComment("HEME windows");
-  surface.replaceWith(anchor);
+  const original = ['width','height','tabindex','data-renderer'].map(key => [key,surface.getAttribute(key)]);
+  const {objectFit,touchAction} = surface.style;
+  const events = new AbortController();
+  const {signal} = events;
+  const fontPrefix = 'HemeEmbedded' + Math.random().toString(36).slice(2) + '_';
+
+  owners.add(surface);
+  try {
+    return await startPlayer(surface, bytes, assets, options, allocations, signal, fontPrefix, release);
+  } catch (error) {
+    release();
+    throw error;
+  }
+
+  function release() {
+    events.abort();
+    owners.delete(surface);
+    for (const [key,value] of original) {
+      if (value === null) surface.removeAttribute(key);
+      else surface.setAttribute(key,value);
+    }
+    Object.assign(surface.style,{objectFit,touchAction});
+  }
+}
+
+async function startPlayer(surface, bytes, assets, options, allocations, signal, fontPrefix, release) {
   const stages = new Map();
   let paused = false, stop = 0, last = 0, active = 0, wake;
   const { instance } = await WebAssembly.instantiate(bytes, { env: {
@@ -39,7 +62,7 @@ try {
       let entry=faces.get(ptr);
       if (!entry || entry.bytes.length!==n || !bytes.every((v,i)=>entry.bytes[i]===v)) {
         const data=bytes.slice();
-        const family='HemeEmbedded'+(++nextFace);
+        const family=fontPrefix+(++nextFace);
         const face=await new FontFace(family,data).load();
         if (entry) document.fonts.delete(entry.face);
         else if (faces.size>=4) {
@@ -88,9 +111,9 @@ try {
   }
   const play = WebAssembly.promising(engine.heme_live);
   let atlas;
-  document.addEventListener('pointerdown', unlock);
+  let primary;
   const specialKeys = { Tab:9, Enter:13, Escape:27, Backspace:127, ArrowUp:63232, ArrowDown:63233, ArrowLeft:63234, ArrowRight:63235 };
-  document.addEventListener('keydown', event => {
+  function keydown(event) {
     if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     unlock();
     const code = event.key.length === 1 ? event.key.codePointAt(0) : specialKeys[event.key];
@@ -99,38 +122,51 @@ try {
       stages.get(active).held.set(event.code,code>=65 && code<=90 ? code+32 : code);
       if (event.key !== 'Tab') event.preventDefault();
     }
-  });
-  document.addEventListener('keyup', event => {
-    for (const s of stages.values()) s.held.delete(event.code);
-  });
-  window.addEventListener('blur', () => {
-    for (const s of stages.values()) { s.held.clear(); s.keys.length = s.buttons.length = 0; s.input[2] = 0; }
-  });
+  }
+  function clearInput(s) {
+    s.held.clear();
+    s.keys.length = s.buttons.length = 0;
+    s.input[2] = 0;
+  }
+  window.addEventListener('blur', () => stages.forEach(clearInput), {signal});
   document.addEventListener('fullscreenchange', () => {
     for (const s of stages.values()) s.input[4] = Number(document.fullscreenElement === s.canvas);
+  }, {signal});
+  window.addEventListener('pagehide', event => { if (!event.persisted) destroy(); }, {signal});
+  const done = run().finally(() => {
+    for (const i of stages.keys()) close(i);
+    for (const {face} of faces.values()) document.fonts.delete(face);
+    audio?.close();
+    release();
   });
-  addEventListener('pagehide', event => { if (!event.persisted) { stop = -1; wake?.(); } });
-  // Same-origin hosts can supply their own controls without claiming game keys.
-  window.heme = Object.freeze({
+  function destroy() {
+    stop = -1;
+    wake?.();
+    return done;
+  }
+  return Object.freeze({
+    destroy, done,
     pause() { if (!paused) toggle(); },
     resume() { if (paused) toggle(); },
     restart,
     fullscreen() { toggleFull(stages.get(active) ?? stages.values().next().value); }
   });
-  do {
-    stop = last = 0;
-    paused = false;
-    engine.heme_prepare(handle);
-    const texels = await loadAtlas();
-    const result = await play(handle,texels,atlas.length);
-    for (const i of stages.keys()) close(i);
-    sound(0,-1,0);
-    stopEffects();
-    engine.blood_free(texels,atlas.byteLength);
-    engine.heme_dispose(handle);
-    if (!result) throw new Error('Scene initialization failed');
-  } while (stop === -2);
-  engine.blood_free(state,engine.heme_state_size());
+  async function run() {
+    do {
+      stop = last = 0;
+      paused = false;
+      engine.heme_prepare(handle);
+      const texels = await loadAtlas();
+      const result = await play(handle,texels,atlas.length);
+      for (const i of stages.keys()) close(i);
+      sound(0,-1,0);
+      stopEffects();
+      engine.blood_free(texels,atlas.byteLength);
+      engine.heme_dispose(handle);
+      if (!result && !stop) throw new Error('Scene initialization failed');
+    } while (stop === -2);
+    engine.blood_free(state,engine.heme_state_size());
+  }
 
   async function loadAtlas() {
     const pathAddress = engine.blood_alloc(256, 16) >>> 0;
@@ -138,11 +174,9 @@ try {
     const pathLength = engine.heme_asset_path(handle, pathAddress, 256);
     const assetPath = new TextDecoder().decode(new Uint8Array(engine.memory.buffer, pathAddress, pathLength));
     engine.blood_free(pathAddress, 256);
-    const assetTag = document.querySelector('#heme-assets');
-    const bundled = assetTag ? JSON.parse(assetTag.textContent)[assetPath] : null;
-    const png = bundled
-      ? Uint8Array.from(atob(bundled), character => character.charCodeAt(0))
-      : new Uint8Array(await loadBytes('./' + assetPath));
+    const bundled = assets[assetPath];
+    if (!bundled) throw new Error('Missing embedded asset ' + assetPath);
+    const png = Uint8Array.from(atob(bundled), c => c.charCodeAt(0));
     const pngAddress = engine.blood_alloc(png.length, 16) >>> 0;
     if (!pngAddress) throw new Error('Could not allocate PNG buffer');
     new Uint8Array(engine.memory.buffer, pngAddress, png.length).set(png);
@@ -164,7 +198,7 @@ try {
     paused = !paused;
     if (paused) { sound(0,-1,0); stopEffects(); }
   }
-  function restart() { stop = -2; wake?.(); }
+  function restart() { if (stop === -1) return; stop = -2; wake?.(); }
   async function nextFrame() {
     do {
       if (stop) return stop;
@@ -186,7 +220,9 @@ try {
     stages.delete(i);
     if (active === i) active = stages.keys().next().value ?? 0;
     s.draw?.dispose();
-    s.canvas.remove();
+    s.events?.abort();
+    if (s.canvas !== surface) s.canvas.remove();
+    else surface.width = surface.width;
   }
   function configure(i,w,h,full) {
     const s = stages.get(i);
@@ -200,27 +236,43 @@ try {
     return Number(!!s.draw);
   }
   async function open(i,w,h,full,cpu) {
-    const canvas = surface.cloneNode(false);
-    canvas.id = i ? 'surface-' + i : 'surface';
-    canvas.setAttribute('aria-label',document.title || 'Game');
+    primary ??= i;
+    const canvas = i === primary ? surface : document.createElement('canvas');
+    if (canvas !== surface) {
+      canvas.className = surface.className;
+      canvas.setAttribute('aria-label','Game window ' + i);
+      const previous = [...stages.keys()].filter(k => k !== primary && k < i).sort((a,b) => b-a)[0];
+      (stages.get(previous)?.canvas ?? surface).after(canvas);
+    }
+    canvas.style.objectFit = 'contain';
+    canvas.style.touchAction = 'none';
     canvas.width = w;
     canvas.height = h;
-    const following = [...stages.keys()].filter(index => index > i).sort((a,b) => a-b)[0];
-    (stages.get(following)?.canvas ?? anchor).before(canvas);
+
     const s = {canvas, held:new Map(), keys:[], buttons:[], input:[0,0,0,-1,-1], full:0};
     if (!stages.size) active = i;
     stages.set(i,s);
-    if (!cpu && new URLSearchParams(location.search).get('renderer') !== 'cpu') {
+    if (!cpu && options.renderer !== 'cpu') {
       try {
         s.draw = await webGPU(canvas,engine.heme_draw_capacity(),atlas,() => { s.failed = true; });
       } catch (error) { console.warn(error); s.failed = true; }
       if (s.failed) { close(i); return open(i,w,h,full,true); }
     }
     canvas.dataset.renderer = s.draw ? 'WebGPU' : 'CPU';
-    if (!s.draw) s.ctx = canvas.getContext('2d');
-    canvas.ondblclick = () => toggleFull(s);
+    if (!s.draw) {
+      s.ctx = canvas.getContext('2d');
+      if (!s.ctx) throw new Error('Canvas context unavailable. Use a fresh canvas.');
+    }
+    s.events = new AbortController();
+    const listen = (type,fn) => canvas.addEventListener(type,fn,{signal:s.events.signal});
+    listen('dblclick', () => toggleFull(s));
+    listen('focus', () => { active = i; });
+    listen('blur', () => clearInput(s));
+    listen('keydown', keydown);
+    listen('keyup', e => s.held.delete(e.code));
     canvas.tabIndex = 0;
-    canvas.onpointerdown = canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = e => {
+    if (options.autofocus && canvas === surface) canvas.focus({preventScroll:true});
+    for (const type of ['pointerdown','pointermove','pointerup','pointercancel']) listen(type, e => {
       if (!e.isPrimary) return;
       const r = canvas.getBoundingClientRect();
       const scale = Math.min(canvas.clientWidth/w,canvas.clientHeight/h);
@@ -231,13 +283,14 @@ try {
         if (x<0 || x>w || y<0 || y>h) return;
         if (e.button !== 0 || paused) return;
         active = i;
-        canvas.focus();
+        unlock();
+        canvas.focus({preventScroll:true});
         canvas.setPointerCapture(e.pointerId);
       }
       s.input[0] = Math.max(0,Math.min(x,w));
       s.input[1] = Math.max(0,Math.min(y,h));
       if (e.type !== 'pointermove') s.buttons.push([s.input[0],s.input[1],e.type === 'pointerdown' ? 1 : 0]);
-    };
+    });
     return Number(!!s.draw);
   }
   function control(i,field) {
@@ -293,20 +346,4 @@ try {
     voice.osc.frequency.value = hz;
     voice.volume.gain.setTargetAtTime(hz ? gain*0.15 : 0,audio.currentTime,0.005);
   }
-} catch (error) {
-  const message = document.createElement('p');
-  message.setAttribute('role','alert');
-  message.textContent = error.message;
-  document.body.replaceChildren(message);
-  console.error(error);
-}
-
-async function loadModule() {
-  return loadBytes('./app.wasm');
-}
-
-async function loadBytes(path) {
-  const response = await fetch(path);
-  if (!response.ok) throw new Error(`Module request failed: ${response.status}`);
-  return response.arrayBuffer();
 }

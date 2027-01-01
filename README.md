@@ -704,15 +704,16 @@ Each example's outputs are under its own `build/` directory:
 | --- | --- |
 | `desktop/<package>` | Native executable |
 | `desktop/<package>.app` | Finder-launchable macOS app |
+| `web/game.js` | Self-contained ES module for a host canvas |
 | `web/index.html` | Standalone page with embedded WASM and assets |
 | `web/app.wasm` | Compiled application module |
 | `workspace/` | Generated, isolated Blood compilation workspace |
 
 Open the app bundle or `web/index.html` directly. On macOS, ⌘P pauses or resumes
-and ⌘R restarts. The standalone web player fills the viewport with the game. Copy only
-`index.html` to your site, rename it freely and [embed it with an iframe](website/docs/export.html).
-Same-origin hosts can call `iframe.contentWindow.heme.pause()`, `resume()`,
-`restart()` or `fullscreen()` on the player API. Replace an example's `assets/sprite.png` and rebuild to change its image.
+and ⌘R restarts. The standalone web player fills the viewport with the game.
+To [embed a game](website/docs/export.html), copy only `web/game.js` and import
+`mount` in a module script. Use `const game = await mount(canvas)` and
+`await game.destroy()` when removing the player.
 
 ## Application code
 

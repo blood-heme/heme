@@ -24,6 +24,8 @@ const head = (path,title,description) => `<!doctype html>
 const foot = `<footer class="wrap"><span>HEME &nbsp; / &nbsp; Alpha</span><a href="/docs/export/">Build targets</a><a href="https://github.com/anomalyco/blood">Blood ↗</a></footer></body></html>`;
 cpSync('public','dist',{recursive:true});
 writeFileSync('dist/index.html',head('/','A game engine built in Blood','Create games with visual nodes and code. Play Ion Wake and explore the HEME engine guides.')+read('home.html')+foot);
+mkdirSync('dist/demo',{recursive:true});
+writeFileSync('dist/demo/index.html',head('/demo/','Ion Wake','Play Ion Wake, a WebGPU arcade shooter built with HEME.')+read('demo.html')+foot);
 for(const [index,[slug,title,description]] of guides.entries()){
   const path = link(slug);
   const next = guides[index+1];
@@ -35,4 +37,4 @@ for(const [index,[slug,title,description]] of guides.entries()){
   mkdirSync('dist'+path,{recursive:true});
   writeFileSync('dist'+path+'index.html',head(path,title,description)+page+foot);
 }
-writeFileSync('dist/sitemap.xml','<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+['/',...guides.map(g=>link(g[0]))].map(path=>'<url><loc>https://heme.jameslandrum.com'+path+'</loc></url>').join('')+'</urlset>');
+writeFileSync('dist/sitemap.xml','<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+['/','/demo/',...guides.map(g=>link(g[0]))].map(path=>'<url><loc>https://heme.jameslandrum.com'+path+'</loc></url>').join('')+'</urlset>');

@@ -30,6 +30,14 @@ pub fn web(root: str, project: Staged, tools: Toolchain) needs { std.sys.Fs, std
     let script = read_text("$root/modules/app/hosts/webgpu.js")?
     script.push("\n")
     script.push(read_text("$root/modules/app/hosts/web.js")?)
+    write_text("$output/game.js", """
+        $script
+        const wasm = "$module"
+        const assets = $bundle
+        export function mount(canvas, options) { return mountGame(canvas, wasm, assets, options); }
+        export default mount
+        """)?
+    script.push(read_text("$root/modules/app/hosts/standalone.js")?)
     write_text("$output/web.js", script)?
     let title = player_title(project)?.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
     let html = read_text("$root/modules/app/templates/index.html")?

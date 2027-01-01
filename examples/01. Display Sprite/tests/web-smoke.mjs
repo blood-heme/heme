@@ -4,6 +4,11 @@ import { readFile } from 'node:fs/promises';
 
 const bytes = await readFile(new URL('../build/web/app.wasm', import.meta.url));
 const html = await readFile(new URL('../build/web/index.html', import.meta.url), 'utf8');
+const source = await readFile(new URL('../build/web/game.js', import.meta.url), 'utf8');
+const player = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+assert.equal(typeof player.mount, 'function');
+assert.equal(player.default, player.mount);
+assert.ok(source.includes(bytes.toString('base64')));
 const embedded = html.match(/<script id="heme-wasm" type="application\/wasm">([A-Za-z0-9+/=]+)<\/script>/);
 assert.doesNotMatch(html, /<(?:button|header|footer|h1)\b|id="status"|ticks ·|<script[^>]+src=/);
 assert.ok(embedded, 'standalone HTML embeds the compiled Blood module');

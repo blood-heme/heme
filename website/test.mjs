@@ -7,12 +7,14 @@ for (const path of seen) {
   if (!res.headers.get('content-type').includes('text/html')) { await res.body.cancel(); continue; }
   const html = await res.text();
   if (path==='/demo/') {
-    assert.doesNotMatch(html,/<(?:header|footer|button|h1)\b|id="status"|ticks ·/);
-    assert.match(res.headers.get('content-security-policy')||'',/frame-ancestors \*/);
-    const module = html.match(/<script id="heme-wasm" type="application\/wasm">([^<]+)<\/script>/);
-    assert.ok(module);
-    assert.ok(WebAssembly.validate(Buffer.from(module[1],'base64')));
-    continue;
+    assert.doesNotMatch(html,/<iframe|id="status"|ticks ·/);
+    for (const tag of ['header','canvas','footer']) assert.ok(html.includes('<'+tag));
+    const script = await fetch(new URL('/ion-wake.js',base));
+    assert.equal(script.headers.get('access-control-allow-origin'),'*');
+    const source = await script.text();
+    assert.ok(source.includes('export function mount('));
+    const wasm = source.match(/const wasm = "([^"]+)"/);
+    assert.ok(wasm && WebAssembly.validate(Buffer.from(wasm[1],'base64')));
   }
   assert.match(html,/<h1>/,path);
   assert.match(res.headers.get('content-security-policy')||'',/frame-ancestors 'none'/);
