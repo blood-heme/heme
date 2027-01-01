@@ -6,6 +6,12 @@ for (const path of seen) {
   assert.equal(res.status,200,path);
   if (!res.headers.get('content-type').includes('text/html')) { await res.body.cancel(); continue; }
   const html = await res.text();
+  if (path==='/') {
+    assert.match(html,/multimedia engine/i);
+    assert.doesNotMatch(html,/<video|<iframe|game engine/i);
+    assert.match(html,/<canvas[^>]*aria-label="Ion Wake"/);
+    assert.match(html,/src="\/play.js"/);
+  }
   if (path==='/demo/') {
     assert.doesNotMatch(html,/<iframe|id="status"|ticks ·/);
     for (const tag of ['header','canvas','footer']) assert.ok(html.includes('<'+tag));

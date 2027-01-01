@@ -23,7 +23,7 @@ const head = (path,title,description) => `<!doctype html>
 </nav></header>`;
 const foot = `<footer class="wrap"><span>HEME &nbsp; / &nbsp; Alpha</span><a href="/docs/export/">Build targets</a><a href="https://github.com/anomalyco/blood">Blood ↗</a></footer></body></html>`;
 cpSync('public','dist',{recursive:true});
-writeFileSync('dist/index.html',head('/','A game engine built in Blood','Create games with visual nodes and code. Play Ion Wake and explore the HEME engine guides.')+read('home.html')+foot);
+writeFileSync('dist/index.html',head('/','A multimedia engine built in Blood','Build interactive scenes with graphics, sound and input. Play Ion Wake and explore the HEME engine guides.')+read('home.html')+foot);
 mkdirSync('dist/demo',{recursive:true});
 writeFileSync('dist/demo/index.html',head('/demo/','Ion Wake','Play Ion Wake, a WebGPU arcade shooter built with HEME.')+read('demo.html')+foot);
 for(const [index,[slug,title,description]] of guides.entries()){

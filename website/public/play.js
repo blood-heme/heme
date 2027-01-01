@@ -1,11 +1,10 @@
-const launch = document.querySelector('#launch');
 const monitor = document.querySelector('.monitor');
 
 async function play(canvas) {
   let game;
   try {
     const {mount} = await import('./ion-wake.js');
-    game = await mount(canvas, {autofocus:!!launch});
+    game = await mount(canvas);
     const observer = new MutationObserver(() => {
       if (canvas.dataset.renderer === 'CPU') {
         observer.disconnect();
@@ -27,32 +26,14 @@ async function play(canvas) {
 }
 
 function fallback(reason) {
-  const clip = document.createElement('video');
-  clip.src = '/ion.mp4';
-  clip.poster = '/ion.png';
-  clip.controls = true;
-  clip.playsInline = true;
-  monitor.replaceChildren(clip);
+  const link = document.createElement('a');
+  link.href = '/ion.mp4';
+  link.className = 'textlink';
+  link.textContent = 'Watch the gameplay clip';
   const notice = document.createElement('p');
   notice.setAttribute('role','alert');
-  notice.textContent = reason + ' Watch the gameplay clip instead.';
-  monitor.parentElement.after(notice);
+  notice.append(reason + ' ',link);
+  monitor.parentElement.replaceChildren(notice);
 }
 
-if (launch) {
-  function start(event) {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    launch.removeEventListener('click',start);
-    const canvas = document.createElement('canvas');
-    canvas.setAttribute('aria-label','Ion Wake');
-    monitor.querySelector('video').pause();
-    monitor.replaceChildren(canvas);
-    launch.textContent = 'Open full page ↗';
-    launch.previousElementSibling.textContent = 'WASD · Mouse · Space';
-    play(canvas);
-  }
-  launch.addEventListener('click',start);
-} else {
-  play(monitor.querySelector('canvas'));
-}
+play(monitor.querySelector('canvas'));
