@@ -1,6 +1,6 @@
 # HEME
 
-The [website](website/README.md) includes [engine guides](website/docs/), the playable Ion Wake demo and container deployment instructions.
+Visit [HEME](https://heme.jameslandrum.com/), read the [engine guides](https://heme.jameslandrum.com/docs/) or [play Ion Wake](https://heme.jameslandrum.com/demo/). The [website folder](website/README.md) contains the site and deployment instructions.
 
 A library-first multimedia engine in Blood. Applications create nodes, connect
 outputs to inputs, and call `heme.run()`. HEME owns timer scheduling, event

@@ -22,16 +22,23 @@ cp "examples/13. Ion Wake/build/project.heme/build/web/index.html" website/publi
 
 The single file includes the player, shaders and assets. Keep the gameplay clip, poster and editor screenshot in `public/` in sync with the featured release. Review the exported game before publishing. It includes its playable content.
 
-## Fly.io
+## Production
 
-The proposed app name is `heme-jameslandrum` in the personal organization. The configuration uses one small auto-stopping machine. Create the app only once and deploy from this directory.
+[heme.jameslandrum.com](https://heme.jameslandrum.com/) runs as the Fly app
+`heme-jameslandrum` in the personal organization. Fly starts one small machine
+on demand in IAD and stops it when idle. Cloudflare serves a DNS-only CNAME for
+`heme` pointing to `pzgkxj6.heme-jameslandrum.fly.dev`. Fly terminates TLS.
+Keep that target tied to this app and check `fly certs setup heme.jameslandrum.com`
+if the app is ever recreated.
+
+Run these commands from this directory to deploy an update and check it.
 
 ```sh
-cd website
-fly apps create heme-jameslandrum --org personal
+fly config validate
 fly deploy --ha=false
-fly certs add heme.jameslandrum.com
-fly certs show heme.jameslandrum.com
+fly status
+fly certs check heme.jameslandrum.com
+node test.mjs https://heme.jameslandrum.com/
 ```
 
-In Cloudflare, use the DNS records reported by Fly for the heme subdomain. Leave the other sites unchanged. Verify certificate issuance and then run `node test.mjs https://heme.jameslandrum.com/`. Subsequent updates need only `fly deploy --ha=false`. A Git push alone does not deploy this service.
+A Git push alone does not deploy this service.
