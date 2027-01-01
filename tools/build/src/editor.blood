@@ -35,6 +35,7 @@ pub fn editor(root: str, flags: Vec<str>, tools: Toolchain)
         <key>CFBundleExecutable</key><string>HEMEEditor</string>
         <key>CFBundleIdentifier</key><string>$identifier</string>
         <key>CFBundleName</key><string>HEME Editor</string>
+        <key>CFBundleIconFile</key><string>HEME.icns</string>
         <key>CFBundlePackageType</key><string>APPL</string>
         <key>CFBundleVersion</key><string>1</string>
         <key>NSHighResolutionCapable</key><true/>
@@ -52,6 +53,7 @@ pub fn editor(root: str, flags: Vec<str>, tools: Toolchain)
     copy_tree("$install/std-store","$blood/std-store")?
     let _ = process("blood",["build","heme.build.main","--dev","-o","$contents/MacOS/HEMEBuilder"],root,.Some(tools.environment.clone()),true)?
     bundle_modules(root,"$resources/Modules",tools)?
+    copy_file("$root/tools/editor/assets/HEME.icns", "$resources/HEME.icns")?
     copy_file("$root/tools/editor/assets/sprite.png", "$resources/sprite.png")?
     let _ = process("/usr/bin/codesign", ["--force", "--sign", "-", "$output/HEMEEditor.app"], root, .None, true)?
     std.sys.Stdio.eprintln("Built $output/HEMEEditor.app")

@@ -11,7 +11,7 @@ const guides = [
   ['export','Export a game','Build for Apple Silicon and WebGPU.']
 ];
 const github = 'https://github.com/blood-heme/heme';
-const version = '0.1.0-alpha.2';
+const version = '0.1.0-alpha.3';
 const download = github + '/releases/download/v' + version + '/HEME-' + version + '-macOS-arm64.zip';
 const read = path => readFileSync(path,'utf8').replaceAll('__DOWNLOAD__',download).replaceAll('__VERSION__',version);
 const link = slug => '/docs/'+(slug ? slug+'/' : '');

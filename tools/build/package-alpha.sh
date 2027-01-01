@@ -2,7 +2,8 @@
 # Run ./heme editor --build first. Package the editor without the developer checkout.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-version=0.1.0-alpha.2
+build=3
+version=0.1.0-alpha.$build
 mkdir -p build/releases
 stage=$(mktemp -d "$PWD/build/releases/stage.XXXXXX")
 folder="$stage/HEME"
@@ -12,7 +13,7 @@ mkdir -p "$folder/Ion Wake/Modules"
 ditto --noextattr --noqtn build/editor/HEMEEditor.app "$app"
 unlink "$app/Contents/Resources/BuilderRoot"
 plutil -replace CFBundleShortVersionString -string 0.1.0 "$app/Contents/Info.plist"
-plutil -replace CFBundleVersion -string 2 "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$build" "$app/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string 15.0 "$app/Contents/Info.plist"
 for file in "$app/Contents/Resources/Blood/blood" "$app"/Contents/MacOS/* "$app"; do
     codesign --force --sign - "$file"
@@ -51,6 +52,8 @@ ditto -c -k --keepParent --noextattr --noqtn "$folder" "$stage/$zip"
 ditto -x -k "$stage/$zip" "$stage/check"
 check="$stage/check/HEME/HEMEEditor.app"
 codesign --verify --deep --strict "$check"
+icon=$(plutil -extract CFBundleIconFile raw "$check/Contents/Info.plist")
+cmp tools/editor/assets/HEME.icns "$check/Contents/Resources/$icon"
 test -x "$check/Contents/MacOS/HEMEEditor"
 test -f "$stage/check/HEME/Ion Wake/project.heme"
 "$check/Contents/Resources/Blood/blood" --version
