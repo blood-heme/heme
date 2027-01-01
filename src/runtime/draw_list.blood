@@ -2,7 +2,7 @@ namespace heme.runtime
 
 // Shared wire format for GPU hosts. The header is width, height, RGBA8 clear,
 // record count. Each record occupies twelve words. Word 10 tags a sprite
-// shader (0..3), primitive (4..8), light (9), or camera (10).
+// shader (0..3), primitive (4..8 or 11), light (9), or camera (10).
 // Bit 31 of word 11 marks draws with a trailing sampler table.
 pub const DRAW_WORDS: u64 = 12
 pub fn draw_capacity() -> u64 { 4 + DRAW_WORDS*8 }

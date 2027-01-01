@@ -40,10 +40,12 @@ and WebAssembly JSPI. This game uses GPU shader features on both platforms.
   ordinary HEME ports and properties. It has no rendering dependencies.
 - The standard Blood Audio module plays the ratchet, brakes, latch and bell
   when the corresponding event counters increase.
-- The **Styx atlas** texture contains the cabinet, the five symbols, digits,
-  lever and message strips. The **Worn enamel** material uses the **Pier
-  lights** shader on a NineSlice2D. Shared vertices snap to a two-pixel grid,
-  while the fragment stage projects each strip onto a rotating barrel.
+- Three Cylinder meshes spin independently. The **Styx 3D** shader turns
+  the cabinet toward the player, pivots the lever and snaps projected
+  vertices to a coarse grid. Each part has its own material parameters.
+- The machine’s focus signal drives both the cabinet angle and the
+  perspective camera’s field of view. The brakes engage at 1.65, 2.26
+  and 2.87 seconds. Each drum bounces briefly as it settles.
 - [Cabinet.wgsl](Cabinet.wgsl) is the readable copy of the shader stored in
-  the resource library. Apply edits through Resources → Pier lights → Edit
+  the resource library. Apply edits through Resources → Styx 3D → Edit
   WGSL. The editor saves changes in the project library.

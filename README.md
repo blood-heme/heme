@@ -165,7 +165,26 @@ The position and return value are in scene pixels. UV runs from zero to
 one on each quad. Match the types and order of the extra arguments to
 `shade`. Only `shade` can use `sampleSlot` and `objectUV`. Use position
 for shared edges of a nine-slice so neighboring corners move together.
-Mesh intersections and post-processing passes skip this stage.
+Meshes and post-processing passes skip this stage.
+
+On Metal and WebGPU, mesh materials can define either or both of these
+functions alongside `shade`. Append the same material parameters in the
+same order as in `shade`. Texture sampling stays in the fragment stage.
+
+```wgsl
+fn meshVertex(position: vec3f, normal: vec3f, uv: vec2f) -> vec3f {
+    return position + normal * 0.02;
+}
+fn projectVertex(clip: vec4f, uv: vec2f) -> vec4f {
+    let grid = vec2f(160.0, 120.0);
+    let snapped = round(clip.xy / clip.w * grid) / grid;
+    return vec4f(snapped * clip.w, clip.zw);
+}
+```
+
+`meshVertex` changes local geometry before the instance transform.
+`projectVertex` changes homogeneous clip coordinates after projection.
+The CPU renderer uses the original primitives and skips custom WGSL.
 
 Material tint and opacity apply to the result. The editor saves WGSL and
 parameter values with the project. Global bindings and user-defined helper

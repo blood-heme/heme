@@ -18,6 +18,7 @@ priv fn SolidField.distance(f: SolidField, x: f64, y: f64, z: f64) -> f64 {
     let v = std.f64.abs(x*f.sy+w*f.cy)
     let side = std.num.max(u,v)
     if f.kind == 5 { return std.num.max(side,std.f64.abs(h))-0.7 }
+    if f.kind == 11 { return std.num.max(std.f64.sqrt(u*u+v*v),std.f64.abs(h))-1.0 }
     if f.kind == 8 {
         let r = std.f64.sqrt(u*u+v*v)-0.71
         return std.f64.sqrt(r*r+h*h)-0.29

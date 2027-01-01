@@ -39,7 +39,7 @@ pub fn port_at(s: State, endpoint: Endpoint) -> Port {
     s.nodes[find_node(s.nodes, endpoint.node)].ports[endpoint.port].clone()
 }
 
-pub fn connect(mut s: State, from: Endpoint, to: Endpoint) {
+pub fn connect(mut s: State, from: Endpoint, to: Endpoint, render_preview: bool = true) {
     let source = resolve_endpoint(s, from)
     let target = resolve_endpoint(s, to)
     if s.nodes[find_node(s.nodes, source.node)].unavailable || s.nodes[find_node(s.nodes, target.node)].unavailable { return }
@@ -70,7 +70,7 @@ pub fn connect(mut s: State, from: Endpoint, to: Endpoint) {
     }
     s.edges.push(Edge { source, target })
     s.project.dirty = true
-    s.preview.render()
+    if render_preview { s.preview.render() }
     refresh_composites(mut s)
 }
 

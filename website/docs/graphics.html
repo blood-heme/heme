@@ -15,3 +15,11 @@
 }</code></pre>
 <p>Return a position in scene pixels. Each sprite or nine-slice quad supplies its own zero-to-one corner UVs. Use position to keep neighboring edges together. Texture reads belong in the fragment stage. Mesh and post-process draws skip this hook.</p>
 <h2>Render in 3D</h2><p>Connect a Primitive’s Mesh to a Mesh Instance and its Renderable to the Renderer. Assign a material to the instance. Add a Light and connect a Camera to control perspective or orthographic projection.</p>
+<p>Metal and WebGPU rasterize triangle meshes with a depth buffer. Add either hook to a material shader and append the same extra parameters as <code>shade</code> in order. Use <code>meshVertex</code> for local geometry before the instance transform and <code>projectVertex</code> for clip coordinates after projection. The CPU renderer skips custom WGSL.</p>
+<pre><code>fn meshVertex(position: vec3f, normal: vec3f, uv: vec2f) -&gt; vec3f {
+    return position + normal * 0.02;
+}
+fn projectVertex(clip: vec4f, uv: vec2f) -&gt; vec4f {
+    let grid = vec2f(160.0, 120.0);
+    return vec4f(round(clip.xy / clip.w * grid) / grid * clip.w, clip.zw);
+}</code></pre>

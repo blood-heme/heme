@@ -1,9 +1,11 @@
-// A single pipeline handles all scene hits and sprites. Rebuild only on code changes.
+// Compile both raster stages from one library. Only rebuild on source changes.
 - (id<MTLRenderPipelineState>)customPipeline:(NSDictionary<NSNumber *, NSData *> *)sources {
     if ([_sources isEqual:sources]) return _custom;
     NSMutableString *functions = [NSMutableString new];
     NSMutableString *calls = [NSMutableString new];
     NSMutableString *vertices = [NSMutableString new];
+    NSMutableString *mesh = [NSMutableString new];
+    NSMutableString *projection = [NSMutableString new];
     for (NSNumber *key in sources) {
         NSString *source = [[NSString alloc] initWithData:sources[key] encoding:NSUTF8StringEncoding];
         if (!source) return nil;
@@ -23,12 +25,20 @@
         if ([program[@"web"] containsString:@"fn deform("]) {
             [vertices appendFormat:@"if(p[0]==%@u && p[1]==%uu) return heme%@::deform(position,corner%@);\n",key,offset,key,args];
         }
+        if ([program[@"web"] containsString:@"fn meshVertex("]) {
+            [mesh appendFormat:@"if(p[0]==%@u && p[1]==%uu) local = heme%@::meshVertex(geo.p,geo.n,geo.uv%@);\n",key,offset,key,args];
+        }
+        if ([program[@"web"] containsString:@"fn projectVertex("]) {
+            [projection appendFormat:@"if(p[0]==%@u && p[1]==%uu) clip = heme%@::projectVertex(clip,geo.uv%@);\n",key,offset,key,args];
+        }
         [calls appendFormat:@"if(p[0]==%@u && p[1]==%uu) return heme%@::shade(samples,color,uv%@);\n",key,offset,key,args];
     }
     NSString *source = [shader stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_FUNCTIONS;" withString:functions];
     source = [source stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_CALLS;" withString:calls];
     source = [source stringByReplacingOccurrencesOfString:@"HEME_VERTEX_CALLS;" withString:vertices];
-    id<MTLRenderPipelineState> result = [self pipeline:source];
+    source = [source stringByReplacingOccurrencesOfString:@"HEME_MESH_CALLS;" withString:mesh];
+    source = [source stringByReplacingOccurrencesOfString:@"HEME_PROJECT_CALLS;" withString:projection];
+    id<MTLRenderPipelineState> result = [self pipeline:source custom:YES];
     if (result) { _custom = result; _sources = sources.copy; }
     return result;
 }

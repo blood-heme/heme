@@ -42,17 +42,19 @@ pub struct Machine {
     pub wins: f64
     @heme.schema.Inspect(readonly: true,group: "Events")
     pub locks: f64
-    @heme.schema.Inspect(readonly: true,custom: true,slot: 0,group: "Reels")
+    @heme.schema.Inspect(readonly: true,custom: true,slot: 7,group: "Reels")
     pub spinTime: f64
+    @heme.schema.Inspect(readonly: true,custom: true,slot: 10,group: "Reels")
+    pub focus: f64
 }
 
-priv fn spin_time(cell: u64,_index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
-    frame.sdk.num(std.f64.from_bits(frame.cells[cell].integers[7]))
+priv fn timing(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
+    frame.sdk.num(std.f64.from_bits(frame.cells[cell].integers[index]))
 }
 
 priv fn machine(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
     heme.schema.Description { cell,kind: "lastfare.machine",name: "Fare Machine",label: "Fare Machine",
-        properties: heme.schema.properties<Machine>([heme.schema.Accessor { key: "spinTime",get: .Some(spin_time) }]),actions: [heme.schema.Action { label: "Delete",command: "node.delete" }],
+        properties: heme.schema.properties<Machine>([heme.schema.Accessor { key: "spinTime",get: .Some(timing) },heme.schema.Accessor { key: "focus",get: .Some(timing) }]),actions: [heme.schema.Action { label: "Delete",command: "node.delete" }],
         ports: [
             heme.schema.Port { name: "tick",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(step) },
             heme.schema.Port { name: "spin",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(spin) },
@@ -106,6 +108,7 @@ pub fn pull(mut d: heme.runtime.Cell) -> bool {
     d.numbers[10] = 1.0
     d.numbers[11] = 0.0
     d.numbers[12] += 1.0
+    d.integers[11] = d.integers[10]
     d.integers[7] = 0
     d.integers[9] = 0
     for i in 0..3 {
@@ -122,26 +125,42 @@ pub fn payout(a: u64,b: u64,c: u64) -> u64 {
     coins
 }
 
+priv fn smooth(t: f64) -> f64 {
+    let x = std.num.clamp(t,0.0,1.0)
+    x*x*(3.0-2.0*x)
+}
+
+// Focus is a normalized timing signal. The scene binds it to the camera and materials.
 pub fn advance(mut d: heme.runtime.Cell,dt: f64) -> bool {
     let clicked = d.numbers[0].to_bits() != d.integers[8]
     d.integers[8] = d.numbers[0].to_bits()
     if d.numbers[10] != 1.0 {
         // Vary the sequence with the player's timing, independently of drawing.
         d.integers[0] = (d.integers[0]%2147483646+1)*16807%2147483647
-        if !clicked { return false }
-        let x = d.numbers[1]*0.5
-        let y = d.numbers[2]*0.5
-        if !finished(d) && x >= 110.0 && x < 290.0 && y >= 80.0 && y <= 186.0 {
-            return toggle(mut d,((x-110.0)/60.0).to_u64())
+        let returning = d.integers[10] != 0
+        if returning {
+            let delay = std.f64.from_bits(d.integers[12])+dt
+            d.integers[12] = delay.to_bits()
+            d.integers[10] = (1.0-smooth((delay-0.36)/1.15)).to_bits()
+        }
+        if !clicked { return returning }
+        let focus = std.f64.from_bits(d.integers[10])
+        let width = 104.0+44.0*focus
+        let reel = (d.numbers[1]-400.0)/width+1.5
+        let y = d.numbers[2]
+        if !finished(d) && reel >= 0.0 && reel < 3.0 && y >= 175.0-35.0*focus && y <= 386.0+38.0*focus {
+            return toggle(mut d,reel.to_u64())
         }
         return pull(mut d)
     }
     let t = std.f64.from_bits(d.integers[7])+dt
     d.integers[7] = t.to_bits()
+    let start = std.f64.from_bits(d.integers[11])
+    d.integers[10] = (start+(1.0-start)*smooth(t/0.95)).to_bits()
     let moving = false
     for i in 0..3 {
         if held(d,i) { continue }
-        let duration = 0.65+0.27*i.to_f64()
+        let duration = 1.65+0.61*i.to_f64()
         let target = d.integers[1+i].to_f64()
         if t >= duration {
             let bit: u64 = 1 << i
@@ -149,7 +168,11 @@ pub fn advance(mut d: heme.runtime.Cell,dt: f64) -> bool {
                 d.integers[9] |= bit
                 d.numbers[13] += 1.0
             }
-            d.numbers[3+i] = target
+            let phase = (t-duration)/0.32
+            if phase < 1.0 {
+                d.numbers[3+i] = target+0.115*std.f64.sin(phase*7.5)*(1.0-phase)*(1.0-phase)
+                moving = true
+            } else { d.numbers[3+i] = target }
         } else {
             let u = 1.0-t/duration
             let travel = 10.0+5.0*i.to_f64()+target-d.integers[4+i].to_f64()
@@ -158,6 +181,7 @@ pub fn advance(mut d: heme.runtime.Cell,dt: f64) -> bool {
         }
     }
     if moving { return true }
+    d.integers[12] = 0
     let won = payout(d.integers[1],d.integers[2],d.integers[3])
     d.numbers[6] += won.to_f64()
     d.numbers[11] = won.to_f64()

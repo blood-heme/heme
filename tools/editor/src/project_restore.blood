@@ -110,7 +110,7 @@ pub fn restore_project(mut s: State, saved_data: ProjectData, retired: bool = fa
         let target = restore_endpoint(s, saved.target)
         if source is .Some(from) && target is .Some(to) {
             if s.nodes[find_node(s.nodes, from.node)].unavailable || s.nodes[find_node(s.nodes, to.node)].unavailable { s.edges.push(Edge { source: from, target: to }) }
-            else { connect(mut s, from, to) }
+            else { connect(mut s, from, to, false) }
         } else { s.project.inactive_edges.push(saved.clone()) }
     }
     for saved in data.bindings {

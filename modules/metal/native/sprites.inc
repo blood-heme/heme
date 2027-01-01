@@ -58,40 +58,6 @@ float4 paint(float4 color, device const uint *words, uint b, uint mode, float2 u
     float param(device const uint *words, uint b) { return as_type<float>(words[b]); }
     float2 origin(device const uint *words, uint b) { return float2(param(words,b),param(words,b+1)); }
     float3 center3(device const uint *words, uint b) { return float3(origin(words,b),param(words,b+2)); }
-    float field(device const uint *words, uint b, float3 v) {
-      auto kind = words[b+10];
-      if (kind == 4u) { return length(v)-1.0f; }
-      auto y = v.y*param(words,b+5)-v.z*param(words,b+4);
-      auto z = v.y*param(words,b+4)+v.z*param(words,b+5);
-      auto p = abs(float2(v.x*param(words,b+7)-z*param(words,b+6),v.x*param(words,b+6)+z*param(words,b+7)));
-      auto side = max(p.x,p.y);
-      if (kind == 5u) { return max(side,abs(y))-0.70f; }
-      if (kind == 8u) { return length(float2(length(p)-0.71f,y))-0.29f; }
-      auto base = side;
-      if (kind == 6u) { base = max(side,(p.x+p.y)*0.70710678f); }
-      return max(y-0.8f,(base-0.45f*(y+1.0f))*0.91f);
-    }
-    float2 meshUV(device const uint *words, uint b, float3 v) {
-      auto kind = words[b+10];
-      auto y = v.y*param(words,b+5)-v.z*param(words,b+4);
-      auto w = v.y*param(words,b+4)+v.z*param(words,b+5);
-      auto x = v.x*param(words,b+7)-w*param(words,b+6);
-      auto z = v.x*param(words,b+6)+w*param(words,b+7);
-      auto r = length(float2(x,z));
-      auto turn = 0.15915494309f;
-      auto u = 0.5f;
-      if (r > 0.000001f) { u += atan2(x,z)*turn; }
-      if (kind == 4u) { return float2(u,0.5f+atan2(y,r)*turn*2.0f); }
-      if (kind == 8u) { return float2(u,0.5f+atan2(y,r-0.71f)*turn); }
-      if (kind == 5u) {
-        if (abs(y) >= max(abs(x),abs(z))) { return float2(0.5f)+float2(x,z)/1.4f; }
-        auto side = x*sign(z);
-        if (abs(x) > abs(z)) { side = -z*sign(x); }
-        return float2(0.5f)+float2(side,y)/1.4f;
-      }
-      if (y >= 0.799f) { return float2(0.5f)+float2(x,z)/1.62f; }
-      return float2(u,(y+1.0f)/1.8f);
-    }
     uint samplerImage(device const uint *words, uint b, uint slot) {
       if (!(words[b+11] & 0x80000000u)) return 0;
       uint table = words[5+12*words[3]+(b-4)/12];
@@ -99,71 +65,119 @@ float4 paint(float4 color, device const uint *words, uint b, uint mode, float2 u
       uint image = table+1+3*slot;
       return words[image] && words[image+1] ? image : 0;
     }
-    float4 solids(device const uint *words, device const uint *texels, float2 pixel, texture2d<float,access::read> previous) {
-      auto nearest = -1e30f;
-      auto hit = 0u;
-      auto point = float3(0);
-      auto end = 4u+12u*words[3];
-      auto halfSize = float2(float(words[0]),float(words[1]))*0.5f;
-      auto offset = pixel-halfSize;
-      auto eye = float3(halfSize,1e30f);
-      auto slope = float2(0);
-      auto plane = pixel;
-      if (words[14] == 10u) {
-        eye = center3(words,4u);
-        auto focal = param(words,7u);
-        if (focal > 0.0f) {
-          slope = offset/focal;
-          plane = eye.xy;
-        } else { plane = eye.xy+offset/param(words,8u); }
+    // Triangle-list corners on one face of the procedural mesh.
+    struct Geometry { float3 p, n; float2 uv; };
+    Geometry geometry(uint kind, uint v) {
+      auto face = v / 6u;
+      auto k = v % 6u;
+      auto u = select(0.0f,1.0f,k == 1u || k == 4u || k == 5u);
+      auto h = select(0.0f,1.0f,k == 2u || k == 3u || k == 5u);
+      auto st = float2(u,h);
+      auto turn = 6.28318530718f;
+      if (kind == 5u) {
+        auto a = (u-0.5f)*1.4f;
+        auto c = (h-0.5f)*1.4f;
+        auto s = select(1.0f,-1.0f,(face & 1u) == 1u);
+        if (face < 2u) { return Geometry{float3(s*a,c,s*0.7f),float3(0.0f,0.0f,s),st}; }
+        if (face < 4u) { return Geometry{float3(s*0.7f,c,-s*a),float3(s,0.0f,0.0f),st}; }
+        return Geometry{float3(a,s*0.7f,c),float3(0.0f,s,0.0f),st};
       }
-      auto dz = 1.0f/sqrt(1.0f+dot(slope,slope));
-      for (auto b = 4u; b < end; b += 12u) {
-        auto kind = words[b+10];
-        if (kind < 4u) { break; }
-        if (kind >= 9u) { continue; }
-        auto size = param(words,b+3);
-        auto center = center3(words,b);
-        auto xy = (plane-center.xy+slope*(eye.z-center.z))/size;
-        if (any(abs(xy)>float2(1.4f)+abs(slope)*1.4f)) { continue; }
-        auto z = min(1.4f,(eye.z-center.z)/size);
-        for (auto j = 0; j < 72 && z >= -1.4f; j++) {
-          auto q = float3(xy-slope*z,z);
-          auto d = field(words,b,q);
-          if (d < 0.001f) {
-            auto depth = param(words,b+2)+z*size;
-            if (depth > nearest) { nearest = depth; hit = b; point = q; }
-            break;
-          }
-          z -= d*dz;
-        }
+      if (kind == 6u || kind == 7u) {
+        auto sides = select(4u,8u,kind == 6u);
+        auto bottom = face >= sides;
+        auto arc = turn/float(sides);
+        auto mid = arc*float(face % sides);
+        auto a = mid+(u-0.5f)*arc;
+        auto xz = float2(sin(a),cos(a))*(0.81f*h/cos(arc*0.5f));
+        if (bottom) { return Geometry{float3(xz.x,0.8f,xz.y),float3(0.0f,1.0f,0.0f),0.5f+xz/1.62f}; }
+        auto n = normalize(float3(sin(mid),-0.45f,cos(mid)));
+        return Geometry{float3(xz.x,h*1.8f-1.0f,xz.y),n,float2(0.5f+a/turn,h)};
       }
-      if (hit == 0u) { return float4(0); }
-      auto e = float3(0.002f,0,0);
-      auto n = normalize(float3(field(words,hit,point+e)-field(words,hit,point-e),
-        field(words,hit,point+e.yxz)-field(words,hit,point-e.yxz),
-        field(words,hit,point+e.yzx)-field(words,hit,point-e.yzx)));
-      auto rgb = float3(0.15f);
-      auto lit = false;
-      for (auto b = 4u; b < end; b += 12u) {
-        if (words[b+10] != 9u) { continue; }
-        lit = true;
-        auto delta = center3(words,b)-float3(plane+slope*(eye.z-nearest),nearest);
-        auto dist = max(dot(delta,delta),0.001f);
-        auto power = max(dot(n,delta)/sqrt(dist),0.0f)*param(words,b+3)/(1.0f+dist/250000.0f);
-        rgb += power*unpack_unorm4x8_to_float(words[b+9]).rgb;
+      auto cols = select(32u,40u,kind == 11u);
+      auto longitude = (float(face % cols)+u)/float(cols);
+      auto a = (longitude-0.5f)*turn;
+      auto ring = float3(sin(a),0.0f,cos(a));
+      auto row = face / cols;
+      if (kind == 11u) {
+        if (row == 0u) { return Geometry{ring+float3(0.0f,2.0f*h-1.0f,0.0f),ring,float2(longitude,h)}; }
+        auto axis = float3(0.0f,select(-1.0f,1.0f,row == 2u),0.0f);
+        return Geometry{axis+ring*h,axis,0.5f+ring.xz*h*0.5f};
       }
-      if (!lit) { rgb += float3(0.85f*max(dot(n,normalize(float3(-0.5f,-0.7f,1))),0.0f)); }
-      auto image = samplerImage(words,hit,0);
-      auto color = float4(min(rgb,float3(1)),1);
-      if (image != 0u) {
-        auto uv = clamp(meshUV(words,hit,point),float2(0),float2(1));
-        auto size = uint2(words[image],words[image+1]);
-        auto xy = min(uint2(uv*float2(size)),size-uint2(1));
-        color *= unpack_unorm4x8_to_float(texels[words[image+2]+xy.y*size.x+xy.x]);
-      }
-      return paint(color,words,hit,words[hit+8]&255u,meshUV(words,hit,point),texels,previous);
+      auto latitude = (float(row)+h)/16.0f;
+      auto angle = (latitude-0.5f)*turn*select(1.0f,0.5f,kind == 4u);
+      auto n = ring*cos(angle)+float3(0.0f,sin(angle),0.0f);
+      auto pos = select(ring*0.71f+n*0.29f,n,kind == 4u);
+      return Geometry{pos,n,float2(longitude,latitude)};
     }
+struct MeshOut {
+    float4 clip [[position]];
+    uint base [[flat]];
+    float2 uv;
+    float3 world;
+    float3 normal;
+};
+float3 rotateMesh(float3 v,device const uint *s) {
+    float x = v.x*as_type<float>(s[7])+v.z*as_type<float>(s[6]);
+    float z = v.z*as_type<float>(s[7])-v.x*as_type<float>(s[6]);
+    return float3(x,v.y*as_type<float>(s[5])+z*as_type<float>(s[4]),z*as_type<float>(s[5])-v.y*as_type<float>(s[4]));
+}
+vertex MeshOut meshVS(uint v [[vertex_id]], uint i [[instance_id]], device const uint *words [[buffer(0)]]) {
+    uint b = 4+i*12;
+    device const uint *s = words+b;
+    auto geo = geometry(s[10],v);
+    auto local = geo.p;
+    device const uint *p = words;
+    if (s[11]&0x40000000u) {
+        uint table = words[5+12*words[3]+i];
+        p = words+table+1+3*words[table];
+        HEME_MESH_CALLS;
+    }
+    float3 world = center3(words,b)+rotateMesh(local,s)*param(words,b+3);
+    float2 halfSize = float2(words[0],words[1])*0.5f;
+    float3 eye = float3(halfSize,1e30f);
+    float focal = 0,zoom = 1;
+    if (words[14]==10u) {
+        eye = center3(words,4);
+        focal = param(words,7);
+        zoom = param(words,8);
+    }
+    float delta = eye.z-world.z;
+    float2 screen = (world.xy-eye.xy)*float2(1,-1)/halfSize;
+    float4 clip = float4(screen*zoom,0.5f-atan(world.z/4096.0f)/3.14159265f,1);
+    if (focal>0) clip = float4(screen*focal,delta-0.1f,delta);
+    else if (delta<0) clip.z = -1;
+    if (s[11]&0x40000000u) { HEME_PROJECT_CALLS; }
+    return MeshOut{clip,b,geo.uv,world,rotateMesh(geo.n,s)};
+}
+fragment float4 meshFS(MeshOut in [[stage_in]], device const uint *words [[buffer(0)]],
+    device const uint *texels [[buffer(1)]],texture2d<float,access::read> previous [[texture(0)]]) {
+    uint b = in.base;
+    float3 plane = cross(dfdx(in.world),dfdy(in.world));
+    float3 n = normalize(in.normal);
+    if ((words[b+11]&0x40000000u) && dot(plane,plane)>0.00000001f) n = normalize(plane);
+    float3 rgb = float3(0.15f);
+    bool lit = false;
+    for (uint j=4; j<4+12*words[3]; j+=12) {
+        if (words[j+10]<4) break;
+        if (words[j+10]!=9) continue;
+        lit = true;
+        float3 delta = center3(words,j)-in.world;
+        float dist = max(dot(delta,delta),0.001f);
+        float power = max(dot(n,delta)/sqrt(dist),0.0f)*param(words,j+3)/(1.0f+dist/250000.0f);
+        rgb += power*unpack_unorm4x8_to_float(words[j+9]).rgb;
+    }
+    if (!lit) rgb += 0.85f*max(dot(n,normalize(float3(-0.5f,-0.7f,1))),0.0f);
+    float4 color = float4(min(rgb,float3(1)),1);
+    uint image = samplerImage(words,b,0);
+    if (image) {
+        uint2 size = uint2(words[image],words[image+1]);
+        uint2 xy = min(uint2(saturate(in.uv)*float2(size)),size-1u);
+        color *= unpack_unorm4x8_to_float(texels[words[image+2]+xy.y*size.x+xy.x]);
+    }
+    float4 shaded = paint(color,words,b,words[b+8]&255u,in.uv,texels,previous);
+    if (shaded.a<=0.0f) discard_fragment();
+    return shaded;
+}
 float2 deformVertex(float2 position, float2 corner, device const uint *p) {
     HEME_VERTEX_CALLS;
     return position;
@@ -175,7 +189,6 @@ vertex Vertex sprite_vertex(uint v [[vertex_id]], uint i [[instance_id]],
     float2 origin = float2(as_type<float>(s[0]), as_type<float>(s[1]));
     float2 extent = float2(s[7], s[8]) * as_type<float>(s[2]);
     float2 corner = float2(v & 1, v >> 1);
-    if (s[10]>=4) return Vertex{float4(corner*2-1,0,1),i,corner};
     float2 position = origin + corner*extent;
     if (s[4] && (s[11]&0x40000000u)) {
         uint table = words[5+12*words[3]+i];
@@ -189,7 +202,6 @@ fragment float4 sprite_fragment(Vertex in [[stage_in]], device const uint *words
     device const uint *s = words + 4 + in.index*12;
     float2 origin = float2(as_type<float>(s[0]), as_type<float>(s[1]));
     float2 pixel = in.position.xy / scale;
-    if (s[10]>=4) return solids(words,texels,pixel,previous);
     if (s[4]==0) {
         uint2 xy = uint2(pixel);
         float4 c;

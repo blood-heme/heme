@@ -1,5 +1,11 @@
 Unreleased
 ----------
+- Deferred editor preview rendering during connection restoration so large
+  scenes open without drawing a frame for every wire.
+- Added depth-tested triangle meshes, a Cylinder primitive and optional
+  meshVertex and projectVertex WGSL hooks on Metal and WebGPU.
+- Rebuilt Last Fare with rotating drums, a moving lever, a perspective
+  zoom and staggered reel stops.
 - Added Last Fare, a three-crossing slot game using a project-local Blood
   module for gameplay and the standard Audio module for sound effects.
 - Added optional WGSL deform functions to sprite and nine-slice materials

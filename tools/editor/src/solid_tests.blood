@@ -11,11 +11,11 @@ test "primitive shapes and lights survive project restore and drive both render 
             assert s.preview.graph.frame.commands[3] == 1
             add_node(mut s,heme.INSTANCE_NODE)
             connect(mut s,Endpoint { node: shape.node, port: 0 },Endpoint { node: s.selected, port: 1 })
-            for i in 0..5 {
+            for i in 0..6 {
                 let value = heme.schema.Value.pack(heme.SHAPE_VALUE,i)
                 if i != 0 { assert write_field(mut s, shape, value) }
                 s.preview.render()
-                assert s.preview.graph.frame.commands[14] == i.to_u32()+4
+                assert s.preview.graph.frame.commands[14] == (if i == 5 { 11u32 } else { i.to_u32()+4 })
             }
             add_node(mut s, heme.LIGHT_NODE)
             assert s.preview.graph.frame.commands[3] == 3

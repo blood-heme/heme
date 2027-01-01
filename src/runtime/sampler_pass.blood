@@ -14,6 +14,7 @@ pub fn SamplerPass.finish(pass: SamplerPass, mut frame: runtime.Frame) {
     let count = frame.commands[3].to_u64()
     for _i in 0..count+1 { frame.commands.push(0) }
     let patch: u64 = 0
+    let sent: Vec<u64> = []
     for entry in pass.entries {
         let draw = entry.0
         let index = 4+draw*runtime.DRAW_WORDS
@@ -34,7 +35,7 @@ pub fn SamplerPass.finish(pass: SamplerPass, mut frame: runtime.Frame) {
                 for i in [0u64,1,3] { frame.commands.push(image.integers[i].to_u32()) }
             }
         }
-        append_shader(mut frame,index,entry.2)
+        append_shared_shader(mut frame,index,entry.2,mut sent)
     }
 
     let end = frame.commands.len().to_u32()

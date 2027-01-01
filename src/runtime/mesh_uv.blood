@@ -5,6 +5,10 @@ pub fn mesh_uv(kind: u64, x: f64, y: f64, z: f64) -> types.Vector2 {
     let turn = 0.15915494309189535
     let radius = std.f64.sqrt(x*x+z*z)
     let longitude = if radius < 0.000001 { 0.5 } else { 0.5+std.f64.atan2(x,z)*turn }
+    if kind == 11 {
+        if std.f64.abs(y) >= radius { return types.Vector2 { x: 0.5+x*0.5,y: 0.5+z*0.5 } }
+        return types.Vector2 { x: longitude,y: 0.5+y*0.5 }
+    }
     if kind == 4 { return types.Vector2 { x: longitude, y: 0.5+std.f64.atan2(y,radius)*turn*2.0 } }
     if kind == 8 { return types.Vector2 { x: longitude, y: 0.5+std.f64.atan2(y,radius-0.71)*turn } }
     if kind == 5 {

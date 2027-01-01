@@ -81,7 +81,7 @@ pub fn object_description(cell: u64, frame: runtime.Frame) -> schema.Description
 
 pub fn object_read(cell: u64, i: u64, frame: runtime.Frame) -> schema.Value {
     let obj = frame.cells[cell]
-    if i == 6 { return schema.Value.pack(SHAPE_VALUE, obj.integers[0]-4) }
+    if i == 6 { return schema.Value.pack(SHAPE_VALUE, if obj.integers[0] == 11 { 5u64 } else { obj.integers[0]-4 }) }
     if i == 7 { return schema.vector3_value(types.Vector3 { x: obj.numbers[0], y: obj.numbers[1], z: obj.numbers[2] }) }
     if i == 8 { return schema.color_value(obj.integers[2].to_u32()) }
     schema.number_value(obj.numbers[i])
@@ -91,8 +91,8 @@ pub fn object_write(cell: u64, i: u64, mut frame: runtime.Frame, value: schema.V
     let obj = frame.cells[cell]
     if i == 6 {
         let shape = value.decode<u64>() ?? return false
-        if shape >= 5 || value.type_id != SHAPE_VALUE { return false }
-        obj.integers[0] = shape+4
+        if shape >= 6 || value.type_id != SHAPE_VALUE { return false }
+        obj.integers[0] = if shape == 5 { 11 } else { shape+4 }
     } else if i == 7 {
         let p = value.vector3() ?? return false
         obj.numbers[0] = p.x; obj.numbers[1] = p.y; obj.numbers[2] = p.z

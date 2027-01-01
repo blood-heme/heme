@@ -46,40 +46,6 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
     }
     fn param(b: u32) -> f32 { return bitcast<f32>(words[b]); }
     fn center3(b: u32) -> vec3f { return vec3f(origin(b),param(b+2u)); }
-    fn field(b: u32, v: vec3f) -> f32 {
-      let kind = words[b+10u];
-      if (kind == 4u) { return length(v) - 1.0; }
-      let y = v.y*param(b+5u)-v.z*param(b+4u);
-      let z = v.y*param(b+4u)+v.z*param(b+5u);
-      let p = abs(vec2f(v.x*param(b+7u)-z*param(b+6u),v.x*param(b+6u)+z*param(b+7u)));
-      let side = max(p.x,p.y);
-      if (kind == 5u) { return max(side,abs(y)) - 0.70; }
-      if (kind == 8u) { return length(vec2f(length(p) - 0.71,y)) - 0.29; }
-      var base = side;
-      if (kind == 6u) { base = max(side,(p.x+p.y)*0.70710678); }
-      return max(y - 0.8,(base - 0.45*(y+1.0))*0.91);
-    }
-    fn meshUV(b: u32, v: vec3f) -> vec2f {
-      let kind = words[b+10u];
-      let y = v.y*param(b+5u)-v.z*param(b+4u);
-      let w = v.y*param(b+4u)+v.z*param(b+5u);
-      let x = v.x*param(b+7u)-w*param(b+6u);
-      let z = v.x*param(b+6u)+w*param(b+7u);
-      let r = length(vec2f(x,z));
-      let turn = 0.15915494309;
-      var u = 0.5;
-      if (r > 0.000001) { u += atan2(x,z)*turn; }
-      if (kind == 4u) { return vec2f(u,0.5+atan2(y,r)*turn*2.0); }
-      if (kind == 8u) { return vec2f(u,0.5+atan2(y,r - 0.71)*turn); }
-      if (kind == 5u) {
-        if (abs(y) >= max(abs(x),abs(z))) { return vec2f(0.5)+vec2f(x,z)/1.4; }
-        var side = x*sign(z);
-        if (abs(x) > abs(z)) { side = -z*sign(x); }
-        return vec2f(0.5)+vec2f(side,y)/1.4;
-      }
-      if (y >= 0.799) { return vec2f(0.5)+vec2f(x,z)/1.62; }
-      return vec2f(u,(y+1.0)/1.8);
-    }
     // Private state belongs to a single fragment invocation.
     var<private> hemeDraw: u32;
     fn sampleSlot(slot: u32, coord: vec2f) -> vec4f {
@@ -101,75 +67,113 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       let image = table+1u+3u*slot;
       return select(0u,image,words[image] != 0u && words[image+1u] != 0u);
     }
-    fn solids(pixel: vec2f) -> vec4f {
-      var nearest = -1e30;
-      var hit = 0u;
-      var point = vec3f(0.0);
-      let end = 4u+12u*words[3];
+    // Triangle-list corners on one face of the procedural mesh.
+    struct Geometry { p: vec3f, n: vec3f, uv: vec2f }
+    fn geometry(kind: u32, v: u32) -> Geometry {
+      let face = v / 6u;
+      let k = v % 6u;
+      let u = select(0.0,1.0,k == 1u || k == 4u || k == 5u);
+      let h = select(0.0,1.0,k == 2u || k == 3u || k == 5u);
+      let st = vec2f(u,h);
+      let turn = 6.28318530718;
+      if (kind == 5u) {
+        let a = (u-0.5)*1.4;
+        let c = (h-0.5)*1.4;
+        let s = select(1.0,-1.0,(face & 1u) == 1u);
+        if (face < 2u) { return Geometry(vec3f(s*a,c,s*0.7),vec3f(0.0,0.0,s),st); }
+        if (face < 4u) { return Geometry(vec3f(s*0.7,c,-s*a),vec3f(s,0.0,0.0),st); }
+        return Geometry(vec3f(a,s*0.7,c),vec3f(0.0,s,0.0),st);
+      }
+      if (kind == 6u || kind == 7u) {
+        let sides = select(4u,8u,kind == 6u);
+        let bottom = face >= sides;
+        let arc = turn/f32(sides);
+        let mid = arc*f32(face % sides);
+        let a = mid+(u-0.5)*arc;
+        let xz = vec2f(sin(a),cos(a))*(0.81*h/cos(arc*0.5));
+        if (bottom) { return Geometry(vec3f(xz.x,0.8,xz.y),vec3f(0.0,1.0,0.0),0.5+xz/1.62); }
+        let n = normalize(vec3f(sin(mid),-0.45,cos(mid)));
+        return Geometry(vec3f(xz.x,h*1.8-1.0,xz.y),n,vec2f(0.5+a/turn,h));
+      }
+      let cols = select(32u,40u,kind == 11u);
+      let longitude = (f32(face % cols)+u)/f32(cols);
+      let a = (longitude-0.5)*turn;
+      let ring = vec3f(sin(a),0.0,cos(a));
+      let row = face / cols;
+      if (kind == 11u) {
+        if (row == 0u) { return Geometry(ring+vec3f(0.0,2.0*h-1.0,0.0),ring,vec2f(longitude,h)); }
+        let axis = vec3f(0.0,select(-1.0,1.0,row == 2u),0.0);
+        return Geometry(axis+ring*h,axis,0.5+ring.xz*h*0.5);
+      }
+      let latitude = (f32(row)+h)/16.0;
+      let angle = (latitude-0.5)*turn*select(1.0,0.5,kind == 4u);
+      let n = ring*cos(angle)+vec3f(0.0,sin(angle),0.0);
+      let pos = select(ring*0.71+n*0.29,n,kind == 4u);
+      return Geometry(pos,n,vec2f(longitude,latitude));
+    }
+    struct MeshOut {
+      @builtin(position) clip: vec4f,
+      @location(0) @interpolate(flat) base: u32,
+      @location(1) uv: vec2f,
+      @location(2) world: vec3f,
+      @location(3) normal: vec3f,
+    }
+    fn rotateMesh(v: vec3f, b: u32) -> vec3f {
+      let x = v.x*param(b+7u)+v.z*param(b+6u);
+      let z = v.z*param(b+7u)-v.x*param(b+6u);
+      return vec3f(x,v.y*param(b+5u)+z*param(b+4u),z*param(b+5u)-v.y*param(b+4u));
+    }
+    @vertex fn meshVS(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> MeshOut {
+      let b = 4u + i*12u;
+      let geo = geometry(words[b+10u],v);
+      var local = geo.p;
+      // MESH_CALLS
+      let world = center3(b)+rotateMesh(local,b)*param(b+3u);
       let halfSize = vec2f(f32(words[0]),f32(words[1]))*0.5;
-      let offset = pixel-halfSize;
       var eye = vec3f(halfSize,1e30);
-      var slope = vec2f(0.0);
-      var plane = pixel;
+      var focal = 0.0;
+      var zoom = 1.0;
       if (words[14] == 10u) {
         eye = center3(4u);
-        let focal = param(7u);
-        if (focal > 0.0) {
-          slope = offset/focal;
-          plane = eye.xy;
-        } else { plane = eye.xy+offset/param(8u); }
+        focal = param(7u);
+        zoom = param(8u);
       }
-      let dz = 1.0/sqrt(1.0+dot(slope,slope));
-      for (var b = 4u; b < end; b += 12u) {
-        let kind = words[b+10u];
-        if (kind < 4u) { break; }
-        if (kind >= 9u) { continue; }
-        let size = param(b+3u);
-        let center = center3(b);
-        let xy = (plane-center.xy+slope*(eye.z-center.z))/size;
-        if (any(abs(xy)>vec2f(1.4)+abs(slope)*1.4)) { continue; }
-        var z = min(1.4,(eye.z-center.z)/size);
-        for (var j = 0; j < 72 && z >= -1.4; j++) {
-          let q = vec3f(xy-slope*z,z);
-          let d = field(b,q);
-          if (d < 0.001) {
-            let depth = param(b+2u)+z*size;
-            if (depth > nearest) { nearest = depth; hit = b; point = q; }
-            break;
-          }
-          z -= d*dz;
-        }
-      }
-      if (hit == 0u) { return vec4f(0.0); }
-      let e = vec3f(0.002,0.0,0.0);
-      let n = normalize(vec3f(field(hit,point+e)-field(hit,point-e),
-        field(hit,point+e.yxz)-field(hit,point-e.yxz),
-        field(hit,point+e.yzx)-field(hit,point-e.yzx)));
+      let delta = eye.z-world.z;
+      let screen = (world.xy-eye.xy)*vec2f(1.0,-1.0)/halfSize;
+      // Orthographic depth is monotonic even without a finite camera.
+      var clip = vec4f(screen*zoom,0.5-atan(world.z/4096.0)/3.14159265,1.0);
+      if (focal > 0.0) { clip = vec4f(screen*focal,delta-0.1,delta); }
+      else if (delta<0.0) { clip.z = -1.0; }
+      // PROJECT_CALLS
+      return MeshOut(clip,b,geo.uv,world,rotateMesh(geo.n,b));
+    }
+    @fragment fn meshFS(in: MeshOut) -> @location(0) vec4f {
+      let b = in.base;
+      let plane = cross(dpdx(in.world),dpdy(in.world));
+      var n = normalize(in.normal);
+      if ((words[b+11u]&0x40000000u)!=0u && dot(plane,plane)>0.00000001) { n = normalize(plane); }
       var rgb = vec3f(0.15);
       var lit = false;
-      for (var b = 4u; b < end; b += 12u) {
-        if (words[b+10u] != 9u) { continue; }
+      for (var j=4u; j<4u+words[3]*12u; j+=12u) {
+        if (words[j+10u]<4u) { break; }
+        if (words[j+10u]!=9u) { continue; }
         lit = true;
-        let delta = center3(b)-vec3f(plane+slope*(eye.z-nearest),nearest);
+        let delta = center3(j)-in.world;
         let dist = max(dot(delta,delta),0.001);
-        let power = max(dot(n,delta)/sqrt(dist),0.0)*param(b+3u)/(1.0+dist/250000.0);
-        rgb += power*unpack4x8unorm(words[b+9u]).rgb;
+        let power = max(dot(n,delta)/sqrt(dist),0.0)*param(j+3u)/(1.0+dist/250000.0);
+        rgb += power*unpack4x8unorm(words[j+9u]).rgb;
       }
       if (!lit) { rgb += vec3f(0.85*max(dot(n,normalize(vec3f(-0.5,-0.7,1.0))),0.0)); }
-      let image = samplerImage(hit,0u);
       var color = vec4f(min(rgb,vec3f(1.0)),1.0);
-      if (image != 0u) {
-        let uv = clamp(meshUV(hit,point),vec2f(0.0),vec2f(1.0));
-        let size = vec2u(words[image],words[image+1u]);
-        let xy = min(vec2u(uv*vec2f(size)),size-vec2u(1u));
-        color *= unpack4x8unorm(texels[words[image+2u]+xy.y*size.x+xy.x]);
-      }
-      return paint(color,hit,words[hit+8u]&255u,meshUV(hit,point));
+      hemeDraw = b;
+      if (samplerImage(b,0u)!=0u) { color *= sampleSlot(0u,in.uv); }
+      let shaded = paint(color,b,words[b+8u]&255u,in.uv);
+      if (shaded.a<=0.0) { discard; }
+      return shaded;
     }
     @vertex fn vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Vertex {
       let b = 4u + i*12u;
       let corner = vec2f(f32(v & 1u), f32(v >> 1u));
-      if (words[b+10u] >= 4u) { return Vertex(vec4f(corner*2.0-vec2f(1.0),0.0,1.0),b,corner); }
       let size = vec2f(f32(words[0]), f32(words[1]));
       var position = origin(b) + corner*extent(b)*bitcast<f32>(words[b+2u]);
       // VERTEX_CALLS
@@ -191,7 +195,6 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       let last = 4u + (words[3] - 1u)*12u;
       let scale = select(1.0,f32(words[last+3u]),words[last+10u]<4u && words[last+4u]==0u && words[last+7u]>0u);
       let pixel = in.position.xy / scale;
-      if (words[b+10u] >= 4u) { return solids(pixel); }
       let uv = floor(select((pixel-origin(b))/bitcast<f32>(words[b+2u]),in.local*extent(b),(words[b+11u]&0x40000000u)!=0u));
       if (any(uv < vec2f(0.0)) || any(uv >= extent(b))) { discard; }
       if ((words[b+11u]&0x20000000u)!=0u) {
@@ -232,15 +235,25 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       return paint(color,b,words[b+10u],(uv+0.5)/extent(b));
     }
   `;
-  const descriptor = module => ({
-    layout: 'auto', vertex: { module, entryPoint: 'vertex' },
-    fragment: { module, entryPoint: 'fragment', targets: [{ format, blend: {
+  const bindings = device.createBindGroupLayout({entries: [
+    {binding:0,visibility:GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,buffer:{type:'read-only-storage'}},
+    {binding:1,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'read-only-storage'}},
+    {binding:2,visibility:GPUShaderStage.FRAGMENT,texture:{}}
+  ]});
+  const layout = device.createPipelineLayout({bindGroupLayouts:[bindings]});
+  const descriptor = (module, mesh = false) => ({
+    layout, vertex: { module, entryPoint: mesh ? 'meshVS' : 'vertex' },
+    fragment: { module, entryPoint: mesh ? 'meshFS' : 'fragment', targets: [{ format, blend: {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
-    } }] }, primitive: { topology: 'triangle-strip' }
+    } }] }, primitive: { topology: mesh ? 'triangle-list' : 'triangle-strip' },
+    depthStencil: mesh ? {format:'depth32float', depthWriteEnabled:true, depthCompare:'less'} : undefined
   });
-  const builtin = await device.createRenderPipelineAsync(descriptor(device.createShaderModule({code: baseSource})));
-  let pipeline = builtin, lastKey = '';
+  const builtinModule = device.createShaderModule({code:baseSource});
+  const builtin = await device.createRenderPipelineAsync(descriptor(builtinModule));
+  let activeModule = builtinModule, pipeline = builtin, meshPipeline, depth, lastKey = '';
+  // Six vertices per quad. Pyramids and end caps collapse the fourth corner.
+  const vertexCounts = {4:32*16*6,5:36,6:8*12,7:4*12,8:32*16*6,11:40*18};
   const storage = size => device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   let commands = storage(capacity * 4);
   let atlas = storage(Math.max(4,pixels.byteLength));
@@ -254,7 +267,7 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       usage:GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT});
   };
   const dummy = surface(0,1,1).createView();
-  const bind = (input = dummy) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+  const bind = (input = dummy) => device.createBindGroup({ layout: bindings, entries: [
     { binding: 0, resource: { buffer: commands } }, { binding: 1, resource: { buffer: atlas } }, { binding: 2, resource: input }
   ] });
   let group = bind();
@@ -318,10 +331,9 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
     }
     const key = shaders.size ? JSON.stringify([...shaders]) : '';
     if (key !== lastKey) {
-      pipeline = key ? device.createRenderPipeline(descriptor(device.createShaderModule({
-        code: hemeShaderSource(baseSource, shaders)
-      }))) : builtin;
-      group = bind();
+      activeModule = key ? device.createShaderModule({code: hemeShaderSource(baseSource,shaders)}) : builtinModule;
+      pipeline = key ? device.createRenderPipeline(descriptor(activeModule)) : builtin;
+      meshPipeline = null;
       lastKey = key;
     }
     if (length*4 > commands.size) {
@@ -340,15 +352,35 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       const scale = step ? 1 : factor;
       const view = step === count-scene ? (output ?? context.getCurrentTexture()).createView()
         : surface(scale > 1 ? 3 : 1+step%2, words[0]*scale, words[1]*scale).createView();
-      const pass = encoder.beginRenderPass({ colorAttachments: [{
+      const attachment = {
         view, loadOp: 'clear', storeOp: 'store',
         clearValue: step ? [0,0,0,0] : [(clear&255)*alpha/255, ((clear>>>8)&255)*alpha/255, ((clear>>>16)&255)*alpha/255, alpha]
-      }] });
+      };
+      if (!step && objects) {
+        meshPipeline ??= device.createRenderPipeline(descriptor(activeModule,true));
+        const width = words[0]*scale, height = words[1]*scale;
+        if (depth?.width!==width || depth?.height!==height) {
+          depth?.destroy();
+          depth = device.createTexture({size:[width,height],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT});
+        }
+        const solids = encoder.beginRenderPass({colorAttachments:[attachment], depthStencilAttachment:{
+          view:depth.createView(),depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'discard'
+        }});
+        solids.setPipeline(meshPipeline);
+        solids.setBindGroup(0,group);
+        for (let j=0; j<objects; ++j) {
+          const vertices = vertexCounts[words[14+j*12]];
+          if (vertices) solids.draw(vertices,1,0,j);
+        }
+        solids.end();
+        attachment.loadOp = 'load';
+        if (scene===objects) { input=view; continue; }
+      }
+      const pass = encoder.beginRenderPass({colorAttachments:[attachment]});
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, step ? bind(input) : group);
       if (step) pass.draw(4,1,0,scene+step-1);
       else {
-        if (objects) pass.draw(4, 1);
         if (scene > objects) pass.draw(4, scene-objects, 0, objects);
       }
       pass.end();
@@ -387,7 +419,7 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
 
 // Naga emits a canonical WGSL signature. Each function gets a resource-local name.
 function hemeShaderSource(base, shaders) {
-  let functions = '', calls = '', vertices = '';
+  let functions = '', calls = '', vertices = '', meshes = '', projections = '';
   for (const [id, source] of shaders) {
     const signature = /^\s*fn shade\(([^)]*)\)/.exec(source);
     if (!signature) throw Error('Invalid HEME shader signature');
@@ -403,16 +435,28 @@ function hemeShaderSource(base, shaders) {
       const params = ['position','corner',...args.slice(2)];
       vertices += 'if (words[p]=='+id+'u && words[p+1u]=='+offset+'u) { position = hemeDeform'+id+'('+params.join(',')+'); }\n';
     }
-    functions += source.replace('fn shade(', 'fn hemeShade'+id+'(').replace(/\bdeform\(/g,'hemeDeform'+id+'(')+'\n';
+    const stage = (name, dest, fixed) => {
+      if (!source.includes('fn '+name+'(')) return '';
+      const params = [...fixed,...args.slice(2)].join(',');
+      return 'if (words[p]=='+id+'u && words[p+1u]=='+offset+'u) { '+dest+' = '+name+id+'('+params+'); }\n';
+    };
+    meshes += stage('meshVertex','local',['geo.p','geo.n','geo.uv']);
+    projections += stage('projectVertex','clip',['clip','geo.uv']);
+    functions += source.replace('fn shade(', 'fn hemeShade'+id+'(')
+      .replace('fn deform(', 'fn hemeDeform'+id+'(')
+      .replace('fn meshVertex(', 'fn meshVertex'+id+'(')
+      .replace('fn projectVertex(', 'fn projectVertex'+id+'(')+'\n';
     calls += 'if (words[p]=='+id+'u && words[p+1u]=='+offset+'u) { return hemeShade'+id+'('+args.join(',')+')*unpack4x8unorm(words[b+9u]); }\n';
   }
-  const vertex = vertices && `
-    if (words[b+4u] != 0u && (words[b+11u]&0x40000000u) != 0u) {
+  const hook = (body,condition='') => body && `
+    if (${condition}(words[b+11u]&0x40000000u) != 0u) {
       let table = words[5u+12u*words[3]+(b-4u)/12u];
       let p = table+1u+3u*words[table];
-      ${vertices}
+      ${body}
     }`;
-  return functions + base.replace('// VERTEX_CALLS',vertex).replace('// CUSTOM_CALLS', `
+  return functions + base.replace('// VERTEX_CALLS',hook(vertices,'words[b+4u] != 0u && '))
+    .replace('// MESH_CALLS',hook(meshes)).replace('// PROJECT_CALLS',hook(projections))
+    .replace('// CUSTOM_CALLS', `
     if ((words[b+11u] & 0x40000000u) != 0u) {
       let table = words[5u+12u*words[3]+(b - 4u)/12u];
       let p = table+1u+3u*words[table];

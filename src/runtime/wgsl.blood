@@ -48,6 +48,11 @@ pub fn ShaderLibrary.set(mut lib: ShaderLibrary, material: u64, shader: u64, nam
 
 // Custom draw extension after the sampler triples. The pipeline key excludes parameter values.
 pub fn append_shader(mut frame: runtime.Frame, index: u64, material: Material) {
+    let sent: Vec<u64> = []
+    append_shared_shader(mut frame,index,material,mut sent)
+}
+
+pub fn append_shared_shader(mut frame: runtime.Frame, index: u64, material: Material,mut sent: Vec<u64>) {
     let id = material.shader(frame).id
     if id < 4 || id-4 >= frame.shaders.assets.len() { return }
     frame.commands[index+11] |= 0x40000000u32
@@ -62,6 +67,9 @@ pub fn append_shader(mut frame: runtime.Frame, index: u64, material: Material) {
         }
     }
     frame.commands[count] = (frame.commands.len()-count-1).to_u32()
+    // A pass visits draws in submission order. Both hosts cache source by shader ID.
+    if sent.contains(id) { frame.commands.push(0); return }
+    sent.push(id)
     frame.commands.push(code.web.len().to_u32())
     for i in 0..code.web.len() { frame.commands.push(code.web.byte(i).to_u32()) }
 }

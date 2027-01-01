@@ -17,8 +17,17 @@ fn compile(source: &str) -> Result<Value, String> {
         .validate(&module)
         .map_err(|e| format!("{e:?}"))?;
     let signature = "Expected fn shade(color: vec4f, uv: vec2f, ...) -> vec4f";
-    let deform = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("deform"));
-    if module.functions.len() != 3 + usize::from(deform.is_some())
+    // Position and UV for quads, position/normal/UV for meshes, clip and UV after projection.
+    let signatures: [(&str, &[u32]); 3] = [
+        ("deform", &[2, 2]),
+        ("meshVertex", &[3, 3, 2]),
+        ("projectVertex", &[4, 2]),
+    ];
+    let stages: Vec<_> = signatures.into_iter().filter_map(|(name, args)| {
+        module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name))
+            .map(|(_, f)| (name, args, f))
+    }).collect();
+    if module.functions.len() != 3 + stages.len()
         || !module.entry_points.is_empty()
         || !module.global_variables.is_empty()
         || !module.constants.is_empty()
@@ -51,17 +60,21 @@ fn compile(source: &str) -> Result<Value, String> {
     {
         return Err(signature.into());
     }
-    // Both stages use one reflected material layout. Vertex code is pure.
-    if let Some((_, vertex)) = deform {
-        if vertex.arguments.len() != f.arguments.len()
-            || width(vertex.arguments[0].ty) != 2
-            || width(vertex.arguments[1].ty) != 2
-            || vertex.result.as_ref().map(|r| width(r.ty)) != Some(2)
-            || vertex.arguments[2..].iter().zip(&f.arguments[2..]).any(|(a,b)| a.ty != b.ty)
+    // All stages share the reflected parameter block. Sampling requires fragment context.
+    for &(name, fixed, vertex) in &stages {
+        if vertex.arguments.len() != f.arguments.len() - 2 + fixed.len()
+            || vertex.arguments.iter().zip(fixed).any(|(arg, n)| width(arg.ty) != *n)
+            || vertex.result.as_ref().map(|r| width(r.ty)) != Some(fixed[0])
+            || vertex.arguments[fixed.len()..].iter().zip(&f.arguments[2..]).any(|(a,b)| a.ty != b.ty)
             || vertex.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::CallResult(_)))
         {
-            return Err("Expected fn deform(position: vec2f, uv: vec2f, ...) -> vec2f with shade's material inputs and no texture reads".into());
+            let args = fixed.iter().map(|n| format!("vec{n}f")).collect::<Vec<_>>().join(", ");
+            return Err(format!("Expected fn {name}({args}, ...) -> vec{}f with shade's material inputs and no texture reads",fixed[0]));
         }
+    }
+    if f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::CallResult(h)
+        if stages.iter().any(|(name,_,_)| module.functions[*h].name.as_deref() == Some(name)))) {
+        return Err("Vertex hooks cannot be called from shade".into());
     }
     let mut inputs = vec![];
     for arg in &f.arguments[2..] {
@@ -83,8 +96,8 @@ fn compile(source: &str) -> Result<Value, String> {
     };
     let mut canonical = stage("shade")?.to_string();
     canonical.push('\n');
-    if deform.is_some() {
-        canonical.push_str(stage("deform")?);
+    for (name, _, _) in stages {
+        canonical.push_str(stage(name)?);
         canonical.push('\n');
     }
     let web = canonical;
@@ -182,4 +195,18 @@ fn deform_contract() {
     assert!(compile(web).unwrap()["web"].as_str().unwrap().contains("fn deform("));
     assert!(compile(&format!("{fragment} {}",vertex.replace("phase: f32", "phase: vec2f"))).is_err());
     assert!(compile(&format!("{fragment} {}",vertex.replace("round(p + uv*phase)", "objectUV()"))).is_err());
+}
+
+#[test]
+fn mesh_stages_share_parameters() {
+    let code = "fn meshVertex(p: vec3f,n: vec3f,uv: vec2f,bias: f32) -> vec3f { return p+n*bias; }
+        fn projectVertex(p: vec4f,uv: vec2f,bias: f32) -> vec4f { return vec4f(round(p.xy),p.zw); }
+        fn shade(c: vec4f,uv: vec2f,bias: f32) -> vec4f { return c*sampleSlot(0u,uv); }";
+    let first = compile(code).unwrap();
+    let second = compile(first["web"].as_str().unwrap()).unwrap();
+    for name in ["meshVertex(", "projectVertex("] {
+        assert!(second["metal"].as_str().unwrap().contains(name));
+    }
+    assert!(compile(&code.replace("p+n*bias","sampleSlot(0u,uv).xyz")).is_err());
+    assert!(compile(&code.replace("n: vec3f","n: vec2f").replace("p+n*bias","p")).is_err());
 }

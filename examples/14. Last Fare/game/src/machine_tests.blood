@@ -6,7 +6,7 @@ test "holds block a third latch and locked symbols survive the next pull" {
     assert pull(mut d)
     assert !pull(mut d)
     assert !toggle(mut d,2)
-    assert advance(mut d,1.2)
+    assert advance(mut d,3.3)
     assert toggle(mut d,0)
     assert toggle(mut d,2)
     assert !toggle(mut d,1)
@@ -15,7 +15,7 @@ test "holds block a third latch and locked symbols survive the next pull" {
     assert pull(mut d)
     assert advance(mut d,0.4)
     assert d.numbers[3] == a && d.numbers[5] == b
-    assert advance(mut d,0.6)
+    assert advance(mut d,2.3)
     assert d.numbers[3] == a && d.numbers[5] == b
     assert d.numbers[13] == 4.0 && d.numbers[8] == 6.0
 }
@@ -33,7 +33,7 @@ test "stars stack with matches and the last pull can clear a crossing" {
         d.integers[1] = 2
         d.integers[2] = 2
         d.integers[3] = 3
-        assert advance(mut d,1.2)
+        assert advance(mut d,3.3)
         assert d.numbers[10] == (if i == 2 { 5.0 } else { 4.0 })
         assert pull(mut d)
         assert d.numbers[8] == 8.0 && d.numbers[6] == 0.0
@@ -44,8 +44,29 @@ test "stars stack with matches and the last pull can clear a crossing" {
     d.integers[1] = 2
     d.integers[2] = 3
     d.integers[3] = 4
-    assert advance(mut d,1.2)
+    assert advance(mut d,3.3)
     assert d.numbers[10] == 6.0
     assert pull(mut d)
     assert d.numbers[8] == 8.0 && d.numbers[10] == 0.0
+}
+
+test "reels brake in order and focus eases back after the result" {
+    let d = initial()
+    assert pull(mut d)
+    assert advance(mut d,0.45)
+    let zoom = std.f64.from_bits(d.integers[10])
+    assert zoom > 0.0 && zoom < 1.0
+    assert advance(mut d,1.25)
+    assert d.numbers[13] == 1.0 && d.numbers[10] == 1.0
+    assert advance(mut d,0.65)
+    assert d.numbers[13] == 2.0
+    assert advance(mut d,0.56)
+    assert d.numbers[13] == 3.0 && d.numbers[10] == 1.0
+    assert advance(mut d,0.31)
+    assert d.numbers[10] != 1.0 && std.f64.from_bits(d.integers[10]) == 1.0
+    assert advance(mut d,0.8)
+    let release = std.f64.from_bits(d.integers[10])
+    assert release > 0.0 && release < 1.0
+    assert advance(mut d,0.8)
+    assert d.integers[10] == 0
 }

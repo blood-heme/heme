@@ -10,7 +10,9 @@ static NSString *const shader =
 
 @implementation HemeMetal {
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _pipeline;
+    id<MTLRenderPipelineState> _pipeline, _mesh, _customMesh;
+    id<MTLDepthStencilState> _depthTest;
+    id<MTLTexture> _depth;
     id<MTLBuffer> _texels;
     NSData *_source;
     id<MTLComputePipelineState> _store;
@@ -23,11 +25,18 @@ static NSString *const shader =
     if (!self || !(_device = MTLCreateSystemDefaultDevice())) return nil;
     _dummy = [self texture:1 height:1];
     _queue = [_device newCommandQueue];
-    _pipeline = [self pipeline:[[[shader stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_FUNCTIONS;" withString:@""] stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_CALLS;" withString:@""] stringByReplacingOccurrencesOfString:@"HEME_VERTEX_CALLS;" withString:@""]];
+    MTLDepthStencilDescriptor *depth = [MTLDepthStencilDescriptor new];
+    depth.depthCompareFunction = MTLCompareFunctionLess;
+    depth.depthWriteEnabled = YES;
+    _depthTest = [_device newDepthStencilStateWithDescriptor:depth];
+    NSString *base = shader;
+    for (NSString *hook in @[@"HEME_CUSTOM_FUNCTIONS;",@"HEME_CUSTOM_CALLS;",@"HEME_VERTEX_CALLS;",@"HEME_MESH_CALLS;",@"HEME_PROJECT_CALLS;"])
+        base = [base stringByReplacingOccurrencesOfString:hook withString:@""];
+    _pipeline = [self pipeline:base custom:NO];
     return _pipeline && _queue ? self : nil;
 }
 #include "custom.inc"
-- (id<MTLRenderPipelineState>)pipeline:(NSString *)source {
+- (id<MTLRenderPipelineState>)pipeline:(NSString *)source custom:(BOOL)custom {
     NSError *error = nil;
     id<MTLLibrary> lib = [_device newLibraryWithSource:source options:nil error:&error];
     if (!lib) { NSLog(@"HEME shader: %@", error); return nil; }
@@ -45,6 +54,13 @@ static NSString *const shader =
     color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     id<MTLRenderPipelineState> result = [_device newRenderPipelineStateWithDescriptor:desc error:&error];
     if (!result) { NSLog(@"HEME pipeline: %@", error); return nil; }
+    desc.vertexFunction = [lib newFunctionWithName:@"meshVS"];
+    desc.fragmentFunction = [lib newFunctionWithName:@"meshFS"];
+    desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    id<MTLRenderPipelineState> mesh = [_device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!mesh) { NSLog(@"HEME mesh pipeline: %@",error); return nil; }
+    if (custom) _customMesh = mesh;
+    else _mesh = mesh;
     return result;
 }
 - (BOOL)upload:(const uint32_t *)pixels count:(NSUInteger)count {
@@ -128,7 +144,7 @@ static NSString *const shader =
             }
         }
         if (s[10] >= 4) {
-            if (s[10] > 10 || i != 4+objects*12) return NO;
+            if (s[10] > 11 || i != 4+objects*12) return NO;
             objects++;
             continue;
         }
@@ -187,27 +203,55 @@ static NSString *const shader =
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.colorAttachments[0].clearColor = MTLClearColorMake((c&255)*a/255, ((c>>8)&255)*a/255, ((c>>16)&255)*a/255, a);
-        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
-        if (!enc) return NO;
-        [enc setRenderPipelineState:pipeline];
-        float multiplier = scale;
-        [enc setFragmentBytes:&multiplier length:4 atIndex:2];
-        [enc setFragmentTexture:previous atIndex:0];
-        if (records) {
-            [enc setVertexBuffer:records offset:0 atIndex:0];
-            [enc setFragmentBuffer:records offset:0 atIndex:0];
-        } else {
-            [enc setVertexBytes:words length:length*4 atIndex:0];
-            [enc setFragmentBytes:words length:length*4 atIndex:0];
+        BOOL withMeshes = !step && objects;
+        if (withMeshes) {
+            if (_depth.width!=output.width || _depth.height!=output.height) {
+                MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                    width:output.width height:output.height mipmapped:NO];
+                d.storageMode = MTLStorageModePrivate;
+                d.usage = MTLTextureUsageRenderTarget;
+                _depth = [_device newTextureWithDescriptor:d];
+            }
+            if (!_depth || !_depthTest) return NO;
+            pass.depthAttachment.texture = _depth;
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.clearDepth = 1;
+            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
         }
-        if (_texels) [enc setFragmentBuffer:_texels offset:0 atIndex:1];
-        else [enc setFragmentBytes:words length:4 atIndex:1];
-        if (step) [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:scene+step-1];
-        else {
-            if (objects) [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1];
-            if (objects < scene) [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:scene-objects baseInstance:objects];
+        for (NSUInteger stage = withMeshes ? 0 : 1; stage <= 1; ++stage) {
+            BOOL meshPass = stage == 0;
+            if (!meshPass && !step && withMeshes && objects == scene) break;
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+            if (!enc) return NO;
+            [enc setRenderPipelineState:meshPass ? (sources ? _customMesh : _mesh) : pipeline];
+            float multiplier = scale;
+            [enc setFragmentBytes:&multiplier length:4 atIndex:2];
+            [enc setFragmentTexture:previous atIndex:0];
+            if (records) {
+                [enc setVertexBuffer:records offset:0 atIndex:0];
+                [enc setFragmentBuffer:records offset:0 atIndex:0];
+            } else {
+                [enc setVertexBytes:words length:length*4 atIndex:0];
+                [enc setFragmentBytes:words length:length*4 atIndex:0];
+            }
+            if (_texels) [enc setFragmentBuffer:_texels offset:0 atIndex:1];
+            else [enc setFragmentBytes:words length:4 atIndex:1];
+            if (meshPass) {
+                static const NSUInteger vertices[] = {0,0,0,0,32*16*6,36,8*12,4*12,32*16*6,0,0,40*18};
+                [enc setDepthStencilState:_depthTest];
+                for (NSUInteger j=0;j<objects;j++) {
+                    NSUInteger count = vertices[words[14+12*j]];
+                    if (count) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:count instanceCount:1 baseInstance:j];
+                }
+            } else if (step) {
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1 baseInstance:scene+step-1];
+            } else if (objects < scene) {
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:scene-objects baseInstance:objects];
+            }
+            [enc endEncoding];
+            pass.depthAttachment.texture = nil;
+            pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
         }
-        [enc endEncoding];
         previous = output;
     }
     return YES;

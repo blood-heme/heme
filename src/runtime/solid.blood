@@ -5,8 +5,8 @@ pub const PRIMITIVE_NODE: str = "heme.primitive"
 pub const LIGHT_NODE: str = "heme.light"
 
 @derive(Copy, Eq, heme.schema.ValueType)
-@heme.schema.ValueType(id: "heme.shape", label: "Shape", opaque: true, editor: "heme.control.choice", choices: "Sphere|Cube|Octagonal Pyramid|Quad Pyramid|Donut")
-pub enum Shape { Sphere, Cube, OctagonalPyramid, QuadPyramid, Donut }
+@heme.schema.ValueType(id: "heme.shape", label: "Shape", opaque: true, editor: "heme.control.choice", choices: "Sphere|Cube|Octagonal Pyramid|Quad Pyramid|Donut|Cylinder")
+pub enum Shape { Sphere, Cube, OctagonalPyramid, QuadPyramid, Donut, Cylinder }
 
 @derive(Copy, heme.schema.ValueType)
 @heme.schema.ValueType(id: "heme.mesh", label: "Mesh", opaque: true)
@@ -49,7 +49,7 @@ pub fn object_cell(renderer: Renderer2D, kind: u64) -> u64 needs { runtime.Sessi
 }
 
 pub fn Primitive.new(shape: Shape = .Sphere) -> Primitive needs { runtime.Session } {
-    let kind: u64 = match shape { .Sphere => 4, .Cube => 5, .OctagonalPyramid => 6, .QuadPyramid => 7, .Donut => 8 }
+    let kind: u64 = match shape { .Sphere => 4, .Cube => 5, .OctagonalPyramid => 6, .QuadPyramid => 7, .Donut => 8, .Cylinder => 11 }
     let data = runtime.Cell {}
     data.integers[0] = kind
     Primitive { cell: runtime.Session.create(data) }
