@@ -3,6 +3,7 @@
     if ([_sources isEqual:sources]) return _custom;
     NSMutableString *functions = [NSMutableString new];
     NSMutableString *calls = [NSMutableString new];
+    NSMutableString *vertices = [NSMutableString new];
     for (NSNumber *key in sources) {
         NSString *source = [[NSString alloc] initWithData:sources[key] encoding:NSUTF8StringEncoding];
         if (!source) return nil;
@@ -19,10 +20,14 @@
                 [args appendFormat:@"%@as_type<float>(p[%u])",i ? @"," : @"",2+offset++];
             if (width > 1) [args appendString:@")"];
         }
+        if ([program[@"web"] containsString:@"fn deform("]) {
+            [vertices appendFormat:@"if(p[0]==%@u && p[1]==%uu) return heme%@::deform(position,corner%@);\n",key,offset,key,args];
+        }
         [calls appendFormat:@"if(p[0]==%@u && p[1]==%uu) return heme%@::shade(samples,color,uv%@);\n",key,offset,key,args];
     }
     NSString *source = [shader stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_FUNCTIONS;" withString:functions];
     source = [source stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_CALLS;" withString:calls];
+    source = [source stringByReplacingOccurrencesOfString:@"HEME_VERTEX_CALLS;" withString:vertices];
     id<MTLRenderPipelineState> result = [self pipeline:source];
     if (result) { _custom = result; _sources = sources.copy; }
     return result;

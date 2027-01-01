@@ -17,7 +17,8 @@ fn compile(source: &str) -> Result<Value, String> {
         .validate(&module)
         .map_err(|e| format!("{e:?}"))?;
     let signature = "Expected fn shade(color: vec4f, uv: vec2f, ...) -> vec4f";
-    if module.functions.len() != 3
+    let deform = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("deform"));
+    if module.functions.len() != 3 + usize::from(deform.is_some())
         || !module.entry_points.is_empty()
         || !module.global_variables.is_empty()
         || !module.constants.is_empty()
@@ -50,6 +51,18 @@ fn compile(source: &str) -> Result<Value, String> {
     {
         return Err(signature.into());
     }
+    // Both stages use one reflected material layout. Vertex code is pure.
+    if let Some((_, vertex)) = deform {
+        if vertex.arguments.len() != f.arguments.len()
+            || width(vertex.arguments[0].ty) != 2
+            || width(vertex.arguments[1].ty) != 2
+            || vertex.result.as_ref().map(|r| width(r.ty)) != Some(2)
+            || vertex.arguments[2..].iter().zip(&f.arguments[2..]).any(|(a,b)| a.ty != b.ty)
+            || vertex.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::CallResult(_)))
+        {
+            return Err("Expected fn deform(position: vec2f, uv: vec2f, ...) -> vec2f with shade's material inputs and no texture reads".into());
+        }
+    }
     let mut inputs = vec![];
     for arg in &f.arguments[2..] {
         let n = width(arg.ty);
@@ -62,9 +75,19 @@ fn compile(source: &str) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let web = wgsl::write_string(&module, &info, wgsl::WriterFlags::empty())
         .map_err(|e| e.to_string())?;
-    // Only ship the user's function. The web backend supplies sampleSlot once.
-    let web = &web[web.find("fn shade(").ok_or("Missing WGSL shade function")?..];
-    let web = web.split("fn sampleSlot(").next().unwrap().split("fn objectUV(").next().unwrap();
+    // Emit the fragment stage first regardless of source order. Hosts supply the intrinsics.
+    let stage = |name: &str| -> Result<&str,String> {
+        let start = web.find(&format!("fn {name}(")).ok_or("Missing shader stage")?;
+        let end = web[start..].find("\n}").ok_or("Incomplete shader stage")?;
+        Ok(&web[start..start + end + 2])
+    };
+    let mut canonical = stage("shade")?.to_string();
+    canonical.push('\n');
+    if deform.is_some() {
+        canonical.push_str(stage("deform")?);
+        canonical.push('\n');
+    }
+    let web = canonical;
     let start = metal
         .find("metal::float4 sampleSlot(")
         .ok_or("Missing Metal sampleSlot")?;
@@ -146,4 +169,17 @@ fn object_coordinates() {
     let code = compile("fn shade(c: vec4f, uv: vec2f) -> vec4f { return vec4f(objectUV(),uv); }").unwrap();
     assert!(code["metal"].as_str().unwrap().contains(".objectCoord"));
     assert!(!code["web"].as_str().unwrap().contains("fn objectUV"));
+}
+
+#[test]
+fn deform_contract() {
+    let fragment = "fn shade(c: vec4f, uv: vec2f, phase: f32) -> vec4f { return c; }";
+    let vertex = "fn deform(p: vec2f, uv: vec2f, phase: f32) -> vec2f { return round(p + uv*phase); }";
+    let code = compile(&format!("{vertex} {fragment}")).unwrap();
+    assert!(code["metal"].as_str().unwrap().contains("deform("));
+    let web = code["web"].as_str().unwrap();
+    assert!(web.starts_with("fn shade("));
+    assert!(compile(web).unwrap()["web"].as_str().unwrap().contains("fn deform("));
+    assert!(compile(&format!("{fragment} {}",vertex.replace("phase: f32", "phase: vec2f"))).is_err());
+    assert!(compile(&format!("{fragment} {}",vertex.replace("round(p + uv*phase)", "objectUV()"))).is_err());
 }

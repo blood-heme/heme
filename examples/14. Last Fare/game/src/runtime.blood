@@ -1,0 +1,178 @@
+namespace lastfare
+
+pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+    let registry = heme.schema.Registry { label: "Last Fare",category: "Arcade" }
+    let add = api.add_node
+    let _ = add(mut registry,heme.schema.NodeType { id: "lastfare.machine",label: "Fare Machine",category: "Arcade",cells: 1,
+        describe: machine,construct: .Some(make_machine) })
+    registry
+}
+
+@derive(heme.schema.Inspect)
+pub struct Machine {
+    @heme.schema.Inspect(group: "Controls")
+    pub clicks: f64
+    @heme.schema.Inspect(group: "Controls")
+    pub x: f64
+    @heme.schema.Inspect(group: "Controls")
+    pub y: f64
+    @heme.schema.Inspect(readonly: true,group: "Reels")
+    pub left: f64
+    @heme.schema.Inspect(readonly: true,group: "Reels")
+    pub center: f64
+    @heme.schema.Inspect(readonly: true,group: "Reels")
+    pub right: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub bank: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub goal: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub pulls: f64
+    @heme.schema.Inspect(readonly: true,group: "Reels")
+    pub holds: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub message: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub award: f64
+    @heme.schema.Inspect(readonly: true,group: "Events")
+    pub spins: f64
+    @heme.schema.Inspect(readonly: true,group: "Events")
+    pub stops: f64
+    @heme.schema.Inspect(readonly: true,group: "Events")
+    pub wins: f64
+    @heme.schema.Inspect(readonly: true,group: "Events")
+    pub locks: f64
+    @heme.schema.Inspect(readonly: true,custom: true,slot: 0,group: "Reels")
+    pub spinTime: f64
+}
+
+priv fn spin_time(cell: u64,_index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
+    frame.sdk.num(std.f64.from_bits(frame.cells[cell].integers[7]))
+}
+
+priv fn machine(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
+    heme.schema.Description { cell,kind: "lastfare.machine",name: "Fare Machine",label: "Fare Machine",
+        properties: heme.schema.properties<Machine>([heme.schema.Accessor { key: "spinTime",get: .Some(spin_time) }]),actions: [heme.schema.Action { label: "Delete",command: "node.delete" }],
+        ports: [
+            heme.schema.Port { name: "tick",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(step) },
+            heme.schema.Port { name: "spin",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(spin) },
+            heme.schema.Port { name: "left",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(left_hold) },
+            heme.schema.Port { name: "middle",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(middle_hold) },
+            heme.schema.Port { name: "right",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(right_hold) }
+        ] }
+}
+
+priv fn make_machine(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    .Ok(heme.schema.Blueprint { node: machine(c.frame.cells.len(),c.frame),cells: [initial()] })
+}
+
+pub fn initial() -> heme.runtime.Cell {
+    let d = heme.runtime.Cell {}
+    d.numbers[4] = 1.0
+    d.numbers[5] = 2.0
+    d.numbers[7] = 22.0
+    d.numbers[8] = 8.0
+    d.integers[0] = 83923
+    d
+}
+
+// Slot zero stores the reel generator. Slots 1..3 are destinations, 4..6 starting
+// positions, 7 elapsed seconds as bits, 8 the last pointer count, 9 the stop mask.
+priv fn held(d: heme.runtime.Cell,i: u64) -> bool { (d.numbers[9].to_u64() & (1 << i)) != 0 }
+pub fn toggle(mut d: heme.runtime.Cell,i: u64) -> bool {
+    if i >= 3 || d.numbers[8] == 8.0 || d.numbers[10] == 1.0 || finished(d) { return false }
+    let mask = d.numbers[9].to_u64() ^ (1 << i)
+    if mask == 7 { return false }
+    d.numbers[9] = mask.to_f64()
+    d.numbers[15] += 1.0
+    true
+}
+
+priv fn finished(d: heme.runtime.Cell) -> bool { d.numbers[10] >= 4.0 && d.numbers[10] <= 6.0 }
+
+pub fn pull(mut d: heme.runtime.Cell) -> bool {
+    if d.numbers[10] == 1.0 { return false }
+    if finished(d) {
+        d.numbers[7] = if d.numbers[10] == 4.0 { d.numbers[7]+8.0 } else { 22.0 }
+        d.numbers[6] = 0.0
+        d.numbers[8] = 8.0
+        d.numbers[9] = 0.0
+        d.numbers[10] = 0.0
+        d.numbers[11] = 0.0
+        d.numbers[15] += 1.0
+        return true
+    }
+    d.numbers[8] -= 1.0
+    d.numbers[10] = 1.0
+    d.numbers[11] = 0.0
+    d.numbers[12] += 1.0
+    d.integers[7] = 0
+    d.integers[9] = 0
+    for i in 0..3 {
+        d.integers[0] = (d.integers[0]%2147483646+1)*48271%2147483647
+        d.integers[4+i] = d.numbers[3+i].to_u64()
+        d.integers[1+i] = if held(d,i) { d.integers[4+i] } else { d.integers[0]%5 }
+    }
+    true
+}
+
+pub fn payout(a: u64,b: u64,c: u64) -> u64 {
+    let coins: u64 = if a == b && b == c { 18 } else if a == b || a == c || b == c { 5 } else { 0 }
+    for icon in [a,b,c] { if icon == 1 { coins += 2 } }
+    coins
+}
+
+pub fn advance(mut d: heme.runtime.Cell,dt: f64) -> bool {
+    let clicked = d.numbers[0].to_bits() != d.integers[8]
+    d.integers[8] = d.numbers[0].to_bits()
+    if d.numbers[10] != 1.0 {
+        // Vary the sequence with the player's timing, independently of drawing.
+        d.integers[0] = (d.integers[0]%2147483646+1)*16807%2147483647
+        if !clicked { return false }
+        let x = d.numbers[1]*0.5
+        let y = d.numbers[2]*0.5
+        if !finished(d) && x >= 110.0 && x < 290.0 && y >= 80.0 && y <= 186.0 {
+            return toggle(mut d,((x-110.0)/60.0).to_u64())
+        }
+        return pull(mut d)
+    }
+    let t = std.f64.from_bits(d.integers[7])+dt
+    d.integers[7] = t.to_bits()
+    let moving = false
+    for i in 0..3 {
+        if held(d,i) { continue }
+        let duration = 0.65+0.27*i.to_f64()
+        let target = d.integers[1+i].to_f64()
+        if t >= duration {
+            let bit: u64 = 1 << i
+            if (d.integers[9] & bit) == 0 {
+                d.integers[9] |= bit
+                d.numbers[13] += 1.0
+            }
+            d.numbers[3+i] = target
+        } else {
+            let u = 1.0-t/duration
+            let travel = 10.0+5.0*i.to_f64()+target-d.integers[4+i].to_f64()
+            d.numbers[3+i] = target+10.0+5.0*i.to_f64()-travel*u*u
+            moving = true
+        }
+    }
+    if moving { return true }
+    let won = payout(d.integers[1],d.integers[2],d.integers[3])
+    d.numbers[6] += won.to_f64()
+    d.numbers[11] = won.to_f64()
+    if won > 0 { d.numbers[14] += 1.0 }
+    d.numbers[10] = if d.numbers[6] >= d.numbers[7] {
+        if d.numbers[7] == 38.0 { 5.0 } else { 4.0 }
+    } else if d.numbers[8] == 0.0 { 6.0 } else if won >= 18 { 7.0 } else if won > 0 { 3.0 } else { 2.0 }
+    true
+}
+
+priv fn step(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    let dt = frame.delta
+    advance(mut frame.cells[cell],dt)
+}
+priv fn spin(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool { pull(mut frame.cells[cell]) }
+priv fn left_hold(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool { toggle(mut frame.cells[cell],0) }
+priv fn middle_hold(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool { toggle(mut frame.cells[cell],1) }
+priv fn right_hold(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool { toggle(mut frame.cells[cell],2) }

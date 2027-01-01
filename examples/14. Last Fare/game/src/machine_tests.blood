@@ -1,0 +1,51 @@
+namespace lastfare
+
+test "holds block a third latch and locked symbols survive the next pull" {
+    let d = initial()
+    assert !toggle(mut d,0)
+    assert pull(mut d)
+    assert !pull(mut d)
+    assert !toggle(mut d,2)
+    assert advance(mut d,1.2)
+    assert toggle(mut d,0)
+    assert toggle(mut d,2)
+    assert !toggle(mut d,1)
+    let a = d.numbers[3]
+    let b = d.numbers[5]
+    assert pull(mut d)
+    assert advance(mut d,0.4)
+    assert d.numbers[3] == a && d.numbers[5] == b
+    assert advance(mut d,0.6)
+    assert d.numbers[3] == a && d.numbers[5] == b
+    assert d.numbers[13] == 4.0 && d.numbers[8] == 6.0
+}
+
+test "stars stack with matches and the last pull can clear a crossing" {
+    assert payout(1,1,1) == 24
+    assert payout(2,1,2) == 7
+    assert payout(2,3,4) == 0
+    let d = initial()
+    for i in 0..3 {
+        assert d.numbers[7] == 22.0+8.0*i.to_f64()
+        d.numbers[8] = 1.0
+        d.numbers[6] = d.numbers[7]-5.0
+        assert pull(mut d)
+        d.integers[1] = 2
+        d.integers[2] = 2
+        d.integers[3] = 3
+        assert advance(mut d,1.2)
+        assert d.numbers[10] == (if i == 2 { 5.0 } else { 4.0 })
+        assert pull(mut d)
+        assert d.numbers[8] == 8.0 && d.numbers[6] == 0.0
+    }
+    assert d.numbers[7] == 22.0
+    d.numbers[8] = 1.0
+    assert pull(mut d)
+    d.integers[1] = 2
+    d.integers[2] = 3
+    d.integers[3] = 4
+    assert advance(mut d,1.2)
+    assert d.numbers[10] == 6.0
+    assert pull(mut d)
+    assert d.numbers[8] == 8.0 && d.numbers[10] == 0.0
+}

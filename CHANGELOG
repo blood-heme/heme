@@ -1,5 +1,9 @@
 Unreleased
 ----------
+- Added Last Fare, a three-crossing slot game using a project-local Blood
+  module for gameplay and the standard Audio module for sound effects.
+- Added optional WGSL deform functions to sprite and nine-slice materials
+  on Metal and WebGPU. Vertex and fragment stages share material inputs.
 - Added the Blood Audio standard module with Synth Voice, Sound Effect and
   UI Sound. Portable module calls return generated audio in the sounds array.
 - Fixed slow editor updates with dense graphs. Ion Wake now shares property

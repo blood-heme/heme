@@ -15,6 +15,7 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
     struct Vertex {
       @builtin(position) position: vec4f,
       @location(0) @interpolate(flat) base: u32,
+      @location(1) local: vec2f,
     }
     fn origin(b: u32) -> vec2f {
       return vec2f(bitcast<f32>(words[b]), bitcast<f32>(words[b+1u]));
@@ -168,10 +169,12 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
     @vertex fn vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Vertex {
       let b = 4u + i*12u;
       let corner = vec2f(f32(v & 1u), f32(v >> 1u));
-      if (words[b+10u] >= 4u) { return Vertex(vec4f(corner*2.0-vec2f(1.0),0.0,1.0),b); }
+      if (words[b+10u] >= 4u) { return Vertex(vec4f(corner*2.0-vec2f(1.0),0.0,1.0),b,corner); }
       let size = vec2f(f32(words[0]), f32(words[1]));
-      let p = (origin(b) + corner*extent(b)*bitcast<f32>(words[b+2u])) / size;
-      return Vertex(vec4f(p.x*2.0 - 1.0, 1.0-p.y*2.0, 0.0, 1.0), b);
+      var position = origin(b) + corner*extent(b)*bitcast<f32>(words[b+2u]);
+      // VERTEX_CALLS
+      let p = position / size;
+      return Vertex(vec4f(p.x*2.0 - 1.0, 1.0-p.y*2.0, 0.0, 1.0), b,corner);
     }
     @fragment fn fragment(in: Vertex) -> @location(0) vec4f {
       let b = in.base;
@@ -189,7 +192,7 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       let scale = select(1.0,f32(words[last+3u]),words[last+10u]<4u && words[last+4u]==0u && words[last+7u]>0u);
       let pixel = in.position.xy / scale;
       if (words[b+10u] >= 4u) { return solids(pixel); }
-      let uv = floor((pixel-origin(b))/bitcast<f32>(words[b+2u]));
+      let uv = floor(select((pixel-origin(b))/bitcast<f32>(words[b+2u]),in.local*extent(b),(words[b+11u]&0x40000000u)!=0u));
       if (any(uv < vec2f(0.0)) || any(uv >= extent(b))) { discard; }
       if ((words[b+11u]&0x20000000u)!=0u) {
         let table = words[5u+12u*words[3]+(b - 4u)/12u];
@@ -384,7 +387,7 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
 
 // Naga emits a canonical WGSL signature. Each function gets a resource-local name.
 function hemeShaderSource(base, shaders) {
-  let functions = '', calls = '';
+  let functions = '', calls = '', vertices = '';
   for (const [id, source] of shaders) {
     const signature = /^\s*fn shade\(([^)]*)\)/.exec(source);
     if (!signature) throw Error('Invalid HEME shader signature');
@@ -396,10 +399,20 @@ function hemeShaderSource(base, shaders) {
       const values = Array.from({length:width}, () => 'bitcast<f32>(words[p+'+(2+offset++)+'u])');
       args.push(type+'('+values.join(',')+')');
     }
-    functions += source.replace('fn shade(', 'fn hemeShade'+id+'(')+'\n';
+    if (source.includes('fn deform(')) {
+      const params = ['position','corner',...args.slice(2)];
+      vertices += 'if (words[p]=='+id+'u && words[p+1u]=='+offset+'u) { position = hemeDeform'+id+'('+params.join(',')+'); }\n';
+    }
+    functions += source.replace('fn shade(', 'fn hemeShade'+id+'(').replace(/\bdeform\(/g,'hemeDeform'+id+'(')+'\n';
     calls += 'if (words[p]=='+id+'u && words[p+1u]=='+offset+'u) { return hemeShade'+id+'('+args.join(',')+')*unpack4x8unorm(words[b+9u]); }\n';
   }
-  return functions + base.replace('// CUSTOM_CALLS', `
+  const vertex = vertices && `
+    if (words[b+4u] != 0u && (words[b+11u]&0x40000000u) != 0u) {
+      let table = words[5u+12u*words[3]+(b-4u)/12u];
+      let p = table+1u+3u*words[table];
+      ${vertices}
+    }`;
+  return functions + base.replace('// VERTEX_CALLS',vertex).replace('// CUSTOM_CALLS', `
     if ((words[b+11u] & 0x40000000u) != 0u) {
       let table = words[5u+12u*words[3]+(b - 4u)/12u];
       let p = table+1u+3u*words[table];

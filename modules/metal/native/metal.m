@@ -23,7 +23,7 @@ static NSString *const shader =
     if (!self || !(_device = MTLCreateSystemDefaultDevice())) return nil;
     _dummy = [self texture:1 height:1];
     _queue = [_device newCommandQueue];
-    _pipeline = [self pipeline:[[shader stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_FUNCTIONS;" withString:@""] stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_CALLS;" withString:@""]];
+    _pipeline = [self pipeline:[[[shader stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_FUNCTIONS;" withString:@""] stringByReplacingOccurrencesOfString:@"HEME_CUSTOM_CALLS;" withString:@""] stringByReplacingOccurrencesOfString:@"HEME_VERTEX_CALLS;" withString:@""]];
     return _pipeline && _queue ? self : nil;
 }
 #include "custom.inc"

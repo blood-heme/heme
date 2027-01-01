@@ -142,7 +142,7 @@ fn shade(color: vec4f, uv: vec2f, gain: vec3f, strength: f32) -> vec4f {
 }
 ```
 
-Supply one standalone function named `shade`. HEME passes the sampled color
+Supply a fragment function named `shade`. HEME passes the sampled color
 (including lighting for meshes) and normalized UV. Additional float arguments
 (`f32`, `vec2f`, `vec3f`, `vec4f`) become material fields. Components default
 to 1 and retain their values by shader, argument name and component index.
@@ -150,6 +150,22 @@ Use the link button next to any scalar or vector component to follow a numeric
 node field. For animation, select **Timer.Elapsed** to read playback seconds.
 Pause holds the value and Step advances playback. Double-click a linked
 field to unlink it at the current value. See the [animated sprite example](<examples/03. Tidal Opal/README.md>).
+
+On Metal and WebGPU a sprite or nine-slice material can also move its
+corners before rasterization. Add the following function alongside the
+example above to snap each corner to a two-pixel grid.
+
+```wgsl
+fn deform(position: vec2f, uv: vec2f, gain: vec3f, strength: f32) -> vec2f {
+    return mix(position, round(position * 0.5) * 2.0, strength);
+}
+```
+
+The position and return value are in scene pixels. UV runs from zero to
+one on each quad. Match the types and order of the extra arguments to
+`shade`. Only `shade` can use `sampleSlot` and `objectUV`. Use position
+for shared edges of a nine-slice so neighboring corners move together.
+Mesh intersections and post-processing passes skip this stage.
 
 Material tint and opacity apply to the result. The editor saves WGSL and
 parameter values with the project. Global bindings and user-defined helper
@@ -1362,6 +1378,14 @@ to launch. Move with WASD, aim with the mouse and hold left click to fire.
 Five gun kills charge a screen-clearing pulse on Space.
 This example combines Lua gameplay, a WGSL ripple shader, and Text nodes for
 the HUD. It requires Metal or WebGPU.
+
+## Last Fare
+
+[Last Fare](<examples/14. Last Fare/README.md>) is a three-crossing slot game
+with a project-local Blood gameplay module. Build the module first with
+`./heme module "examples/14. Last Fare/game"`. The game uses the Audio module,
+a texture atlas and a WGSL vertex stage on Metal and WebGPU. Press Space to
+spin and 1–3 to hold up to two reels.
 
 ## Runtime inspection and observation
 

@@ -1,0 +1,49 @@
+# Last Fare
+
+Earn passage across three stretches of the Styx. Each crossing gives you eight
+pulls to pay 22, 30, then 38 coins. A pair pays 5 and a triple pays 18. Every
+star adds 2, including stars in a match. Your purse resets at each pier.
+
+Press **Space**, click the lever or press **Spin**. After a pull, press
+**1**, **2**, or **3** or click the corresponding reel to hold it. The cyan
+buttons show your holds. You can lock up to two reels until you release them.
+Keep a pair for guaranteed income, or keep individual stars for a chance at
+a bigger payout. Spin again to board after paying or retry after losing.
+
+## Build from the repository root
+
+Use the current checkout with Blood 0.0.30. Build the project-local gameplay
+module before opening the scene for the first time or after changing its source.
+
+```sh
+game='examples/14. Last Fare'
+./heme module "$game/game"
+./heme editor "$game"
+```
+
+Switch the viewport to **Interact**. To export for macOS and WebGPU and run
+the gameplay test, use the following commands.
+
+```sh
+./heme build "$game"
+node "$game/test.mjs"
+```
+
+The module archive lives in `game/build/module/lastfare.hemod`. The player's
+build includes the module runtime. The web export needs a browser with WebGPU
+and WebAssembly JSPI. This game uses GPU shader features on both platforms.
+
+## Inside the scene
+
+- [Fare Machine](game/src/runtime.blood) owns the reels, holds, payout rules,
+  and crossing progression. Its Tick, Click and Key Press connections use
+  ordinary HEME ports and properties. It has no rendering dependencies.
+- The standard Blood Audio module plays the ratchet, brakes, latch and bell
+  when the corresponding event counters increase.
+- The **Styx atlas** texture contains the cabinet, the five symbols, digits,
+  lever and message strips. The **Worn enamel** material uses the **Pier
+  lights** shader on a NineSlice2D. Shared vertices snap to a two-pixel grid,
+  while the fragment stage projects each strip onto a rotating barrel.
+- [Cabinet.wgsl](Cabinet.wgsl) is the readable copy of the shader stored in
+  the resource library. Apply edits through Resources → Pier lights → Edit
+  WGSL. The editor saves changes in the project library.

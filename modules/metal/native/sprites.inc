@@ -164,16 +164,25 @@ float4 paint(float4 color, device const uint *words, uint b, uint mode, float2 u
       }
       return paint(color,words,hit,words[hit+8]&255u,meshUV(words,hit,point),texels,previous);
     }
-struct Vertex { float4 position [[position]]; uint index [[flat]]; };
+float2 deformVertex(float2 position, float2 corner, device const uint *p) {
+    HEME_VERTEX_CALLS;
+    return position;
+}
+struct Vertex { float4 position [[position]]; uint index [[flat]]; float2 local; };
 vertex Vertex sprite_vertex(uint v [[vertex_id]], uint i [[instance_id]],
                             device const uint *words [[buffer(0)]]) {
     device const uint *s = words + 4 + i*12;
     float2 origin = float2(as_type<float>(s[0]), as_type<float>(s[1]));
     float2 extent = float2(s[7], s[8]) * as_type<float>(s[2]);
     float2 corner = float2(v & 1, v >> 1);
-    if (s[10]>=4) return Vertex{float4(corner*2-1,0,1),i};
-    float2 p = (origin + corner*extent) / float2(words[0],words[1]);
-    return Vertex{float4(p.x*2-1, 1-p.y*2, 0, 1), i};
+    if (s[10]>=4) return Vertex{float4(corner*2-1,0,1),i,corner};
+    float2 position = origin + corner*extent;
+    if (s[4] && (s[11]&0x40000000u)) {
+        uint table = words[5+12*words[3]+i];
+        position = deformVertex(position,corner,words+table+1+3*words[table]);
+    }
+    float2 p = position / float2(words[0],words[1]);
+    return Vertex{float4(p.x*2-1, 1-p.y*2, 0, 1), i,corner};
 }
 fragment float4 sprite_fragment(Vertex in [[stage_in]], device const uint *words [[buffer(0)]],
                                 device const uint *texels [[buffer(1)]], texture2d<float,access::read> previous [[texture(0)]], constant float &scale [[buffer(2)]]) {
@@ -190,7 +199,7 @@ fragment float4 sprite_fragment(Vertex in [[stage_in]], device const uint *words
         } else c = previous.read(xy);
         return paint(straight(c),words,4+in.index*12,s[10],pixel/float2(words[0],words[1]),texels,previous);
     }
-    float2 uv = floor((pixel-origin)/as_type<float>(s[2]));
+    float2 uv = floor((s[11]&0x40000000u) ? in.local*float2(s[7],s[8]) : (pixel-origin)/as_type<float>(s[2]));
     if (any(uv < 0.0) || any(uv >= float2(s[7],s[8]))) discard_fragment();
     if (s[11]&0x20000000u) {
         device const uint *meta = words + words[5+12*words[3]+in.index]-8;

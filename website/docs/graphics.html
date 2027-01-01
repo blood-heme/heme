@@ -8,4 +8,10 @@
     return vec4f(color.rgb * gain, color.a);
 }</code></pre>
 <p>Choose the shader on a material. Increase amount from zero to one to darken the bottom of the image. Bind a changing number to animate the falloff. Custom shaders require Metal or WebGPU.</p>
+<h2>Move sprite vertices</h2>
+<p>On Metal and WebGPU, add <code>deform</code> alongside the shader above. Give it the same extra inputs as <code>shade</code>, in the same order. This example snaps each corner to a two-pixel grid at full strength.</p>
+<pre><code>fn deform(position: vec2f, uv: vec2f, amount: f32) -&gt; vec2f {
+    return mix(position, round(position * 0.5) * 2.0, amount);
+}</code></pre>
+<p>Return a position in scene pixels. Each sprite or nine-slice quad supplies its own zero-to-one corner UVs. Use position to keep neighboring edges together. Texture reads belong in the fragment stage. Mesh and post-process draws skip this hook.</p>
 <h2>Render in 3D</h2><p>Connect a Primitive’s Mesh to a Mesh Instance and its Renderable to the Renderer. Assign a material to the instance. Add a Light and connect a Camera to control perspective or orthographic projection.</p>
