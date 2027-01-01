@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 const bytes = await readFile(new URL('../build/web/app.wasm', import.meta.url));
 const html = await readFile(new URL('../build/web/index.html', import.meta.url), 'utf8');
 const embedded = html.match(/<script id="heme-wasm" type="application\/wasm">([A-Za-z0-9+/=]+)<\/script>/);
+assert.doesNotMatch(html, /<(?:button|header|footer|h1)\b|id="status"|ticks ·|<script[^>]+src=/);
 assert.ok(embedded, 'standalone HTML embeds the compiled Blood module');
 assert.deepEqual(Buffer.from(embedded[1], 'base64'), bytes);
 const module = await WebAssembly.compile(bytes);

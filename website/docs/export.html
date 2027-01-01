@@ -4,5 +4,11 @@
 node "examples/13. Ion Wake/test.mjs"</code></pre>
 <p>Append <code>desktop</code> or <code>web</code> to the build command for a single target. Node.js runs the sample’s regression test. The engine itself runs in Blood.</p>
 <h2>Find the output</h2><ul><li>Desktop app — <code>build/project.heme/build/desktop/scene_player.app</code></li><li>Web page — <code>build/project.heme/build/web/index.html</code></li></ul>
-<p>Both paths are relative to the project folder. Test the app with the editor closed. On the web, serve the HTML over HTTPS or localhost, click the canvas to unlock sound and check the renderer in the status line.</p>
-<h2>Check browser support</h2><p>The player uses WebAssembly JSPI. Metal and WebGPU run custom WGSL shaders. The software fallback handles basic built-in shading, but cannot draw the Ion Wake arena. If the page reports CPU, use a browser and device with hardware acceleration and WebGPU enabled.</p>
+<p>Both paths are relative to the project folder. Test the app with the editor closed. On the web, serve the HTML over HTTPS or localhost, click the canvas to unlock sound.</p>
+<h2>Embed one file</h2><p>Copy just <code>index.html</code> from the web output. Rename it to <code>game.html</code> if you like. The game, engine, shaders and assets are inside it. Place this iframe anywhere on an HTTPS page.</p>
+<pre><code>&lt;iframe src="/game.html" title="My game"
+  style="width:100%;aspect-ratio:8/5;border:0"
+  allow="fullscreen; autoplay"&gt;&lt;/iframe&gt;</code></pre>
+<p>For a live example, replace the source with <a href="/demo/">https://heme.jameslandrum.com/demo/</a>. Match the aspect ratio to your stage. The player fits the available space and preserves the scene’s proportions. Click inside to enable keyboard input and audio.</p>
+<p>When both pages have the same origin, call <code>iframe.contentWindow.heme.pause()</code>, <code>resume()</code>, <code>restart()</code> or <code>fullscreen()</code> on the player API. Fullscreen requires a user gesture.</p>
+<h2>Check browser support</h2><p>The player uses WebAssembly JSPI. Metal and WebGPU run custom WGSL shaders. The software fallback handles basic built-in shading, but cannot draw the Ion Wake arena. If the canvas has <code>data-renderer="CPU"</code>, use a browser and device with hardware acceleration and WebGPU enabled.</p>

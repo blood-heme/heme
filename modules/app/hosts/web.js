@@ -1,11 +1,6 @@
 const allocations = new Map();
 const surface = document.querySelector('#surface');
 
-const status = document.querySelector('#status');
-const pauseButton = document.querySelector('#pause');
-const restartButton = document.querySelector('#restart');
-const fullscreenButton = document.querySelector('#fullscreen');
-
 try {
   const embedded = document.querySelector('#heme-wasm');
   const bytes = embedded
@@ -16,7 +11,7 @@ try {
   const anchor = document.createComment("HEME windows");
   surface.replaceWith(anchor);
   const stages = new Map();
-  let paused = false, stop = 0, last = 0, ticks = 0, active = 0, wake;
+  let paused = false, stop = 0, last = 0, active = 0, wake;
   const { instance } = await WebAssembly.instantiate(bytes, { env: {
     heme_metal_shape: new WebAssembly.Suspending(shapeFont),
     heme_next_frame: new WebAssembly.Suspending(nextFrame),
@@ -96,7 +91,7 @@ try {
   document.addEventListener('pointerdown', unlock);
   const specialKeys = { Tab:9, Enter:13, Escape:27, Backspace:127, ArrowUp:63232, ArrowDown:63233, ArrowLeft:63234, ArrowRight:63235 };
   document.addEventListener('keydown', event => {
-    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLButtonElement) return;
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     unlock();
     const code = event.key.length === 1 ? event.key.codePointAt(0) : specialKeys[event.key];
     if (!paused && code !== undefined && stages.has(active)) {
@@ -115,14 +110,16 @@ try {
     for (const s of stages.values()) s.input[4] = Number(document.fullscreenElement === s.canvas);
   });
   addEventListener('pagehide', event => { if (!event.persisted) { stop = -1; wake?.(); } });
-  for (const button of [pauseButton,restartButton,fullscreenButton]) button.disabled = false;
-  pauseButton.onclick = toggle;
-  restartButton.onclick = restart;
-  fullscreenButton.onclick = () => toggleFull(stages.get(active) ?? stages.values().next().value);
+  // Same-origin hosts can supply their own controls without claiming game keys.
+  window.heme = Object.freeze({
+    pause() { if (!paused) toggle(); },
+    resume() { if (paused) toggle(); },
+    restart,
+    fullscreen() { toggleFull(stages.get(active) ?? stages.values().next().value); }
+  });
   do {
-    stop = last = ticks = 0;
+    stop = last = 0;
     paused = false;
-    pauseButton.textContent = 'Pause';
     engine.heme_prepare(handle);
     const texels = await loadAtlas();
     const result = await play(handle,texels,atlas.length);
@@ -165,22 +162,18 @@ try {
   }
   function toggle() {
     paused = !paused;
-    pauseButton.textContent = paused ? 'Resume' : 'Pause';
     if (paused) { sound(0,-1,0); stopEffects(); }
   }
   function restart() { stop = -2; wake?.(); }
   async function nextFrame() {
     do {
-      fullscreenButton.hidden = !stages.size;
-      const mode = [...stages.values()].map(s => s.draw ? 'WebGPU' : 'CPU').join(' + ') || 'Headless';
-      status.textContent = (paused ? 'Paused' : 'Running') + ' · ' + ticks + ' ticks · ' + mode;
       if (stop) return stop;
       const now = await new Promise(resolve => { wake = resolve; requestAnimationFrame(resolve); });
       wake = null;
       if (stop) return stop;
       const delta = last ? Math.min((now-last)/1000,0.25) : 1/60;
       last = now;
-      if (!paused) { ticks++; return delta; }
+      if (!paused) return delta;
     } while (true);
   }
   function toggleFull(s) {
@@ -209,6 +202,7 @@ try {
   async function open(i,w,h,full,cpu) {
     const canvas = surface.cloneNode(false);
     canvas.id = i ? 'surface-' + i : 'surface';
+    canvas.setAttribute('aria-label',document.title || 'Game');
     canvas.width = w;
     canvas.height = h;
     const following = [...stages.keys()].filter(index => index > i).sort((a,b) => a-b)[0];
@@ -222,6 +216,7 @@ try {
       } catch (error) { console.warn(error); s.failed = true; }
       if (s.failed) { close(i); return open(i,w,h,full,true); }
     }
+    canvas.dataset.renderer = s.draw ? 'WebGPU' : 'CPU';
     if (!s.draw) s.ctx = canvas.getContext('2d');
     canvas.ondblclick = () => toggleFull(s);
     canvas.tabIndex = 0;
@@ -299,7 +294,10 @@ try {
     voice.volume.gain.setTargetAtTime(hz ? gain*0.15 : 0,audio.currentTime,0.005);
   }
 } catch (error) {
-  status.textContent = `Could not start: ${error.message}`;
+  const message = document.createElement('p');
+  message.setAttribute('role','alert');
+  message.textContent = error.message;
+  document.body.replaceChildren(message);
   console.error(error);
 }
 

@@ -6,14 +6,17 @@ for (const path of seen) {
   assert.equal(res.status,200,path);
   if (!res.headers.get('content-type').includes('text/html')) { await res.body.cancel(); continue; }
   const html = await res.text();
-  assert.match(html,/<h1>/,path);
   if (path==='/demo/') {
+    assert.doesNotMatch(html,/<(?:header|footer|button|h1)\b|id="status"|ticks ·/);
+    assert.match(res.headers.get('content-security-policy')||'',/frame-ancestors \*/);
     const module = html.match(/<script id="heme-wasm" type="application\/wasm">([^<]+)<\/script>/);
     assert.ok(module);
     assert.ok(WebAssembly.validate(Buffer.from(module[1],'base64')));
     continue;
   }
-  for(const [,ref] of html.matchAll(/(?:href|src|poster)="(\/[^"]*)"/g)) {
+  assert.match(html,/<h1>/,path);
+  assert.match(res.headers.get('content-security-policy')||'',/frame-ancestors 'none'/);
+  for(const [,ref] of html.matchAll(/<[^>]+?\s(?:href|src|poster)="(\/[^"]*)"/g)) {
     const url = new URL(ref,base);
     assert.equal(url.origin,base.origin);
     seen.add(url.pathname);

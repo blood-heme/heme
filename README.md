@@ -234,8 +234,7 @@ can crop a shared texture independently.
 Window nodes expose a bindable Boolean Fullscreen property. Native application
 windows enter or leave macOS fullscreen as it changes; green-button/Escape exits
 update the engine state. In the editor, embedded fullscreen fits the preview
-area without changing the editor window. Browser fullscreen uses the Fullscreen
-button because browsers require a user gesture to enter fullscreen.
+area without changing the editor window. Double-click a game canvas to request fullscreen in the browser.
 
 Inspector inputs use typed descriptors for numbers, vectors, positions, and colors.
 Size groups Width/Height on one row. Position groups X/Y with a Target selector.
@@ -646,7 +645,7 @@ editor window unchanged.
 
 HEME selects a backend at startup. macOS applications and the editor preview
 prefer Metal. Browsers prefer WebGPU when available. Both have a CPU fallback.
-The preview header and browser status show the active backend. Use
+The preview header and the game canvas’s `data-renderer` attribute identify the backend. Use
 `HEME_RENDERER=cpu ./heme run "examples/01. Display Sprite"` for software
 rendering or append `?renderer=cpu` to the browser URL. For the editor, run
 `HEME_RENDERER=cpu build/editor/HEMEEditor.app/Contents/MacOS/HEMEEditor`.
@@ -710,7 +709,10 @@ Each example's outputs are under its own `build/` directory:
 | `workspace/` | Generated, isolated Blood compilation workspace |
 
 Open the app bundle or `web/index.html` directly. On macOS, ⌘P pauses or resumes
-and ⌘R restarts. The web player has pause and restart buttons. Replace an example's `assets/sprite.png` and rebuild to change its image.
+and ⌘R restarts. The standalone web player fills the viewport with the game. Copy only
+`index.html` to your site, rename it freely and [embed it with an iframe](website/docs/export.html).
+Same-origin hosts can call `iframe.contentWindow.heme.pause()`, `resume()`,
+`restart()` or `fullscreen()` on the player API. Replace an example's `assets/sprite.png` and rebuild to change its image.
 
 ## Application code
 
