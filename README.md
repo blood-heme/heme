@@ -7,7 +7,25 @@ outputs to inputs, and call `heme.run()`. HEME owns timer scheduling, event
 delivery, rendering, and the platform loop. An optional Blood UI editor lives
 under `tools/editor`.
 
-## Editor
+## Install with Homebrew
+
+For Apple Silicon on macOS 15 or later, use a current Homebrew and compatible
+Apple Command Line Tools. Review the [source formula](https://github.com/blood-heme/homebrew-tap/blob/main/Formula/heme.rb)
+before granting it trust.
+
+```sh
+brew tap blood-heme/tap
+brew trust --formula blood-heme/tap/heme
+brew install blood-heme/tap/heme
+heme editor
+```
+
+Homebrew builds the editor and CLI locally. The formula downloads a pinned
+Blood compiler and builds the standard modules. Run `heme build PROJECT` to
+export a writable project folder for desktop and web. Quit the editor and run
+`brew update && brew upgrade blood-heme/tap/heme` to upgrade.
+
+## Editor from a checkout
 
 ```sh
 ./heme editor

@@ -7,7 +7,13 @@ for (const path of seen) {
   assert.equal(res.status,200,path);
   if (!res.headers.get('content-type').includes('text/html')) { await res.body.cancel(); continue; }
   const html = await res.text();
+  if (path==='/docs/') {
+    assert.ok(html.includes('id="homebrew"'));
+    assert.ok(html.includes('brew trust --formula blood-heme/tap/heme'));
+    assert.ok(html.includes('brew install blood-heme/tap/heme'));
+  }
   if (path==='/') {
+    assert.ok(html.includes('href="/docs/#homebrew"'));
     assert.match(html,/href="https:\/\/github\.com\/blood-heme\/[^"]+">GitHub</);
     assert.match(html,/class="button" href="[^"]+macOS-arm64\.zip"/);
     assert.match(html,/multimedia engine/i);

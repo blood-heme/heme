@@ -2,9 +2,24 @@
 <h2>Play Ion Wake</h2><p>Use a keyboard and mouse. Click inside the game to start and enable audio. Move with <b>WASD</b>, aim with the mouse and hold the left button to fire. Destroy five drones, then press <b>Space</b> to spend the charge and clear the arena.</p>
 <p>Choose WebGPU for shader effects or <a href="/demo/?renderer=cpu">CPU for software rendering</a>. Both need WebAssembly JS Promise Integration (JSPI). If your browser can’t run it, <a href="/ion.mp4">watch the eight-second clip</a>.</p>
 <h2 id="install">Install the editor</h2>
-<p><a href="__DOWNLOAD__">Download HEME __VERSION__ for macOS</a> on an Apple Silicon Mac running macOS 15 or later. The app is ad hoc signed and unnotarized. macOS may block it from opening.</p>
+<p>Both options require an Apple Silicon Mac running macOS 15 or later. Choose Homebrew for local development and exports, or the ZIP to try the editor.</p>
+<h3 id="homebrew">Homebrew</h3>
+<p>Use a current Homebrew and compatible Apple Command Line Tools. Review <a href="https://github.com/blood-heme/homebrew-tap/blob/main/Formula/heme.rb">the formula</a> before trusting it. The trust command applies only to HEME.</p>
+<pre><code>brew tap blood-heme/tap
+brew trust --formula blood-heme/tap/heme
+brew install blood-heme/tap/heme
+heme editor</code></pre>
+<p>The first install downloads the pinned Blood compiler and builds the editor, CLI and standard modules locally. Homebrew handles LLVM, LLD and Rust. If Homebrew reports outdated Apple tools, update them before retrying.</p>
+<p>Copy the sample to a writable folder so your edits survive upgrades.</p>
+<pre><code>cp -R "$(brew --prefix heme)/libexec/examples/13. Ion Wake" "./Ion Wake"
+heme editor "./Ion Wake"</code></pre>
+<p>Quit the editor before upgrading.</p>
+<pre><code>brew update
+brew upgrade blood-heme/tap/heme</code></pre>
+<h3>Direct download</h3>
+<p><a href="__DOWNLOAD__">Download HEME __VERSION__ for macOS</a>. The app is ad hoc signed and unnotarized. macOS may block it from opening.</p>
 <p>Unzip the archive. Move HEMEEditor.app to Applications and keep the Ion Wake folder somewhere writable. Choose <b>File → Open</b> and select that folder. Only open projects and native modules you trust.</p>
-<p>The download supports editing and running scenes. Desktop and web exports require a development build.</p>
+<p>The ZIP supports editing and running scenes. Use Homebrew or a source checkout for desktop and web exports.</p>
 <h2>Build from source</h2><p>These steps require access to the HEME source checkout. Install Blood, Apple Command Line Tools, Homebrew LLVM 19 and LLD. From the project root, run</p>
 <pre><code>blood toolchain install 0.0.30
 ./heme editor "examples/13. Ion Wake"</code></pre>
