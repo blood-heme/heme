@@ -23,13 +23,6 @@ pub fn particle_description(cell: u64,frame: runtime.Frame) -> schema.Descriptio
     node.extent = .Some(particle_extent)
     node.ports[0].name = "renderable"
     node.ports.push(schema.Port { name: "burst",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(burst_particles) })
-    for prop in mut node.properties {
-        if prop.input.field.key == "texture" {
-            prop.input.field.nullable = true
-            prop.input.field.read = skin_read
-            prop.input.field.write = skin_write
-        }
-    }
     for prop in schema.properties<ParticleSettings>([]) { node.properties.push(prop.clone()) }
     node
 }

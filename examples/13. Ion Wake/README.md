@@ -32,13 +32,16 @@ Click to retry. The best score lasts until you unload the scene.
 - Edit the script and shader in Resources. The project embeds both resources.
   Arena.lua and Wake.wgsl are readable copies of the original sources.
 
-Use Metal or WebGPU for the shader. The CPU renderer cannot draw this arena.
+Metal and WebGPU run Wake.wgsl. The web build below includes Wake.cpu.js,
+a software renderer for the same draw commands, shader uniforms, particles and text.
+Use `?renderer=cpu` in the standalone page or `mount(canvas, {renderer: "cpu"})`
+in the JS module. The CPU path simplifies the lighting and wave equations.
 Enable the bundled Lua module when editing.
 
 From the repository root, run the following commands to build and test.
 
 ```sh
-./heme build "examples/13. Ion Wake"
+HEME_WEB_SOFTWARE_RENDERER="$PWD/examples/13. Ion Wake/Wake.cpu.js" ./heme build "examples/13. Ion Wake"
 node "examples/13. Ion Wake/test.mjs"
 ```
 

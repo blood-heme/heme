@@ -219,7 +219,7 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
     if (!s) return;
     stages.delete(i);
     if (active === i) active = stages.keys().next().value ?? 0;
-    s.draw?.dispose();
+    s.draw?.dispose?.();
     s.events?.abort();
     if (s.canvas !== surface) s.canvas.remove();
     else surface.width = surface.width;
@@ -260,8 +260,12 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
     }
     canvas.dataset.renderer = s.draw ? 'WebGPU' : 'CPU';
     if (!s.draw) {
+      // A software draw-list backend consumes exactly the same frame as WebGPU.
+      // Without one, the runtime rasterizes into the WASM pixel buffer.
       s.ctx = canvas.getContext('2d');
       if (!s.ctx) throw new Error('Canvas context unavailable. Use a fresh canvas.');
+      const softwareRenderer = options.softwareRenderer ?? mountGame.softwareRenderer;
+      if (softwareRenderer) s.draw = softwareRenderer(s.ctx,atlas);
     }
     s.events = new AbortController();
     const listen = (type,fn) => canvas.addEventListener(type,fn,{signal:s.events.signal});
@@ -312,7 +316,7 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
     if (!s) return;
     if (s.draw) {
       try { s.draw(new Uint32Array(engine.memory.buffer,ptr,count)); }
-      catch (error) { console.warn(error); s.failed = true; }
+      catch (error) { if (s.ctx) throw error; console.warn(error); s.failed = true; }
     } else if (count === s.canvas.width*s.canvas.height) {
       const pixels = new Uint8ClampedArray(engine.memory.buffer,ptr,count*4);
       s.ctx.putImageData(new ImageData(pixels,s.canvas.width),0,0);

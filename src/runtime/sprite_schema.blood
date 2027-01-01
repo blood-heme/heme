@@ -34,7 +34,7 @@ priv struct SpriteProperties {
     pub scale: f64
     @schema.Inspect(label: "UV",type_id: "heme.uv_rect",columns: 2)
     pub uv: types.UVRect
-    @schema.Inspect(label: "Texture",type_id: "heme.texture2d")
+    @schema.Inspect(label: "Texture",type_id: "heme.texture2d",slot: 0,nullable: true)
     pub texture: Texture2D
     @schema.Inspect(label: "Material",type_id: "heme.material")
     pub material: Material
@@ -64,7 +64,7 @@ pub fn sprite_description(cell: u64, frame: runtime.Frame) -> schema.Description
             accepts: .Some(accept_sprite_position),members: position_members() },
         schema.Accessor { key: "scale",get: .Some(read_sprite_scale),set: .Some(write_sprite_scale),version: .Some(scale_stamp) },
         schema.Accessor { key: "uv",get: .Some(read_sprite_uv),set: .Some(write_sprite_uv),members: uv },
-        schema.Accessor { key: "texture",get: .Some(read_sprite_texture),set: .Some(write_sprite_texture),related: ["uv"] },
+        schema.Accessor { key: "texture",get: .Some(skin_read),set: .Some(skin_write),related: ["uv"] },
         schema.Accessor { key: "material",get: .Some(read_material),set: .Some(write_material) }])
     properties.push(sampler_property())
     properties.push(sprite_origin_property())
@@ -82,10 +82,11 @@ pub layer SpriteNodes: schema.Constructors needs { schema.Constructors, runtime.
             if candidate.capabilities.lookup("window") == .Some(window) && candidate.capabilities.lookup("renderer") is .Some(pass) { renderer = pass; break }
         }
         let texture = context.preferred("texture")
-        if texture == schema.ROOT { return .Err("Create a Texture in Resources first.") }
         let sprite = Sprite2D.new(Renderer2D.from_cell(renderer, context.frame), Texture2D { cell: texture })
+        let links: Vec<schema.Link> = []
+        if renderer != schema.ROOT { links.push(schema.Link { source: sprite.cell, output: "sprite", target: renderer, input: "renderables" }) }
         .Ok(schema.Blueprint { node: sprite_description(sprite.cell, context.frame_with(sprite.cell, runtime.Session.get(sprite.cell))), initialize: .Some(initialize_sprite),
-            links: [schema.Link { source: sprite.cell, output: "sprite", target: renderer, input: "renderables" }] })
+            links })
     }
 }
 pub fn sprite_coordinate(cell: u64, frame: runtime.Frame) -> types.PositionTarget { Sprite2D { cell }.position_target(frame) }
@@ -94,8 +95,8 @@ pub fn sprite_renderer_access(cell: u64, frame: runtime.Frame) -> u64 { Sprite2D
 pub fn center_sprite(cell: u64, mut frame: runtime.Frame) { let sprite = Sprite2D { cell }; let position = sprite.centered_position(frame); let _ = sprite.set_position(mut frame, position) }
 priv fn initialize_sprite(cell: u64, mut frame: runtime.Frame) {
     let sprite = Sprite2D { cell }
-    let image = frame.cells[sprite.image(frame).cell]
-    sprite.set_scale(mut frame, std.num.max(1u32, 96/std.num.max(image.integers[0], image.integers[1]).to_u32()).to_f64())
+    let scale = sprite.scale(frame)
+    sprite.set_scale(mut frame, scale)
     center_sprite(cell, mut frame)
 }
 priv fn read_sprite_position(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { schema.position_value(Sprite2D { cell }.position(frame)) }
@@ -119,8 +120,6 @@ priv fn accept_sprite_target(cell: u64, _context: u64, frame: runtime.Frame, val
 priv fn offer_coordinate(node: schema.Description, _frame: runtime.Frame) -> Option<schema.Value> { .Some(schema.target_value(.Some(types.PositionTarget { cell: node.capabilities.lookup("coordinate")? }))) }
 priv fn read_sprite_scale(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { schema.number_value(Sprite2D { cell }.scale(frame)) }
 priv fn write_sprite_scale(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool { Sprite2D { cell }.set_scale(mut frame, value.number() ?? return false); true }
-priv fn read_sprite_texture(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { schema.texture_value(Sprite2D { cell }.image(frame)) }
-priv fn write_sprite_texture(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool { let texture = value.decode<schema.TextureValue>() ?? return false; if texture.cell >= frame.cells.len() { return false }; Sprite2D { cell }.set_image(mut frame, Texture2D { cell: texture.cell }); true }
 priv fn read_sprite_uv(cell: u64, _context: u64, frame: runtime.Frame) -> schema.Value { schema.uv_value(Sprite2D { cell }.uv(frame)) }
 priv fn write_sprite_uv(cell: u64, _context: u64, mut frame: runtime.Frame, value: schema.Value) -> bool { Sprite2D { cell }.set_uv(mut frame, schema.value_uv(value) ?? return false) }
 priv fn read_sprite_uv_member(cell: u64, axis: u64, frame: runtime.Frame) -> schema.Value { let uv = Sprite2D { cell }.uv(frame); schema.number_value([uv.u0, uv.v0, uv.u1, uv.v1][axis]) }

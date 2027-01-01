@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 const base = new URL(process.argv[2] || 'http://127.0.0.1:18736/');
 const seen = new Set(['/','/healthz','/sitemap.xml']);
@@ -18,15 +19,13 @@ for (const path of seen) {
     assert.doesNotMatch(html,/<iframe|id="status"|ticks ·/);
     for (const tag of ['header','canvas','footer']) assert.ok(html.includes('<'+tag));
     assert.ok(html.includes('/demo/?renderer=cpu'));
-    for (const file of ['/ion-wake.js','/ion-cpu.js']) {
-      const script = await fetch(new URL(file,base));
-      assert.equal(script.headers.get('access-control-allow-origin'),'*');
-      const source = await script.text();
-      assert.ok(source.includes('export function mount('));
-      const wasm = source.match(/const wasm = "([^"]+)"/);
-      assert.ok(wasm && WebAssembly.validate(Buffer.from(wasm[1],'base64')));
-      if (file === '/ion-cpu.js') await checkSoftwarePlayer(source,Buffer.from(wasm[1],'base64'));
-    }
+    const script = await fetch(new URL('/ion-wake.js',base));
+    assert.equal(script.headers.get('access-control-allow-origin'),'*');
+    const source = await script.text();
+    assert.ok(source.includes('export function mount('));
+    const wasm = source.match(/const wasm = "([^"]+)"/);
+    assert.ok(wasm && WebAssembly.validate(Buffer.from(wasm[1],'base64')));
+    await checkSoftwarePlayer(source,Buffer.from(wasm[1],'base64'));
   }
   assert.match(html,/<h1>/,path);
   assert.match(res.headers.get('content-security-policy')||'',/frame-ancestors 'none'/);
@@ -45,11 +44,17 @@ console.log('Passed',seen.size,'routes and assets, WebAssembly validation, video
 async function checkSoftwarePlayer(source, bytes) {
   const assets = JSON.parse(source.match(/^const assets = (.*)$/m)[1]);
   const texels = JSON.parse(Buffer.from(assets['assets/scene.json'],'base64'));
+  const shader = await readFile(new URL('../examples/13. Ion Wake/Wake.cpu.js',import.meta.url),'utf8');
+  assert.ok(source.includes(shader),'CPU backend bundled in the game');
+  const {default:software} = await import('data:text/javascript,'+encodeURIComponent('export default '+shader));
+  const pixels = new Uint32Array(800*500);
+  const draw = software({canvas:{width:800,height:500},
+    createImageData:()=>({data:pixels}),putImageData(){}},texels);
   const sizes = new Map();
   let tick = 0;
   const frames = [];
   const {instance} = await WebAssembly.instantiate(bytes,{env:{
-    heme_host_run(){}, heme_sound(){}, heme_surface:()=>0,
+    heme_host_run(){}, heme_sound(){}, heme_surface:()=>1,
     heme_host_alloc(size) {
       const ptr = engine.blood_alloc(Number(size),16) >>> 0;
       sizes.set(ptr,Number(size));
@@ -60,15 +65,19 @@ async function checkSoftwarePlayer(source, bytes) {
     heme_control:(_,field)=>field>=5 ? Number(field===105 && tick>=23)
       : [700,250,Number(tick>=21),-1,-1][field],
     heme_present(_,ptr,length) {
-      assert.equal(Number(length),800*500);
       if (![9,22,32].includes(tick)) return;
-      const pixels = new Uint32Array(engine.memory.buffer,Number(ptr),800*500);
+      const words = new Uint32Array(engine.memory.buffer,Number(ptr),Number(length));
+      assert.deepEqual([...words.slice(0,2)],[800,500]);
+      draw(words);
       const arena = pixels.subarray(40*800,460*800);
-      if (tick===9) assert.ok(arena.includes(0xffff64bc),'purple drones visible');
+      if (tick===9) assert.ok(arena.some(c=>(c&255)>220 && ((c>>8)&255)<100),'pink drones visible');
       else {
-        const pilot = arena.indexOf(0xfffffa32);
-        assert.ok(pilot>=0,'cyan pilot visible');
-        frames.push(pilot%800);
+        const table=words[5+12*words[3]];
+        const p=table+3+3*words[table];
+        const uniforms=new Float32Array(words.buffer,words.byteOffset+4*p,119);
+        const x=Math.round(uniforms[1]), y=Math.round(uniforms[2]);
+        assert.ok(pixels.subarray(y*800+x-16,y*800+x+16).some(c=>((c>>8)&255)>200),'pilot visible');
+        frames.push(x);
       }
     }
   }});

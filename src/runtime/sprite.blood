@@ -9,7 +9,9 @@ pub fn Sprite2D.renderer(sprite: Sprite2D, frame: runtime.Frame) -> Renderer2D {
 
 pub fn Sprite2D.scale(sprite: Sprite2D, frame: runtime.Frame) -> f64 {
     if frame.cells[sprite.cell].integers[0] != 0 { return frame.cells[sprite.cell].numbers[4] }
-    sprite_scale(frame.cells[sprite.cell], frame.cells[sprite.effective_image(frame).cell])
+    let index = sprite.effective_image(frame).cell
+    if index >= frame.cells.len() { return 1.0 }
+    sprite_scale(frame.cells[sprite.cell], frame.cells[index])
 }
 
 pub fn Sprite2D.set_scale(sprite: Sprite2D, mut frame: runtime.Frame, value: f64) {
@@ -52,7 +54,11 @@ pub fn Sprite2D.set_position(sprite: Sprite2D, mut frame: runtime.Frame, value: 
 pub fn Sprite2D.centered_position(sprite: Sprite2D, frame: runtime.Frame) -> types.Position {
     let data = frame.cells[sprite.cell]
     let viewport = sprite.renderer(frame).window(frame).size(frame)
-    let image = frame.cells[sprite.effective_image(frame).cell]
+    let index = sprite.effective_image(frame).cell
+    if index >= frame.cells.len() {
+        return types.Position { x: viewport.width.to_f64()/2.0, y: viewport.height.to_f64()/2.0 }
+    }
+    let image = frame.cells[index]
     let scale = sprite_scale(data, image)
     let bounds = sprite.uv(frame).pixels(types.Texture { width: image.integers[0].to_u32(), height: image.integers[1].to_u32() })
     let origin = sprite.origin(frame)

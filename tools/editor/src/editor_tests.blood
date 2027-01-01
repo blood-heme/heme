@@ -408,3 +408,56 @@ test "array slots reorder sprite draws, survive reload and keep one empty row" {
         }
     }
 }
+
+test "Sprite2D can be the first node in a scene without textures" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        provide { BuiltinConstructors, NoFilePicker, BuiltinValueEffects } {
+            let s = State.new()
+            assert s.textures.is_empty()
+            add_node(mut s, SPRITE_NODE)
+            let node = s.nodes[find_node(s.nodes,s.selected)]
+            assert node.kind == SPRITE_NODE
+            let sprite = heme.Sprite2D { cell: node.cell }
+            assert sprite.image(s.preview.graph.frame).cell == ROOT
+            assert sprite.scale(s.preview.graph.frame) == 1.0
+            assert sprite.position(s.preview.graph.frame).x == 320.0
+            assert s.textures.is_empty()
+            let image = FieldRef { node: s.selected, part: .Image }
+            texture_event(mut s,image,"new",text_value(""))
+            apply_pending(mut s)
+            assert s.textures.len() == 1
+            assert sprite.image(s.preview.graph.frame) == s.textures[0].texture
+            texture_event(mut s,image,"select",texture_value(heme.Texture2D { cell: ROOT }))
+            assert sprite.image(s.preview.graph.frame).cell == ROOT
+            assert sprite.scale(s.preview.graph.frame) == 1.0
+        }
+    }
+}
+
+test "wheel input passes through hovered fields and only steps the focused field" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let scene = ui.Scene.open<Msg>(2048,1240.0,780.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+            let x = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
+            let rect = shown_rect(scene,field_id(s,x))
+            let initial = (read_field(s,x) ?? number_value(-1.0)).number() ?? -1.0
+            assert rect.w > 0.0 && initial >= 0.0
+            let px = rect.x+rect.w/2.0
+            let py = rect.y+rect.h/2.0
+            route_test_input(mut scene,mut s,.Wheel { x: px,y: py,dy: -1.0 })
+            assert read_field(s,x) == .Some(number_value(initial))
+            route_test_input(mut scene,mut s,.Down { x: px,y: py })
+            route_test_input(mut scene,mut s,.Up { x: px,y: py })
+            route_test_input(mut scene,mut s,.Wheel { x: px,y: py,dy: -1.0 })
+            assert read_field(s,x) == .Some(number_value(initial+0.1))
+            let y = FieldRef { node: 3, part: .Member { property: 0, member: 1 } }
+            let target = field_id(s,y)
+            route_test_input(mut scene,mut s,.Focus { id: target })
+            route_test_input(mut scene,mut s,.Wheel { x: px,y: py,dy: -1.0 })
+            assert read_field(s,x) == .Some(number_value(initial+0.1))
+        }
+    }
+}

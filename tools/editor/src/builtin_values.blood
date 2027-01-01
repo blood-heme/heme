@@ -18,7 +18,14 @@ pub fn draw_builtin_leaf(s: State, reference: FieldRef, mut v: ui.View<Msg>, st:
     let current = read_field(s, reference) ?? return
     let default_text = if extension_field(s, reference) is .Some(field) { field.current_text(s.nodes[find_node(s.nodes, reference.node)].cell, s.preview.graph.frame) } else { current.text() ?? current.data.clone() }
     let display = if extension_field(s,reference) is .Some(field) { s.catalog.presentation(field) } else { heme.schema.Presentation {} }
-    if display.precision >= 0 && current.number() is .Some(n) { default_text = display_number(n,display.precision) }
+    if current.number() is .Some(n) {
+        if display.precision >= 0 { default_text = display_number(n,display.precision) }
+        else if extension_field(s,reference) is .Some(field) && !field.integer {
+            // Shorten only values that round-trip through a tenths tick, including f32 storage.
+            let tick = std.f64.round(n*10.0)/10.0
+            if tick == n || tick.to_f32().to_f64() == n { default_text = display_number(tick,1) }
+        }
+    }
     let text = s.editor_data.lookup(reference) ?? default_text
     let read_only = if extension_field(s, reference) is .Some(field) { field.read_only } else { false }
     v.row("input", ui.Box { gap: 4.0, align: .Center }) { mut v =>

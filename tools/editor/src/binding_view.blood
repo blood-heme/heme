@@ -35,7 +35,11 @@ pub fn drag_field_label(reference: FieldRef, mut v: ui.View<Msg>) {
 
 pub fn field_input_drag(s: State, reference: FieldRef, mut v: ui.View<Msg>) {
     v.on_input { move event =>
+        if event.kind is .Focus { return .Send(.FieldFocus { reference, active: true }) }
+        if event.kind is .Blur { return .Send(.FieldFocus { reference, active: false }) }
         if event.kind is .Wheel { dy, precise, .. } {
+            let focus = s.value_wheel ?? return .Pass
+            if focus.reference != reference || binding_source(s, reference).is_some() { return .Pass }
             if extension_field(s, reference) is .Some(field) && field.read_only { return .Pass }
             if read_field(s, reference) is .Some(value) && field_editor(s,reference,value.type_id) is .Some(descriptor) && descriptor.wheel.is_some() {
                 return .Send(.WheelValue { reference, dy, precise, mods: event.mods })

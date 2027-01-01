@@ -24,13 +24,6 @@ priv fn slice_extent(cell: u64,frame: runtime.Frame) -> types.Vector2 {
 
 pub fn slice_description(cell: u64,frame: runtime.Frame) -> schema.Description {
     let node = sprite_description(cell,frame)
-    for prop in mut node.properties {
-        if prop.input.field.key == "texture" {
-            prop.input.field.nullable = true
-            prop.input.field.read = skin_read
-            prop.input.field.write = skin_write
-        }
-    }
     node.extent = .Some(slice_extent)
     node.name = "NineSlice2D"
     node.label = "NineSlice2D"

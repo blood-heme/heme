@@ -240,8 +240,8 @@ Inspector inputs use typed descriptors for numbers, vectors, positions, and colo
 Size groups Width/Height on one row. Position groups X/Y with a Target selector.
 World means no target; choosing a coordinate anchor makes the position relative
 to it. Renderer and window relationships are associations, not spatial parents. Arrow Up/Down
-nudges the focused numeric component. Scrolling over a number changes it by its
-step; Shift multiplies the step by ten and Option divides it by ten. Precise
+nudges the focused numeric component. Scrolling changes only the focused numeric field, by
+0.1 for floating-point values or 1 for integers. Precise
 trackpad scrolling accumulates into steps. Click a color swatch to open its picker;
 edits apply live, and Escape or an outside click closes the pop-up.
 

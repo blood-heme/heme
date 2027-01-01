@@ -1,7 +1,7 @@
 namespace heme.build
 
 priv fn build_application(root: str, directory: str, target: str, tools: Toolchain) -> Staged
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { Error } {
     let application = describe(directory)?
     let packages: Vec<Package> = []
     collect(directory, mut packages)?

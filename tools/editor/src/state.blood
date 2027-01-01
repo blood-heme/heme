@@ -9,6 +9,7 @@ pub enum Msg {
     ResourceNew(bool), ResourceZoom(f32), ResourceList(bool), ResourceFilter(Option<u64>),
     ShaderPicker(Option<ResourceRef>), SamplerPanel(SamplerPanel),
     CreateResource(u64), SelectResource(ResourceRef), ResourceEvent { reference: ResourceRef, name: str, data: heme.schema.Value }, ResourceTab(bool),
+    FieldFocus { reference: FieldRef, active: bool },
     Noop, QueueValueEffect { reference: FieldRef, name: str, data: heme.schema.Value }, WheelValue { reference: FieldRef, dy: f32, precise: bool, mods: ui.Mods },
     WriteField { reference: FieldRef, value: heme.schema.Value }, EditorEvent { reference: FieldRef, name: str, data: heme.schema.Value },
     OpenValuePopup { reference: FieldRef, anchor: ui.Rect }, CloseValuePopup,
@@ -265,6 +266,10 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .ResourceEvent { reference, name, data } => resource_event(mut s, reference, name, data),
         .ResourceTab(resources) => { s.monitor.activity = false; s.resource_new = false; s.resource_tab = resources; s.graph_view = false; if !resources { s.resource_selection = .None } },
         .QueueValueEffect { reference, name, data } => s.pending.push(.ValueEffect { reference, name: name.clone(), data: data.clone() }),
+        .FieldFocus { reference, active } => {
+            if active { s.value_wheel = .Some(ValueWheel { reference }) }
+            else if s.value_wheel is .Some(wheel) && wheel.reference == reference { s.value_wheel = .None }
+        },
         .WheelValue { reference, dy, precise, mods } => wheel_value(mut s, reference, dy, precise, mods),
         .WriteField { reference, value } => { if write_field(mut s, reference, value) { s.preview.render() } },
         .EditorEvent { reference, name, data } => value_event(mut s, reference, name, data),

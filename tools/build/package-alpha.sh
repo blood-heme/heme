@@ -2,7 +2,7 @@
 # Run ./heme editor --build first. Package the editor without the developer checkout.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-version=0.1.0-alpha.1
+version=0.1.0-alpha.2
 mkdir -p build/releases
 stage=$(mktemp -d "$PWD/build/releases/stage.XXXXXX")
 folder="$stage/HEME"
@@ -12,12 +12,12 @@ mkdir -p "$folder/Ion Wake/Modules"
 ditto --noextattr --noqtn build/editor/HEMEEditor.app "$app"
 unlink "$app/Contents/Resources/BuilderRoot"
 plutil -replace CFBundleShortVersionString -string 0.1.0 "$app/Contents/Info.plist"
-plutil -replace CFBundleVersion -string 1 "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string 2 "$app/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string 15.0 "$app/Contents/Info.plist"
 for file in "$app/Contents/Resources/Blood/blood" "$app"/Contents/MacOS/* "$app"; do
     codesign --force --sign - "$file"
 done
-for item in project.heme Scenes Resources Arena.lua Wake.wgsl README.md; do
+for item in project.heme Scenes Resources Arena.lua Wake.wgsl Wake.cpu.js README.md; do
     ditto --noextattr --noqtn "examples/13. Ion Wake/$item" "$folder/Ion Wake/$item"
 done
 cat > "$folder/Read Me.txt" <<END

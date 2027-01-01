@@ -8,12 +8,22 @@ test "number wheels accumulate trackpad deltas respect steps and preserve bindin
             let y = FieldRef { node: 3, part: .Member { property: 0, member: 1 } }
             let start = (read_field(s, x) ?? number_value(-1.0)).number() ?? -1.0
             wheel_value(mut s, x, -1.0, false, ui.Mods {})
-            assert read_field(s, x) == .Some(number_value(start+1.0))
+            assert read_field(s,x) == .Some(number_value(start))
+            s.value_wheel = .Some(ValueWheel { reference: x })
+            wheel_value(mut s, x, -1.0, false, ui.Mods {})
+            assert read_field(s, x) == .Some(number_value(start+0.1))
             wheel_value(mut s, x, -12.0, true, ui.Mods {})
-            assert read_field(s, x) == .Some(number_value(start+1.0))
+            assert read_field(s, x) == .Some(number_value(start+0.1))
             wheel_value(mut s, x, -12.0, true, ui.Mods { shift: true })
-            assert read_field(s, x) == .Some(number_value(start+11.0))
+            assert read_field(s, x) == .Some(number_value(start+0.2))
+            for _i in 0..8 { wheel_value(mut s,x,-1.0,false,ui.Mods {}) }
+            assert read_field(s,x) == .Some(number_value(start+1.0))
+            let width = FieldRef { node: 1, part: .Member { property: 0, member: 0 } }
+            s.value_wheel = .Some(ValueWheel { reference: width })
+            wheel_value(mut s,width,-1.0,false,ui.Mods {})
+            assert read_field(s,width) == .Some(number_value(641.0))
             assert bind_field(mut s, x, y)
+            s.value_wheel = .Some(ValueWheel { reference: y })
             wheel_value(mut s, y, 1.0, false, ui.Mods {})
             assert read_field(s, y) == read_field(s, x)
             assert binding_source(s, y) == .Some(x)

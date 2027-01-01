@@ -12,7 +12,7 @@ priv fn asset_bundle(directory: str, prefix: str, mut assets: Map<str, str>) nee
     }
 }
 
-pub fn web(root: str, project: Staged, tools: Toolchain) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+pub fn web(root: str, project: Staged, tools: Toolchain) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
     let output = std.path.join(project.output, "web")
     reset_directory(output)?
     let manifest = "${project.workspace}/packages/${project.package}/package.blood"
@@ -30,6 +30,12 @@ pub fn web(root: str, project: Staged, tools: Toolchain) needs { std.sys.Fs, std
     let script = read_text("$root/modules/app/hosts/webgpu.js")?
     script.push("\n")
     script.push(read_text("$root/modules/app/hosts/web.js")?)
+    // Only include executable host code explicitly selected by the builder.
+    if std.sys.Env.var("HEME_WEB_SOFTWARE_RENDERER") is .Some(path) {
+        script.push("\nmountGame.softwareRenderer = (\n")
+        script.push(read_text(path)?)
+        script.push("\n);\n")
+    }
     write_text("$output/game.js", """
         $script
         const wasm = "$module"
