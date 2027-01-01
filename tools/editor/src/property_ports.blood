@@ -60,9 +60,7 @@ pub fn property_rows(s: State,node: Node) -> Vec<FieldRef> {
         if source && !rows.contains(link.source) { rows.push(link.source) }
         if target && !rows.contains(link.target) { rows.push(link.target) }
     }
-    for link in s.parameter_links {
-        if link.source.node == node.id && restore_field(s,link.source) is .Some(field) && !rows.contains(field) { rows.push(field) }
-    }
+    // Material parameters have no graph endpoint. Pins and Control still reveal their sources.
     if s.reveal_properties == .Some(node.id) {
         for field in node_fields(node) {
             if !rows.contains(field) { rows.push(field) }
@@ -85,7 +83,23 @@ priv fn property_socket(node: Node, row: u64, top: f32, input: bool) -> ui.canva
     ui.canvas.Pt.new(node.x + (if input { 12.0 } else { card_width(node)-12.0 }),top+(row.to_f32()+0.5)*PORT_HEIGHT)
 }
 
+// Each draw or wire hit test shares one projection across cards and wire endpoints.
+pub struct PropertyLayout { pub rows: Vec<Vec<FieldRef>> = [] }
+
+pub fn property_layout(s: State) -> PropertyLayout {
+    let layout = PropertyLayout {}
+    for node in s.nodes {
+        if graph_visible(s,node) { layout.rows.push(property_rows(s,node)) }
+        else { layout.rows.push([]) }
+    }
+    layout
+}
+
 pub fn property_point(s: State, field: FieldRef, input: bool) -> Option<ui.canvas.Pt> {
+    property_layout(s).point(s,field,input)
+}
+
+pub fn PropertyLayout.point(layout: PropertyLayout, s: State, field: FieldRef, input: bool) -> Option<ui.canvas.Pt> {
     if input && !writable(s,field) { return .None }
     let owner = field.node
     while owner != 0 && owner != ROOT {
@@ -93,7 +107,7 @@ pub fn property_point(s: State, field: FieldRef, input: bool) -> Option<ui.canva
         if index == ROOT { return .None }
         let node = s.nodes[index]
         if graph_visible(s,node) {
-            let rows = property_rows(s,node)
+            let rows = layout.rows[index]
             for i in 0..rows.len() {
                 if rows[i] == field { return .Some(property_socket(node,i,property_top(s,node),input)) }
             }
@@ -124,13 +138,14 @@ pub fn hit_property(s: State, point: ui.canvas.Pt) -> Option<PropertySocket> {
     .Some(PropertySocket { field: rows[i], input })
 }
 
-pub fn paint_properties(s: State, node: Node, mut v: ui.View<Msg>) {
-    let rows = property_rows(s,node)
+pub fn paint_properties(s: State, node: Node, rows: Vec<FieldRef>, height: f32, mut v: ui.View<Msg>) {
     let top = property_top(s,node)
     let z = s.camera.zoom
     for i in 0..rows.len() {
         let field = rows[i]
         let start = s.camera.screen(property_socket(node,i,top,true))
+        if start.y+PORT_HEIGHT*z < 0.0 { continue }
+        if start.y-PORT_HEIGHT*z > height { break }
         let end = s.camera.screen(property_socket(node,i,top,false))
         let color: Option<u32> = if extension_field(s,field) is .Some(info) { s.catalog.presentation(info).port_color } else { .None }
         let label = field_name(s,field)

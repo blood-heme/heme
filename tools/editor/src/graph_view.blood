@@ -21,6 +21,7 @@ pub fn graph_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st: St
 }
 
 priv fn graph_canvas(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
+    let layout = property_layout(s)
     let clip = v.style(ui.Style { bg: .Some(ink(0x111113)), clip_children: true })
     v.stack("graph", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: clip }) { mut v =>
         v.canvas("wires", ui.Size { w: width, h: height }) { mut ctx, _time =>
@@ -32,11 +33,11 @@ priv fn graph_canvas(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
             for i in 0..(height/step+1.0).to_u64() { let y = oy+i.to_f32()*step; ctx.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(width, y), grid) }
             let property = Port { name: "", input: false, kind: "", color: 0xb49af9, cell: ROOT }
             for link in s.bindings.links {
-                if property_point(s,link.source,false) is .Some(a) && property_point(s,link.target,true) is .Some(b) {
+                if layout.point(s,link.source,false) is .Some(a) && layout.point(s,link.target,true) is .Some(b) {
                     paint_wire(mut ctx,s,a,b,property,1.6,false)
                 }
             }
-            if s.gesture is .Property { start,cursor } && property_point(s,start.field,start.input) is .Some(origin) {
+            if s.gesture is .Property { start,cursor } && layout.point(s,start.field,start.input) is .Some(origin) {
                 if start.input { paint_wire(mut ctx,s,cursor,origin,property,2.5,false) }
                 else { paint_wire(mut ctx,s,origin,cursor,property,2.5,false) }
             }
@@ -54,9 +55,10 @@ priv fn graph_canvas(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
         v.stack("cards", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             paint_boundaries(s, mut v)
             for expanded in [false,true] {
-                for node in s.nodes {
+                for index in 0..s.nodes.len() {
+                    let node = s.nodes[index]
                     if (s.reveal_properties == .Some(node.id)) != expanded || !graph_visible(s,node) { continue }
-                    v.stack("card-${node.id}",ui.Box { w: .Fill,h: .Fill }) { mut v => paint_card(s,node,mut v) }
+                    v.stack("card-${node.id}",ui.Box { w: .Fill,h: .Fill }) { mut v => paint_card(s,node,layout.rows[index],width,height,mut v) }
                 }
             }
             if s.gesture is .Box { start, cursor } {
@@ -87,18 +89,18 @@ priv fn paint_wire(mut ctx: ui.canvas.Ctx, s: State, from: ui.canvas.Pt, to: ui.
         s.camera.screen(ui.canvas.Pt.new(to.x-bend, to.y)), s.camera.screen(to), ui.canvas.StrokeStyle { ink: ink(port.color), width, dash_period: if implicit { 12.0 } else { 0.0 }, dash_duty: if implicit { 0.55 } else { 1.0 } })
 }
 
-priv fn paint_card(s: State, node: Node, mut v: ui.View<Msg>) {
+priv fn paint_card(s: State, node: Node, rows: Vec<FieldRef>, viewport_w: f32, viewport_h: f32, mut v: ui.View<Msg>) {
     let point = s.camera.screen(ui.canvas.Pt.new(node.x, node.y))
     let zoom = s.camera.zoom
     let width = card_width(node)*zoom
-    let height = card_height(s,node)*zoom
-    if point.x+width < 0.0 || point.y+height < 0.0 { return }
+    let height = card_rows_height(s,node,rows.len())*zoom
+    if point.x > viewport_w || point.y > viewport_h || point.x+width < 0.0 || point.y+height < 0.0 { return }
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: point.x, y: point.y, w: width, h: height }, radius: 7.0*zoom, fill: ink(0x1c1c20), border_w: 1.0, border_color: ink(if s.selection.contains(node.id) { 0xf87171 } else { 0x46464e }) })
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: point.x+1.0, y: point.y+1.0, w: width-2.0, h: TITLE_HEIGHT*zoom-1.0 }, radius: 6.0*zoom, fill: ink(if s.selection.contains(node.id) { 0x442125 } else { 0x2c2c31 }) })
     let font = ui.Font { face: ui.FACE_MEDIUM, explicit_face: true, size_pt: 12.0*zoom }
     let _ = v.paint_text(if node.unavailable { "${node.name} [missing]" } else { node.name.clone() }, ui.PaintText { at: ui.Rect { x: point.x+7.0*zoom, y: point.y+5.0*zoom, w: width-30.0*zoom, h: 16.0*zoom }, color: ink(0xf4f4f5), font })
     let _ = v.paint_text("×", ui.PaintText { at: ui.Rect { x: point.x+width-19.0*zoom, y: point.y+5.0*zoom, w: 16.0*zoom, h: 16.0*zoom }, color: ink(0xd4d4d8), font })
-    paint_properties(s,node,mut v)
+    paint_properties(s,node,rows,viewport_h,mut v)
     for i in 0..node.ports.len() {
         let port = node.ports[i]
         let endpoint = Endpoint { node: node.id, port: i }

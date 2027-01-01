@@ -263,6 +263,13 @@ test "Timer elapsed drives one material vector component across pause step and r
             let target = ParameterTarget { material: selected.key,shader: shader.key,name: "gain",component: 0 }
             let elapsed = FieldRef { node: 5,part: .Value(1) }
             link_parameter(mut s,target,.Some(elapsed))
+            assert property_point(s,elapsed,false).is_none()
+            s.reveal_properties = .Some(elapsed.node)
+            assert property_point(s,elapsed,false).is_some()
+            s.reveal_properties = .None
+            toggle_property(mut s,elapsed)
+            assert property_point(s,elapsed,false).is_some()
+            toggle_property(mut s,elapsed)
             resource_event(mut s,selected,"param-gain-1",text_value("0.6"))
             let restored = State.sprite_example(test_texture())
             let data = std.json.decode<ProjectData>(std.json.encode(snapshot_project(s)))?

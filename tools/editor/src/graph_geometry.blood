@@ -33,7 +33,11 @@ priv fn row_start(s: State, node: Node, index: u64) -> u64 {
 }
 
 pub fn card_height(s: State, node: Node) -> f32 {
-    property_top(s,node)-node.y + property_rows(s,node).len().to_f32()*PORT_HEIGHT + 4.0
+    card_rows_height(s,node,property_rows(s,node).len())
+}
+
+pub fn card_rows_height(s: State,node: Node,count: u64) -> f32 {
+    property_top(s,node)-node.y + count.to_f32()*PORT_HEIGHT + 4.0
 }
 
 pub fn property_top(s: State,node: Node) -> f32 {
@@ -120,9 +124,10 @@ priv fn wire_distance(point: ui.canvas.Pt, a: ui.canvas.Pt, b: ui.canvas.Pt) -> 
 pub fn hit_binding(s: State, point: ui.canvas.Pt) -> Option<FieldRef> {
     let closest = (6.0 / s.camera.zoom) * (6.0 / s.camera.zoom)
     let found: Option<FieldRef> = .None
+    let layout = property_layout(s)
     for link in s.bindings.links {
-        let a = property_point(s,link.source,false) ?? continue
-        let b = property_point(s,link.target,true) ?? continue
+        let a = layout.point(s,link.source,false) ?? continue
+        let b = layout.point(s,link.target,true) ?? continue
         let distance = wire_distance(point,a,b)
         if distance <= closest { closest = distance; found = .Some(link.target) }
     }
