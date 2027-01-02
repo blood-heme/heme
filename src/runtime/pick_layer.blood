@@ -1,0 +1,44 @@
+namespace heme
+
+// Replay only the foreground draw records on demand. This uses the same
+// clipping, origins, glyph layout, patches and particle positions as rendering.
+pub fn Renderer2D.pick_layer(pass: Renderer2D,mut frame: runtime.Frame,width: u64,height: u64,x: f64,y: f64) -> u64 {
+    let cursor = frame.cells[pass.cell].integers[2]
+    if cursor >= frame.cells.len() { return schema.ROOT }
+    let saved = std.mem.take(mut frame.commands)
+    let masks = std.mem.take(mut frame.masks)
+    let recording = frame.recording
+    frame.recording = true
+    let draw = nodes.renderer2d.Renderer2D.new(0,0)
+    let result = schema.ROOT
+    while cursor < frame.cells.len() {
+        let samplers = SamplerPass {}
+        runtime.begin_pass(mut frame.commands,width.to_u32(),height.to_u32(),0)
+        frame.masks.clear()
+        draw_layer(draw,cursor,width,height,mut frame,mut samplers)
+        for i in 0..frame.commands[3].to_u64() {
+            let at = 4+i*runtime.DRAW_WORDS
+            if layer_contains(frame.commands[at..at+runtime.DRAW_WORDS],frame.texels,x,y) {
+                result = cursor
+                break
+            }
+        }
+        cursor = frame.cells[cursor].integers[3]
+    }
+    frame.commands = move saved
+    frame.masks = move masks
+    frame.recording = recording
+    result
+}
+
+priv fn layer_contains(words: [u32],texels: [u32],x: f64,y: f64) -> bool {
+    let scale = std.f32.from_bits(words[2]).to_f64()
+    if scale == 0.0 || words[9] >> 24 == 0 { return false }
+    let u = (x-std.f32.from_bits(words[0]).to_f64())/scale
+    let v = (y-std.f32.from_bits(words[1]).to_f64())/scale
+    if !(u >= 0.0 && v >= 0.0 && u < words[7].to_f64() && v < words[8].to_f64()) { return false }
+    // Procedural shaders, glyphs, patches and external images use quad bounds.
+    if words[10] != 0 || words[11] & 0x20000000 != 0 || words[4] >= 0x80000000 { return true }
+    let index = words[3].to_u64()+(words[6].to_u64()+v.to_u64())*words[4].to_u64()+words[5].to_u64()+u.to_u64()
+    index >= texels.len() || texels[index] >> 24 != 0
+}

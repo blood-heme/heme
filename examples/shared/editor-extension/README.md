@@ -69,10 +69,10 @@ ValueUpload; the host uploads it without knowing the resource type.
 
 The test suite verifies the runtime schema without UI dependencies, generic
 inspection and action invocation without custom controls, and the optional custom
-control/popup. Example 02 exports `heme_module_entry`: the runtime function table
-supplies a Registry, and an optional editor table registers controls using the
-same Catalog API. Both tables contain ordinary Blood callbacks and require the
-same compiler and HEME revision as the host. Libraries stay loaded until exit so
+control/popup. Example 02 exports `heme_module_v1`. The runtime adapter
+submits its local descriptors to a host-owned registration sink. An optional
+editor table registers controls using the same Catalog API. Both tables contain ordinary Blood callbacks and require the
+same compiler and compatible capabilities as the host. Libraries stay loaded until exit so
 existing nodes and bindings retain valid callbacks. Modules belong to projects;
 missing libraries retain read-only node data through saves. Hot replacement and
 unloading are not implemented.

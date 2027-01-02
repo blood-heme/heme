@@ -62,7 +62,7 @@ test "editor draws the tree inspector and routes a tree selection" {
         shell.core.plan_frame()
         assert shell.core.gpu.error.is_none()
         scene.input_with(mut state,
-            .Activate { id: ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-1") },
+            .Activate { id: dock_area_id(0).child("scene").child("nodes").child("node-1") },
             { s, mut v => draw(0, s, mut v) },
             { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
         assert state.selected == 1
@@ -200,7 +200,7 @@ test "delete shortcut leaves text editing alone and removes a focused graph node
         let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
-        let name = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("name").child("input").child("value")
+        let name = dock_area_id(1).child("inspector-scroll").child("properties-${state.selected}").child("name").child("input").child("value")
         scene.input_with(mut state, .Focus { id: name },
             { s, mut v => draw(0, s, mut v) },
             { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
@@ -208,10 +208,10 @@ test "delete shortcut leaves text editing alone and removes a focused graph node
             { s, mut v => draw(0, s, mut v) },
             { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
         assert find_node(state.nodes, 3) != ROOT
-        scene.input_with(mut state, .Activate { id: ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-3") },
+        scene.input_with(mut state, .Activate { id: dock_area_id(0).child("scene").child("nodes").child("node-3") },
             { s, mut v => draw(0, s, mut v) },
             { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
-        scene.input_with(mut state, .Focus { id: ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-3") },
+        scene.input_with(mut state, .Focus { id: dock_area_id(0).child("scene").child("nodes").child("node-3") },
             { s, mut v => draw(0, s, mut v) },
             { mut s, move message, move commands => update(mut s, move message, mut commands); move commands })
         scene.input_with(mut state, .Key { key: .Delete },
@@ -234,7 +234,7 @@ test "typed vectors lay out components together and edit them independently" {
         let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
-        let components = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("property-0").child("members").child("row-0")
+        let components = dock_area_id(1).child("inspector-scroll").child("properties-${state.selected}").child("property-0").child("members").child("row-0")
         let width = shown_rect(scene, components.child("member-0").child("input").child("value"))
         let height = shown_rect(scene, components.child("member-1").child("input").child("value"))
         assert width.w > 50.0 && width.y == height.y && height.x >= width.x+width.w
@@ -251,7 +251,7 @@ test "typed vectors lay out components together and edit them independently" {
         assert state.preview.sprite.position(state.preview.graph.frame).x == 272.0
         scene.invalidate()
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
-        let triple = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("property-$vector").child("members").child("row-0")
+        let triple = dock_area_id(1).child("inspector-scroll").child("properties-${state.selected}").child("property-$vector").child("members").child("row-0")
         let x = shown_rect(scene, triple.child("member-0").child("input").child("value"))
         let y = shown_rect(scene, triple.child("member-1").child("input").child("value"))
         let z_rect = shown_rect(scene, triple.child("member-2").child("input").child("value"))
@@ -276,7 +276,7 @@ test "color swatch opens a popup that blocks node deletion and dismisses by Esca
         let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
-        let swatch = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("property-0").child("input").child("color")
+        let swatch = dock_area_id(1).child("inspector-scroll").child("properties-${state.selected}").child("property-0").child("input").child("color")
         let popup_hex = ui.key("shell").child("color-position").child("color-popup").child("color-value").child("hex")
         assert scene.control(popup_hex).is_none()
         let rect = shown_rect(scene, swatch)
@@ -339,7 +339,7 @@ test "tree modifier clicks and graph marquee retain multiple selected nodes" {
         let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
-        let timer = ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-5")
+        let timer = dock_area_id(0).child("scene").child("nodes").child("node-5")
         let rect = shown_rect(scene, timer)
         for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
             let _ = shell.route_event_with(ui.engine.HostEvent { kind, mods: 1, a: ((rect.x+50.0)*16.0).to_i32(), b: ((rect.y+12.0)*16.0).to_i32(), t_ns: 1000000 }, mut scene, mut state,
@@ -458,6 +458,33 @@ test "wheel input passes through hovered fields and only steps the focused field
             route_test_input(mut scene,mut s,.Focus { id: target })
             route_test_input(mut scene,mut s,.Wheel { x: px,y: py,dy: -1.0 })
             assert read_field(s,x) == .Some(number_value(initial+0.1))
+        }
+    }
+}
+
+test "render settings picker filters by name and applies the original row" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let state = State.sprite_example(test_texture())
+            let index = resource_catalog(state,heme.SETTINGS_VALUE) ?? return
+            create_resource(mut state,index)
+            let reference = FieldRef { node: find_cell(state.nodes,state.preview.renderer.cell),part: .Value(1) }
+            let commands = ui.Cmds.new<Msg>()
+            send(mut state,.OpenValuePopup { reference,anchor: ui.Rect.zero() },mut commands)
+            send(mut state,.PickerQuery("SETT"),mut commands)
+            assert picker_match("Render Settings",state.picker_query)
+            assert !picker_match("Default",state.picker_query)
+            let scene = ui.Scene.open<Msg>(2048,1240.0,780.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = scene.step_with(state,mut shell,ui.OutlineText {}) { s,mut v => draw(0,s,mut v) }
+            let root = ui.key("shell").child("picker-position").child("picker")
+            assert scene.control(root.child("search")).is_some()
+            let rect = shown_rect(scene,root.child("results-SETT").child("row-1"))
+            assert rect.w > 300.0 && rect.y > 180.0
+            route_test_input(mut scene,mut state,.Down { x: rect.x+80.0,y: rect.y+14.0 })
+            route_test_input(mut scene,mut state,.Up { x: rect.x+80.0,y: rect.y+14.0 })
+            assert state.value_popup.is_none()
+            assert (read_field(state,reference) ?? text_value("")).decode<heme.RenderSettings>() == .Some(state.render_settings[0].settings)
         }
     }
 }

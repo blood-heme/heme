@@ -18,7 +18,7 @@ pub const EXAMPLE: str = """
     }
 
     priv fn read(cell: u64, _index: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
-        let n = frame.cells[cell].numbers
+        let n = frame.numbers(cell)
         frame.sdk.num(n[0] + n[1])
     }
     """

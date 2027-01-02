@@ -4,8 +4,12 @@ pub fn draw(_window: u64, s: State, mut v: ui.View<Msg>) {
     let st = styles(mut v)
     v.stack("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         editor_view(s, mut v, st)
+        if s.dock_drag is .Some(drag) && drag.moving { dock_overlay(s,drag,mut v,st) }
         probe_popup(s,mut v,st)
         draw_value_popup(s, mut v, st)
+        if s.navigation.picker is .Some(c) { camera_picker(s,c,mut v,st) }
+        if s.parameter_picker is .Some(target) { parameter_window(s,target,mut v,st) }
+        if s.picker_target is .Some(mode) { resource_picker(s,mode,mut v,st) }
         if s.binding_menu is .Some(menu) { binding_popup(s, menu, mut v, st) }
         if s.transfer is .Some(value) { transfer_preview(s, value, mut v, st) }
         if s.project_settings { project_settings_dialog(s, mut v, st) }
@@ -35,7 +39,7 @@ priv fn sidebar_toggle(right: bool, open: bool, mut v: ui.View<Msg>) {
 priv fn editor_view(s: State, mut v: ui.View<Msg>, st: Styles) {
     let sizes = panel_sizes(s, v.width(), v.height())
     v.col("editor", ui.Box { h: .Fill, style: st.base }) { mut v =>
-        if s.monitor.selected.is_none() {
+        if s.monitor.selected.is_none() && !picker_open(s) {
         v.key(.Delete, ui.Mods {}, .Remove)
         v.key(.Backspace, ui.Mods {}, .Remove)
         v.key(.Char { ch: 103 }, ui.Mods { cmd: true }, .GroupSelection)
@@ -54,39 +58,31 @@ priv fn editor_view(s: State, mut v: ui.View<Msg>, st: Styles) {
             sidebar_toggle(true, s.show_inspector, mut v)
         }
         v.row("workspace", ui.Box { h: .Fill, gap: 0.0, pad: ui.Insets.all(4.0) }) { mut v =>
-            if s.show_scene {
-                v.col("scene", ui.Box { w: .Fixed { pt: sizes.scene }, h: .Fill, style: st.panel, gap: 6.0 }) { mut v =>
-                    let tree = scene_branches(s)
-                    v.row("heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                        if s.scope != 0 { button(mut v, "up", "←", st.button, .OpenGraph { id: s.nodes[find_node(s.nodes, s.scope)].graph, width: sizes.center, height: sizes.graph-56.0 }) }
-                        let title = if s.scope == 0 && s.project.active != 0 { scene_name(s,s.project.active) } else { s.nodes[find_node(s.nodes,s.scope)].name.clone() }
-                        heading(mut v,"name",title)
-                        v.spacer("pad",.Fill,.Fixed { pt: 1.0 })
-                        if tree.live > 0 { v.text("count","${tree.live} live",st.muted) }
-                    }
-                    scene_legend(mut v,st,sizes.scene)
-                    v.scroll("nodes", ui.Box { h: .Fill }) { mut v => watch_rows(s,mut v,st); scene_rows(s, tree, mut v, st) }
-                    v.on_input { move event =>
-                        if event.kind is .Down { button: .Right, .. } { .Send(.OpenContext(GraphMenu { target: .Background, x: event.rect.x+event.x, y: event.rect.y+event.y })) } else { .Pass }
-                    }
-                }
-                divider(mut v, "scene-divider", .Scene)
+            if sizes.scene > 0.0 {
+                dock_tree(s,0,sizes.scene,sizes.body,mut v,st)
+                divider(mut v,"scene-divider",.Scene)
             }
-            v.col("viewport", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-                preview_view(s, mut v, sizes.center-18.0, sizes.preview-42.0, st)
-                if s.graph_view || s.resource_tab || s.monitor.activity { divider(mut v, "preview-divider", .Preview) }
-                dock_tabs(s,sizes.center,mut v,st)
-                if s.monitor.activity { activity_view(s,mut v,st) }
-                if s.resource_tab { resources_view(s, mut v, st) }
-                if s.graph_view { graph_view(s, mut v, sizes.center, sizes.graph, st) }
+            v.col("viewport",ui.Box { w: .Fill,h: .Fill,gap: 0.0 }) { mut v =>
+                if sizes.preview > 0.0 { dock_tree(s,2,sizes.center,sizes.preview,mut v,st) }
+                if sizes.graph > 0.0 && sizes.preview > 0.0 { divider(mut v,"preview-divider",.Preview) }
+                if !area_tabs(s,3).is_empty() { dock_tree(s,3,sizes.center,sizes.graph+GRAPH_TAB_HEIGHT,mut v,st) }
             }
-            if s.show_inspector {
-                divider(mut v, "inspector-divider", .Inspector)
-                v.scroll("inspector-scroll", ui.Box { w: .Fixed { pt: sizes.inspector }, h: .Fill, style: st.panel }) { mut v => inspector(s, mut v, st) }
+            if sizes.inspector > 0.0 {
+                divider(mut v,"inspector-divider",.Inspector)
+                dock_tree(s,1,sizes.inspector,sizes.body,mut v,st)
             }
         }
         status_view(s, mut v, st)
     }
+}
+
+// Resolution scaling controls backing pixels independently of this fit.
+// Keep a uniform scale so pointer coordinates and transform handles agree.
+pub fn preview_scale(window: heme.Window,frame: heme.runtime.Frame,size: heme.types.Texture,width: f32,height: f32) -> f32 {
+    if size.width == 0 || size.height == 0 || width <= 0.0 || height <= 0.0 { return 0.0 }
+    let fit = std.num.min(width/size.width.to_f32(),height/size.height.to_f32())
+    if window.cell == ROOT || window.fullscreen(frame) || window.resolution(frame) != .Fixed { return fit }
+    std.num.min(1.0f32,fit)
 }
 
 priv fn preview_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st: Styles) {
@@ -110,9 +106,15 @@ priv fn preview_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st:
                         if index >= total { break }
                         if show_main && index == 0 { primary_view(s,mut v,w,h,st); continue }
                         let stage = s.surfaces[if show_main { index-1 } else { index }]
-                        let scale = std.num.min(w/stage.size.width.to_f32(),h/stage.size.height.to_f32())
+                        let window = heme.Window.from_cell(stage.window)
+                        let scale = if stage.owner is .Some(i) && i < s.children.list.len() {
+                            preview_scale(window,s.children.list[i].graph.frame,stage.size,w,h)
+                        } else { preview_scale(window,s.preview.graph.frame,stage.size,w,h) }
                         v.col("window-$index",ui.Box { w: .Fill,h: .Fill,style: st.panel,gap: 4.0 }) { mut v =>
-                            v.text_box("title",stage.name,.Fill,.Fixed { pt: 18.0 },st.text)
+                            v.row("heading",ui.Box { align: .Center }) { mut v =>
+                                v.text_box("title",stage.name,.Fill,.Fixed { pt: 18.0 },st.text)
+                                camera_button(s,stage.owner,stage.window,mut v,st)
+                            }
                             v.col("surface",ui.Box { h: .Fill,align: .Center,justify: .Center }) { mut v =>
                                 v.image("pixels",ui.Size { w: stage.size.width.to_f32()*scale,h: stage.size.height.to_f32()*scale },ui.ImageId.external(stage.slot))
                             }
@@ -128,16 +130,16 @@ priv fn preview_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st:
 
 priv fn primary_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st: Styles) {
     let size = s.preview.window.size(s.preview.graph.frame)
-    let fit = std.num.min(width / size.width.to_f32(), height / size.height.to_f32())
-    let scale = if s.preview.window.fullscreen(s.preview.graph.frame) { fit } else { std.num.min(1.0f32, fit) }
+    let scale = preview_scale(s.preview.window,s.preview.graph.frame,size,width,height)
     let window_id = find_cell(s.nodes, s.preview.window.cell)
     let name = if window_id != ROOT { s.nodes[find_node(s.nodes, window_id)].name.clone() } else { "Editor Preview" }
     v.col("preview", ui.Box { w: .Fill,h: .Fill, style: st.panel, gap: 4.0 }) { mut v =>
         v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             let title = v.style(ui.Style { font: ui.Font.sized(14.0,ui.FACE_SEMIBOLD),color: .Some(ui.Theme.dark().text) })
             v.text_box("name",name,.Fill,.Fixed { pt: 18.0 },title)
-            ui.kit.badge(mut v, "backend", if s.preview.graph.frame.recording { s.preview.gpu_name.clone() } else { "CPU" }, .Neutral, .Dark)
-            if width >= 210.0 { v.text("size", "${size.width} × ${size.height}", st.muted) }
+            camera_button(s,.None,s.preview.window.cell,mut v,st)
+            if !s.edit_viewport || width > 420.0 { ui.kit.badge(mut v, "backend", if s.preview.graph.frame.recording { s.preview.gpu_name.clone() } else { "CPU" }, .Neutral, .Dark) }
+            if width >= 360.0 { v.text("size", "${size.width} × ${size.height}", st.muted) }
         }
         v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let surface = ui.Size { w: size.width.to_f32()*scale, h: size.height.to_f32()*scale }
@@ -150,7 +152,7 @@ priv fn primary_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st:
 }
 
 priv fn scene_rows(s: State, tree: Branches, mut v: ui.View<Msg>, st: Styles) {
-    let sizes = panel_sizes(s, v.width(), v.height())
+    let sizes = graph_size(s,v.width(),v.height())
     for node in s.nodes {
         if !graph_visible(s, node) { continue }
         let selected = if s.monitor.selected is .Some(key) { key.index == 0 && key.node == node.id } else { s.selection.contains(node.id) }
@@ -168,7 +170,7 @@ priv fn scene_rows(s: State, tree: Branches, mut v: ui.View<Msg>, st: Styles) {
             match event.kind {
                 .Down { button: .Right, .. } => .Send(.OpenContext(GraphMenu { target: .Node(node.id), x: event.rect.x+event.x, y: event.rect.y+event.y })),
                 .Down { button: .Left, clicks } => {
-                    if node.composite && clicks >= 2 { .Send(.OpenGraph { id: node.id, width: sizes.center, height: sizes.graph-56.0 }) }
+                    if node.composite && clicks >= 2 { .Send(.OpenGraph { id: node.id, width: sizes.w, height: sizes.h }) }
                     else { .Send(.TransferInput { source: .Node(node.id), event: move event }) }
                 },
                 .Move => {
@@ -228,9 +230,9 @@ priv fn inspector(s: State, mut v: ui.View<Msg>, st: Styles) {
         v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             for i in 0..node.actions.len() {
                 let action = node.actions[i]
-                if property_index(node, action.field) is .Some(index) && binding_source(s, FieldRef { node: node.id, part: .Value(index) }).is_some() { continue }
+                let message = node_action_message(s,node,i) ?? continue
                 let kind: ui.kit.ButtonKind = if action.command == "node.delete" { .Danger } else { .Secondary }
-                action_button(mut v, "action-$i", action.label, kind, .InvokeNodeAction(i))
+                action_button(mut v, "action-$i", action.label, kind, move message)
             }
         }
     }
@@ -262,3 +264,63 @@ priv fn inspector(s: State, mut v: ui.View<Msg>, st: Styles) {
     }
     v.end(move group)
 }
+
+pub fn register_builtin_panels(mut catalog: Catalog) {
+    let _ = catalog.register_panel(DockPanel { id: "scene", label: "Scene", area: .Left, draw: draw_scene_panel, initially_open: .Some(initial_scene) })
+    let _ = catalog.register_panel(DockPanel { id: "inspector", label: "Inspector", area: .Right, draw: draw_inspector_panel, initially_open: .Some(initial_inspector) })
+    let _ = catalog.register_panel(DockPanel { id: "viewport", label: "Viewport", area: .Center, draw: draw_viewport_panel, initially_open: .Some(initial_viewport) })
+    let _ = catalog.register_panel(DockPanel { id: "graph", label: "Graph", area: .Bottom, draw: draw_graph_panel, initially_open: .Some(initial_graph) })
+    let _ = catalog.register_panel(DockPanel { id: "resources", label: "Resources", area: .Bottom, draw: draw_resources_panel, initially_open: .Some(initial_resources) })
+    let _ = catalog.register_panel(DockPanel { id: "activity", label: "Activity", area: .Bottom, draw: draw_activity_panel, initially_open: .Some(initial_activity) })
+}
+
+priv fn draw_scene_panel(s: State,mut v: ui.View<Msg>,st: Styles,width: f32,_height: f32) {
+    let sizes = graph_size(s,v.width(),v.height())
+    v.col("scene", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: st.panel, gap: 6.0 }) { mut v =>
+        let tree = scene_branches(s)
+        v.row("heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            if s.scope != 0 { button(mut v, "up", "←", st.button, .OpenGraph { id: s.nodes[find_node(s.nodes, s.scope)].graph, width: sizes.w, height: sizes.h }) }
+            let title = if s.scope == 0 && s.project.active != 0 { scene_name(s,s.project.active) } else { s.nodes[find_node(s.nodes,s.scope)].name.clone() }
+            heading(mut v,"name",title)
+            v.spacer("pad",.Fill,.Fixed { pt: 1.0 })
+            if tree.live > 0 { v.text("count","${tree.live} live",st.muted) }
+        }
+        scene_legend(mut v,st,width)
+        v.scroll("nodes", ui.Box { h: .Fill }) { mut v => watch_rows(s,mut v,st); scene_rows(s, tree, mut v, st) }
+        v.on_input { move event =>
+            if event.kind is .Down { button: .Right, .. } { .Send(.OpenContext(GraphMenu { target: .Background, x: event.rect.x+event.x, y: event.rect.y+event.y })) } else { .Pass }
+        }
+    }
+}
+
+priv fn draw_inspector_panel(s: State,mut v: ui.View<Msg>,st: Styles,_width: f32,_height: f32) {
+    v.scroll("inspector-scroll",ui.Box { w: .Fill,h: .Fill,style: st.panel }) { mut v => inspector(s,mut v,st) }
+}
+
+priv fn draw_viewport_panel(s: State,mut v: ui.View<Msg>,st: Styles,width: f32,height: f32) {
+    preview_view(s,mut v,width-18.0,height-42.0,st)
+}
+
+priv fn draw_graph_panel(s: State,mut v: ui.View<Msg>,st: Styles,width: f32,height: f32) {
+    graph_view(s,mut v,width,height,st)
+}
+
+priv fn draw_resources_panel(s: State,mut v: ui.View<Msg>,st: Styles,_width: f32,_height: f32) {
+    resources_view(s,mut v,st)
+}
+
+priv fn draw_activity_panel(s: State,mut v: ui.View<Msg>,st: Styles,_width: f32,_height: f32) {
+    activity_view(s,mut v,st)
+}
+
+priv fn initial_scene(s: State) -> bool { s.show_scene }
+
+priv fn initial_inspector(s: State) -> bool { s.show_inspector }
+
+priv fn initial_viewport(_s: State) -> bool { true }
+
+priv fn initial_graph(s: State) -> bool { s.graph_view }
+
+priv fn initial_resources(s: State) -> bool { s.resource_tab }
+
+priv fn initial_activity(s: State) -> bool { s.monitor.activity }

@@ -1,6 +1,10 @@
 namespace heme.editor
 
 pub fn draw_bool(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
+    if extension_field(s,reference) is .Some(field) && field.read_only {
+        draw_builtin_leaf(s,reference,mut v,st)
+        return
+    }
     let checked = (read_field(s, reference) ?? return).decode<bool>() ?? return
     v.row("input", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
         if !bound_input(s, reference, "value", "Boolean", 26.0, mut v, st) {

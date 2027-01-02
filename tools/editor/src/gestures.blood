@@ -6,6 +6,7 @@ pub struct Pinch { pub x: f32, pub y: f32, pub factor: f32 }
 
 // Blood UI currently forwards scrolling but has no magnification event.
 pub extern service GestureHost {
+    fn density() -> f64 = "heme_editor_gestures_density"
     fn held(code: u64) -> u64 = "heme_editor_gestures_held"
     fn control_pointer(mut xy: [f32]) -> u64 = "heme_editor_gestures_control_pointer"
     fn effect(pcm: [f32]) = "heme_editor_gestures_effect"
@@ -16,50 +17,70 @@ pub extern service GestureHost {
 }
 
 pub fn pinch_graph(mut s: State, rect: ui.Rect, pinch: Pinch) {
-    if !s.graph_view || s.value_popup.is_some() || s.context.is_some() || !contains(rect, ui.canvas.Pt.new(pinch.x, pinch.y)) { return }
+    if !s.graph_view || picker_open(s) || s.context.is_some() || !contains(rect, ui.canvas.Pt.new(pinch.x, pinch.y)) { return }
     if !std.f32.is_finite(pinch.factor) || pinch.factor <= 0.0 { return }
-    s.gesture = .None
+    set_graph_gesture(mut s,.None)
     s.camera.zoom_at(s.camera.zoom*pinch.factor, ui.canvas.Pt.new(pinch.x-rect.x, pinch.y-rect.y))
 }
 
-pub fn graph_rect(scene: ui.Scene<Msg>) -> ui.Rect {
-    let id = ui.key("shell").child("editor").child("workspace").child("viewport").child("graph-panel").child("graph")
-    dock_rect(scene,id)
+pub fn dock_area_id(area: u64) -> ui.Id {
+    let workspace = ui.key("shell").child("editor").child("workspace")
+    let parent = if area < 2 { workspace } else { workspace.child("viewport") }
+    parent.child("area-$area")
+}
+
+pub fn panel_root(s: State, id: str) -> ui.Id {
+    pane_id(s,panel_area(s,id))
+}
+
+pub fn graph_rect(s: State, scene: ui.Scene<Msg>) -> ui.Rect {
+    if !s.graph_view { return ui.Rect.zero() }
+    dock_rect(scene,panel_root(s,"graph").child("graph-panel").child("graph"))
 }
 
 pub fn pinch_dock(mut s: State, scene: ui.Scene<Msg>, pinch: Pinch) {
-    if s.project_settings || s.binding_menu.is_some() || s.value_popup.is_some() || s.context.is_some() { return }
-    if !s.resource_tab { pinch_graph(mut s,graph_rect(scene),pinch); return }
-    if s.resource_list || !std.f32.is_finite(pinch.factor) || pinch.factor <= 0.0 { return }
-    let dock = ui.key("shell").child("editor").child("workspace").child("viewport").child("resources")
-    if contains(dock_rect(scene,dock),ui.canvas.Pt.new(pinch.x,pinch.y)) {
-        s.resource_zoom = resource_scale(s.resource_zoom*pinch.factor)
+    if s.project_settings || s.binding_menu.is_some() || picker_open(s) || s.context.is_some() { return }
+    if !std.f32.is_finite(pinch.factor) || pinch.factor <= 0.0 { return }
+    if zoom_view(mut s,scene,pinch.x,pinch.y,pinch.factor.to_f64()) { return }
+    if s.resource_tab && !s.resource_list {
+        let dock = panel_root(s,"resources").child("resources")
+        if presented_rect(scene,dock) is .Some(rect) && contains(rect,ui.canvas.Pt.new(pinch.x,pinch.y)) {
+            s.resource_zoom = resource_scale(s.resource_zoom*pinch.factor)
+            return
+        }
+    }
+    if s.graph_view {
+        let rect = graph_rect(s,scene)
+        pinch_graph(mut s,rect,pinch)
     }
 }
 
 pub fn dock_rect(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
-    for i in 0..scene.slab.shown.id.len() {
-        if scene.slab.shown.id[i] == id { return scene.slab.shown.presented[i] }
-    }
-    ui.Rect.zero()
+    presented_rect(scene,id) ?? ui.Rect.zero()
 }
 
-priv fn preview_hit(s: State,scene: ui.Scene<Msg>,px: f32,py: f32) -> Option<(Option<u64>,f64,f64)> {
-    let base = ui.key("shell").child("editor").child("workspace").child("viewport")
+pub fn preview_bounds(s: State, scene: ui.Scene<Msg>, i: u64) -> ui.Rect {
+    let base = panel_root(s,"viewport")
     let main = show_primary(s)
     let first: u64 = if main { 1 } else { 0 }
     let total = s.surfaces.len()+first
     let columns: u64 = 1
     while columns*columns < total { columns += 1 }
-    for i in 0..total {
-        let row = if s.surfaces.is_empty() { base } else { base.child("windows").child("row-${i/columns}") }
-        let id = if i < first { row.child("preview").child("stage").child("surface") }
+    let row = if s.surfaces.is_empty() { base } else { base.child("windows").child("row-${i/columns}") }
+    let id = if i < first { row.child("preview").child("stage").child("surface") }
             else { row.child("window-$i").child("surface").child("pixels") }
-        let rect = dock_rect(scene,id)
+    dock_rect(scene,id)
+}
+
+pub fn preview_hit(s: State,scene: ui.Scene<Msg>,px: f32,py: f32) -> Option<(Option<u64>,f64,f64,u64)> {
+    let first: u64 = if show_primary(s) { 1 } else { 0 }
+    let total = s.surfaces.len()+first
+    for i in 0..total {
+        let rect = preview_bounds(s, scene, i)
         if rect.w <= 0.0 || rect.h <= 0.0 || !contains(rect,ui.canvas.Pt.new(px,py)) { continue }
         let size = if i < first { s.preview.window.size(s.preview.graph.frame) } else { s.surfaces[i-first].size }
         let owner: Option<u64> = if i < first { .None } else { s.surfaces[i-first].owner }
-        return .Some((owner,((px-rect.x)/rect.w).to_f64()*size.width.to_f64(),((py-rect.y)/rect.h).to_f64()*size.height.to_f64()))
+        return .Some((owner,((px-rect.x)/rect.w).to_f64()*size.width.to_f64(),((py-rect.y)/rect.h).to_f64()*size.height.to_f64(),if i < first { ROOT } else { i-first }))
     }
     .None
 }

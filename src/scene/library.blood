@@ -1,5 +1,15 @@
 namespace heme.scene
 
+pub const FOLDER_FORMAT: u64 = 2
+pub const SCENE_FORMAT: u64 = 1
+pub const SCENE_RUNTIME: u64 = 1
+
+pub fn version_error(version: u64,runtime: u64) -> Option<str> {
+    if version != SCENE_FORMAT { return .Some("Unsupported project version $version. Expected $SCENE_FORMAT.") }
+    if runtime != SCENE_RUNTIME { return .Some("Unsupported project runtime $runtime. Expected $SCENE_RUNTIME.") }
+    .None
+}
+
 // Stable resource IDs keep file paths independent of user-editable names.
 // Commit the manifest last, leaving the previous generation intact on failure.
 @derive(std.Json)
@@ -22,7 +32,7 @@ pub fn Library.find(library: Library, id: u64) -> Option<u64> {
 }
 
 pub fn Library.valid(library: Library) -> bool {
-    if library.format != 1 || library.find(library.startup).is_none() { return false }
+    if (library.format != 1 && library.format != FOLDER_FORMAT) || library.find(library.startup).is_none() { return false }
     let ids = Set.new<u64>()
     for entry in library.entries {
         if entry.id == 0 || !ids.insert(entry.id) { return false }

@@ -130,7 +130,14 @@ static BOOL Quit, Restart, Paused;
 static double Last;
 static unsigned Ticks, Presentations;
 static NSMutableDictionary<NSNumber *,NSWindow *> *Windows;
-@interface SpriteView : NSView <NSWindowDelegate>
+@interface SpriteView : NSView <NSWindowDelegate> {
+@public
+    float pick[8];
+    BOOL hasPick, tracking;
+    double metrics[5], started, gpuTotal, lastFrame;
+    NSUInteger frames, samples;
+    double renderScale;
+}
 @property(nonatomic) NSInteger full;
 @property(nonatomic,strong) NSMutableArray<NSNumber *> *keys;
 @property(nonatomic,strong) NSMutableSet<NSNumber *> *held;
@@ -177,13 +184,48 @@ static NSMutableDictionary<NSNumber *,NSWindow *> *Windows;
     CGFloat w = _stageWidth*scale, h = _stageHeight*scale;
     return NSMakeRect(NSMidX(bounds)-w/2, NSMidY(bounds)-h/2, w, h);
 }
+- (void)recordFrame:(double)gpu {
+    @synchronized(self) {
+        if (!tracking) return;
+        double now=CACurrentMediaTime();
+        if (!started || now-lastFrame>1.5) {
+            started=lastFrame=now; frames=samples=0; gpuTotal=0;
+            return;
+        }
+        lastFrame=now;
+        frames++;
+        if (gpu>0) { gpuTotal+=gpu; samples++; }
+        if (now-started<1) return;
+        metrics[0]=frames/(now-started);
+        metrics[1]=1000/metrics[0];
+        metrics[2]=samples ? gpuTotal/samples : 0;
+        started=now; frames=samples=0; gpuTotal=0;
+    }
+}
+- (void)updateRaster {
+    CGSize size=CGSizeMake(_stageWidth,_stageHeight);
+    if (_renderer && renderScale>0 && self.window && !NSIsEmptyRect(self.stageRect)) {
+        NSRect physical=[self convertRectToBacking:self.stageRect];
+        double ratio=MIN(physical.size.width/_stageWidth,physical.size.height/_stageHeight)*renderScale;
+        ratio=MIN(ratio,16384.0/MAX(_stageWidth,_stageHeight));
+        size=CGSizeMake(MAX(1,round(_stageWidth*ratio)),MAX(1,round(_stageHeight*ratio)));
+    }
+    if (_surface && !CGSizeEqualToSize(_surface.drawableSize,size)) _surface.drawableSize=size;
+    if (tracking && (metrics[3]!=size.width || metrics[4]!=size.height)) {
+        @synchronized(self) {
+            metrics[0]=metrics[1]=metrics[2]=started=0;
+            metrics[3]=size.width; metrics[4]=size.height;
+        }
+    }
+}
+- (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self updateRaster]; }
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
     if (_surface) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         _surface.frame = self.stageRect;
-        _surface.drawableSize = CGSizeMake(_stageWidth,_stageHeight);
+        [self updateRaster];
         [CATransaction commit];
     } else { self.needsDisplay = YES; }
 }
@@ -264,7 +306,7 @@ void heme_sound(uint32_t index,double hz,double gain,const float *pcm,uint64_t l
     }
 }
 
-uint32_t heme_surface(uint32_t i,uint32_t w,uint32_t h,uint32_t fullscreen) {
+uint32_t heme_surface(uint32_t i,uint32_t w,uint32_t h,uint32_t fullscreen,double scale,uint32_t track) {
     @autoreleasepool {
         NSWindow *window = Windows[@(i)];
         SpriteView *view = (SpriteView *)window.contentView;
@@ -290,6 +332,20 @@ uint32_t heme_surface(uint32_t i,uint32_t w,uint32_t h,uint32_t fullscreen) {
             window.delegate = view;
             [window makeFirstResponder:view];
         }
+        if (view->tracking != !!track || view->renderScale!=scale) {
+            @synchronized(view) {
+                view->tracking=!!track;
+                view->renderScale=scale;
+                view->started=0;
+                memset(view->metrics,0,sizeof(view->metrics));
+            }
+            view.renderer.completed=nil;
+            if (track) {
+                __weak SpriteView *weakView=view;
+                view.renderer.completed=^(double gpu){ [weakView recordFrame:gpu]; };
+            }
+            [view updateRaster];
+        }
         if (view.full < 0 && !view.switching && !!fullscreen != !!(window.styleMask & NSWindowStyleMaskFullScreen)) {
             view.switching = YES;
             [window toggleFullScreen:nil];
@@ -302,8 +358,16 @@ double heme_control(uint32_t i,uint32_t field) {
     @autoreleasepool {
         NSWindow *window = Windows[@(i)];
         SpriteView *view = (SpriteView *)window.contentView;
+        if (field>=0x50000000 && field<0x50000005) {
+            if (!view) return 0;
+            @synchronized(view) { return view->metrics[field-0x50000000]; }
+        }
         if (field == 4) { double full = view.full; view.full = -1; return full; }
         if (!window.isKeyWindow) return -1;
+        if (field >= 0x40000000 && field <= 0x40000008) {
+            if (field == 0x40000000) return view->hasPick;
+            return view->pick[field-0x40000001];
+        }
         if (field >= 5) return field == 5 ? view.held.count > 0 : [view.held containsObject:@(field-5)];
         // Consume one transition per simulation step, including fast down/up pairs.
         if (field == 3) {
@@ -322,6 +386,7 @@ double heme_control(uint32_t i,uint32_t field) {
         }
         NSPoint p = [view convertPoint:edge ? edge.locationInWindow : window.mouseLocationOutsideOfEventStream fromView:nil];
         NSPoint point = [view stagePoint:p];
+        if (!field) view->hasPick=[view.renderer pickX:point.x y:point.y result:view->pick];
         return field ? point.y : point.x;
     }
 }
@@ -355,6 +420,7 @@ void heme_present(uint32_t i,const uint32_t *words,size_t count) {
             }
         } else if (view && count == view.stageWidth*view.stageHeight) {
             memcpy(view.pixels,words,count*4);
+            if (view->tracking) [view recordFrame:0];
             if (SmokeWindow) view.sampled = YES;
             view.needsDisplay = YES;
         }

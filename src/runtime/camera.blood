@@ -76,7 +76,7 @@ priv fn camera_number(cell: u64, i: u64, mut frame: runtime.Frame, value: schema
     object_write(cell,i,mut frame,value)
 }
 
-@derive(Copy)
+@derive(Copy,Eq)
 pub struct View3D {
     pub x: f64
     pub y: f64

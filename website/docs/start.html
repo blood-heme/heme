@@ -11,7 +11,7 @@ brew install blood-heme/tap/heme
 heme editor</code></pre>
 <p>The first install downloads the pinned Blood compiler and builds the editor, CLI and standard modules locally. Homebrew handles LLVM, LLD and Rust. If Homebrew reports outdated Apple tools, update them before retrying.</p>
 <p>Copy the sample to a writable folder so your edits survive upgrades.</p>
-<pre><code>cp -R "$(brew --prefix heme)/libexec/examples/13. Ion Wake" "./Ion Wake"
+<pre><code>cp -R "$(brew --prefix heme)/libexec/examples/"*". Ion Wake" "./Ion Wake"
 heme editor "./Ion Wake"</code></pre>
 <p>Quit the editor before upgrading.</p>
 <pre><code>brew update
@@ -22,7 +22,7 @@ brew upgrade blood-heme/tap/heme</code></pre>
 <p>The ZIP supports editing and running scenes. Use Homebrew or a source checkout for desktop and web exports.</p>
 <h2>Build from source</h2><p>These steps require access to the HEME source checkout. Install Blood, Apple Command Line Tools, Homebrew LLVM 19 and LLD. From the project root, run</p>
 <pre><code>blood toolchain install 0.0.30
-./heme editor "examples/13. Ion Wake"</code></pre>
+./heme editor "examples/G01. Ion Wake"</code></pre>
 <p>Choose <b>Interact</b> to send input to the game. Switch to <b>Edit</b> to select objects. The Scene panel lists authored fixtures and live instances. Select a node to see its properties in the inspector.</p>
 <img src="/editor.png" alt="Ion Wake in the editor with the Scene panel on the left and inspector on the right">
 <h2>Build a first scene</h2><ol>

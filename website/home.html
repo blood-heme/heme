@@ -7,16 +7,15 @@
 <p>A multimedia engine built in <a href="https://blood-lang.org/">Blood</a>. Combine graphics, sound and input with visual nodes or code. Run the same scene on <a href="/docs/export/">desktop and web</a>.</p>
 <div class="actions"><a class="button" href="__DOWNLOAD__">↓ Download for macOS</a><a class="textlink" href="/docs/#homebrew">Install with Homebrew</a><a class="textlink" href="/docs/">Get started →</a></div>
 <p class="release">__VERSION__ · Apple Silicon · macOS 15+ · 136 MB<br>Ad hoc signed, unnotarized. <a href="/docs/#install">Installation and limits</a></p>
-<figure><div class="monitor"><canvas width="800" height="500" aria-label="Ion Wake" aria-describedby="controls"></canvas></div>
-<figcaption id="controls"><span><b>Ion Wake</b> · Click to launch · WASD · Mouse · Space</span><a href="/demo/">Open full page ↗</a></figcaption>
-</figure></section>
+__LAKE__
+</section>
 <section id="engine" class="wrap section">
 <div class="eyebrow">01 &nbsp; / &nbsp; The engine</div>
 <h2>Follow a frame.</h2>
 <div class="pipeline">
-<a href="/docs/graph/"><small>01 &nbsp; Event</small><h3>Timer</h3><p>Send a tick. Move the ship and update the game state.</p><code>tick → render</code></a>
-<a href="/docs/graphics/"><small>02 &nbsp; Render</small><h3>Renderer</h3><p>Draw sprites, meshes and particles using the scene’s materials.</p><code>rendered → present</code></a>
-<a href="/docs/scenes/"><small>03 &nbsp; Output</small><h3>Window</h3><p>Show the frame in an editor preview or a game window.</p><code>800 × 500</code></a></div></section>
+<a href="/docs/graph/"><small>01 &nbsp; Event</small><h3>Timer</h3><p>Advance the lake’s clock and sample the waves at each end of the boat.</p><code>tick → render</code></a>
+<a href="/docs/graphics/"><small>02 &nbsp; Render</small><h3>Renderer</h3><p>Shade the mountains, water and reflected light with a WGSL material.</p><code>rendered → present</code></a>
+<a href="/docs/scenes/"><small>03 &nbsp; Output</small><h3>Window</h3><p>Show the frame in the editor, a desktop window or a browser canvas.</p><code>1280 × 720</code></a></div></section>
 <section class="wrap section tour">
 <a href="/editor.png"><img src="/editor.png" alt="Ion Wake running in the HEME editor with its live scene hierarchy and inspector" loading="lazy"></a>
 <div><div class="eyebrow">02 &nbsp; / &nbsp; Editor</div><h2>Inside Ion Wake.</h2>

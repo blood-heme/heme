@@ -22,12 +22,17 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
     let script_build = ScriptBuild {}
     let alive = true
     let title = ""
+    let stages: Vec<u64> = []
     let metal = if std.sys.Env.var("HEME_RENDERER") == .Some("cpu") { 0u64 } else { heme.metal.Host.open() }
     defer heme.metal.Host.close(metal)
     let inspector = if metal != 0 { heme.metal.Host.open() } else { 0u64 }
+    let status: u8 = 0
     defer heme.metal.Host.close(inspector)
     let accelerated = metal != 0
+    let picker_visible = false
     let smoke = std.sys.Env.var("HEME_SMOKE_PREVIEW") == .Some("1")
+    let layout_file = if !smoke && std.sys.Env.var("HOME") is .Some(home) { "$home/Library/Application Support/HEME/layout.json" } else { "" }
+    let layout = DockStorage.open(mut state,layout_file)
     let samples: u64 = 0
     let installed_menu = std.bytes.Bytes.new()
     loop {
@@ -49,9 +54,9 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
         let xy = [0.0f32; 2]
         let pointer = GestureHost.control_pointer(mut xy)
         let control = pointer == 3
-        if control { reveal_at(mut state,graph_rect(scene),ui.canvas.Pt.new(xy[0],xy[1]),true) }
-        else { state.reveal_properties = .None }
-        update_probe(mut state,graph_rect(scene),ui.canvas.Pt.new(xy[0],xy[1]),pointer != 0)
+        let graph_bounds = graph_rect(state,scene)
+        if control { reveal_at(mut state,graph_bounds,ui.canvas.Pt.new(xy[0],xy[1]),true) }
+        else { reveal_graph_fields(mut state,.None) }
         apply_drop(mut state, scene)
         apply_pending(mut state)
         if std.mem.take(mut state.edit_shader) is .Some(id) { edit_wgsl(mut state,id) }
@@ -62,6 +67,7 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
         let wire = menu.encode_bytes()
         if wire.view_of() != installed_menu.view_of() { let _ = MenuHost.install(wire); installed_menu = wire.clone() }
         apply_field_bindings(mut state)
+
         let pinch_count = GestureHost.poll(mut pinches)
         for i in 0..pinch_count { pinch_dock(mut state, scene, pinches[i]) }
         let focused = state.preview_keys && !state.edit_viewport
@@ -76,6 +82,7 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
         let now = ui.WindowHost.now_ns()
         let delta = if now > previous { (now - previous).to_f64() / 1000000000.0 } else { 0.0 }
         previous = now
+        fly_view(mut state,delta)
         provide { heme.metal.Fonts } {
             if state.fonts.is_empty() {
                 let _ = advance_playback(mut state,delta)
@@ -92,6 +99,7 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
             }
         }
         apply_field_bindings(mut state)
+
         for node in state.nodes {
             if node.cell >= state.preview.graph.frame.cells.len() { continue }
             let cell = state.preview.graph.frame.cells[node.cell]
@@ -113,12 +121,29 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
         for item in mut state.children.list { preview_audio(mut item.graph.frame,state.preview.playing && item.loaded) }
         if !state.preview.playing { GestureHost.effect([]) }
         GestureHost.tone(ROOT,0.0,0.0)
+        sync_view(mut state)
         prepare_surfaces(mut state)
         prepare_value_views(mut state)
         sync_tool(mut state)
         present_tool(mut state,scene,mut window,mut surface_owner)
+        while stages.len() > state.surfaces.len() {
+            let handle = stages.pop() ?? break
+            heme.metal.Host.close(handle)
+        }
         for preview in std.mem.take(mut state.shader_previews) {
-            let texture = heme.metal.Host.render(inspector,preview.commands,state.preview.graph.frame.texels)
+            let handle = inspector
+            for j in 0..state.surfaces.len() {
+                if state.surfaces[j].slot.raw != preview.slot.raw { continue }
+                while stages.len() <= j { stages.push(heme.metal.Host.open()) }
+                handle = stages[j]
+                heme.metal.Host.navigation(handle,navigation_values(state,state.surfaces[j].owner,state.surfaces[j].window,state.surfaces[j].size))
+                let bounds = preview_bounds(state, scene, j + (if show_primary(state) { 1u64 } else { 0u64 }))
+                let cell = state.surfaces[j].window
+                if state.surfaces[j].owner is .Some(owner) {
+                    configure_preview(handle, bounds, cell, mut state.children.list[owner].graph.frame)
+                } else { configure_preview(handle, bounds, cell, mut state.preview.graph.frame) }
+            }
+            let texture = heme.metal.Host.render(handle,preview.commands,state.preview.graph.frame.texels)
             if texture == 0 || !window.bind_external(preview.slot,.MetalTexture,texture,true) { state.report(.Error,"Shader preview failed.") }
         }
         for upload in std.mem.take(mut state.value_uploads) {
@@ -133,6 +158,10 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
                 checker_height = size.height
             }
             if accelerated {
+                let bounds = preview_bounds(state, scene, 0)
+                let cell = state.preview.window.cell
+                heme.metal.Host.navigation(metal,navigation_values(state,.None,cell,size))
+                configure_preview(metal, bounds, cell, mut state.preview.graph.frame)
                 let texture = heme.metal.Host.render(metal, state.preview.graph.frame.commands, state.preview.graph.frame.texels)
                 if texture == 0 || !window.bind_external(PREVIEW_SLOT, .MetalTexture, texture, true) {
                     accelerated = false
@@ -145,20 +174,46 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
             state.preview.dirty = false
         }
         scene.invalidate()
+        let _ = prepare_wire_routes(mut state)
+        update_probe(mut state,graph_bounds,ui.canvas.Pt.new(xy[0],xy[1]),pointer != 0)
         let kind = scene.step_host_with(state, mut window) { s, mut v => draw(0, s, mut v) }
         let _ = window.present(mut scene, kind, false)
+        if picker_open(state) && !picker_visible {
+            let id = ui.key("shell").child("picker-position").child("picker").child("search")
+            if scene.control(id).is_none() { id = ui.key("shell").child("texture-position").child("texture-popup").child("search") }
+            if scene.control(id).is_some() {
+                scene.input_with(mut state,.Focus { id },
+                    { s,mut v => draw(0,s,mut v) },
+                    { mut s,move message,move commands => update(mut s,move message,mut commands); move commands })
+            }
+        }
+        picker_visible = picker_open(state)
         if smoke {
-            if !accelerated || state.preview.graph.frame.commands.len() < 4 || window.core.gpu.error.is_some() { return 3 }
+            if !accelerated || state.preview.graph.frame.commands.len() < 4 || window.core.gpu.error.is_some() { status = 3; break }
             samples += 1
             if samples == 20 {
                 std.sys.Stdio.eprintln("Metal preview smoke passed: $samples frames with external texture binding")
-                return 0
+                break
             }
         }
         let count = window.poll_window(16, mut events, mut scene, ui.OutlineText {})
         for i in 0..count {
             if events[i].kind == ui.engine.EV_QUIT { if confirm_project_change(mut state) { alive = false; break } else { continue } }
+            if !state.edit_viewport && !picker_open(state) && !state.project_settings && events[i].input(0.0,0.0) is .Some(input) {
+                stage_pick(mut state,scene,input,metal,stages)
+            }
             if !route_editor_event(window, events[i], mut scene, mut state) { if confirm_project_change(mut state) { alive = false; break } }
+            if state.navigation.pending is .Some(point) {
+                state.navigation.pending = .None
+                let handle = if point.3 == ROOT { metal } else if point.3 < stages.len() { stages[point.3] } else { 0u64 }
+                let sample = Vec.filled(8,0.0f32)
+                if !accelerated || handle == 0 || heme.metal.Host.pick(handle,point.1,point.2,mut sample) == 0 { sample.clear() }
+                let target = camera_target(state,point.3)
+                let c = edit_camera(state,point.0,target.0).transform()
+                let mx = target.1.width.to_f64()*0.5
+                let my = target.1.height.to_f64()*0.5
+                edit_pick(mut state,point.0,target.0,mx+(point.1-mx-c.x)/c.zoom,my+(point.2-my-c.y)/c.zoom,sample)
+            }
         }
         let cmds = ui.Cmds.new<Msg>()
         for _ in 0..32 {
@@ -166,9 +221,11 @@ pub fn desktop(mut state: State) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
             if command == 0 { break }
             if !state.project_settings && menu.is_enabled(command) && menu.take(command) is .Some(message) { update(mut state, move message, mut cmds) }
         }
+        layout.update(mut state, now, !alive)
         if !alive { break }
     }
-    0
+    for handle in stages { heme.metal.Host.close(handle) }
+    status
 }
 
 priv fn checker_pixels(width: u32, height: u32) -> Vec<u8> {
@@ -196,4 +253,45 @@ priv fn update_keys(mut frame: heme.runtime.Frame,focused: bool) needs { Gesture
 priv fn preview_audio(mut frame: heme.runtime.Frame,playing: bool) needs { GestureHost } {
     if playing { for samples in frame.sounds { GestureHost.effect(samples) } }
     frame.sounds.clear()
+}
+
+priv fn stage_pick(mut state: State,scene: ui.Scene<Msg>,input: ui.Input,metal: u64,stages: [u64]) needs { heme.metal.Host } {
+    let hit: Option<(Option<u64>,f64,f64,u64)> = match input {
+        .Down { x,y,.. } | .Up { x,y,.. } | .Move { x,y } => preview_hit(state,scene,x,y),
+        .Cancel => .None,
+        _ => return
+    }
+    let down: f64 = if input is .Down { .. } { 1.0 } else if input is .Up { .. } || input is .Cancel { 0.0 } else { -1.0 }
+    let .Some(point) = hit else {
+        if down <= 0.0 {
+            heme.pick_surface(mut state.preview.graph.frame,ROOT,-1.0,-1.0,down,[])
+            for child in mut state.children.list { if child.loaded { heme.pick_surface(mut child.graph.frame,ROOT,-1.0,-1.0,down,[]) } }
+        }
+        return
+    }
+    let handle = if point.3 == ROOT { metal } else if point.3 < stages.len() { stages[point.3] } else { 0u64 }
+    let window = if point.3 == ROOT { state.preview.window.cell } else { state.surfaces[point.3].window }
+    let sample = Vec.filled(8,0.0f32)
+    if handle == 0 || heme.metal.Host.pick(handle,point.1,point.2,mut sample) == 0 { sample.clear() }
+    if point.0 is .Some(i) {
+        if i < state.children.list.len() && state.children.list[i].loaded {
+            heme.pick_surface(mut state.children.list[i].graph.frame,window,point.1,point.2,down,sample)
+        }
+    } else { heme.pick_surface(mut state.preview.graph.frame,window,point.1,point.2,down,sample) }
+}
+
+priv fn configure_preview(handle: u64, bounds: ui.Rect, cell: u64, mut frame: heme.runtime.Frame) needs { heme.metal.Host, GestureHost } {
+    let samples: Vec<f64> = []
+    let scale = 0.0
+    if cell < frame.cells.len() {
+        let window = heme.Window.from_cell(cell)
+        scale = match window.resolution(frame) {
+            .Fixed => 0.0,
+            .Display => GestureHost.density(),
+            .Scaled => GestureHost.density()*window.render_scale(frame)
+        }
+        if frame.index(cell,5) != 0 { samples = Vec.filled(5,0.0) }
+    }
+    heme.metal.Host.preview(handle,bounds.w.to_f64()*scale,bounds.h.to_f64()*scale,mut samples)
+    for i in 0..samples.len() { frame.set_number(cell,8+i,samples[i]) }
 }

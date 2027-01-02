@@ -2,6 +2,11 @@ namespace heme.editor
 
 pub fn read_project(path: str) -> Result<ProjectData, str> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return .Err("Cannot open project."), std.Malformed {} => return .Err("Project is not valid UTF-8.") }
+    if heme.modules.project_header(text)? { return .Err("Select a standalone project file.") }
+    decode_project(text)
+}
+
+pub fn decode_project(text: str) -> Result<ProjectData,str> {
     let data = std.json.decode<ProjectData>(text) ?? return .Err("Project is not valid HEME JSON.")
     if validate_project(data) is .Some(error) { return .Err(error.clone()) }
     if upgrade_geometry(mut data) is .Some(error) { return .Err(error.clone()) }
@@ -56,6 +61,8 @@ pub fn perform_project_command(mut state: State, command: ProjectCommand) needs 
             next.building = state.building
             next.sdk_ready = state.sdk_ready
             next.globals = state.globals.clone()
+            next.panels = state.panels
+            next.docks = state.docks.clone()
             refresh_project_modules(mut next)
             unload_editor_scene(mut state)
             state = move next

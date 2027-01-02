@@ -14,6 +14,7 @@ pub struct Association {
 }
 
 pub struct Port {
+    pub expose_unconnected: bool = true
     pub surface: bool = false
     pub label: str = ""
     pub name: str
@@ -50,6 +51,7 @@ pub fn connect(mut s: State, from: Endpoint, to: Endpoint, render_preview: bool 
         disconnect(mut s,target)
         s.edges.push(Edge { source,target })
         s.project.dirty = true
+        invalidate_wire_routes(mut s)
         refresh_composites(mut s)
         return
     }
@@ -71,6 +73,7 @@ pub fn connect(mut s: State, from: Endpoint, to: Endpoint, render_preview: bool 
     s.edges.push(Edge { source, target })
     s.project.dirty = true
     if render_preview { s.preview.render() }
+    invalidate_wire_routes(mut s)
     refresh_composites(mut s)
 }
 
@@ -95,6 +98,7 @@ pub fn disconnect_edge(mut s: State, edge: Edge) {
     s.edges = [e for e in s.edges if !(e.source == edge.source && e.target == edge.target)]
     s.project.dirty = true
     s.preview.render()
+    invalidate_wire_routes(mut s)
     refresh_composites(mut s)
 }
 

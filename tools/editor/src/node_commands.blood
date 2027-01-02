@@ -6,3 +6,20 @@ pub fn run_node_command(mut s: State, command: str) {
     else if command == "graph.open" { open_graph(mut s, s.selected, 700.0, 400.0) }
     else if command == "graph.ungroup" { ungroup(mut s, s.selected) }
 }
+
+// Resolve navigation before dispatch. Opening a resource is not a field
+// write, so it must not detach a binding or create an undo checkpoint.
+pub fn node_action_message(s: State,node: Node,i: u64) -> Option<Msg> {
+    if node.unavailable || i >= node.actions.len() { return .None }
+    let action = node.actions[i]
+    if action.command == "scene.edit" {
+        let index = property_index(node,action.field)?
+        let value = read_field(s,FieldRef { node: node.id,part: .Value(index) })?
+        if value.type_id != heme.scene.VALUE { return .None }
+        let id = value.decode<u64>()?
+        if id == 0 || id == s.project.active || s.project.library.find(id).is_none() { return .None }
+        return .Some(.ProjectRequest(.LoadScene(id)))
+    }
+    if property_index(node,action.field) is .Some(index) && binding_source(s,FieldRef { node: node.id,part: .Value(index) }).is_some() { return .None }
+    .Some(.InvokeNodeAction(i))
+}

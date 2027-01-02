@@ -175,3 +175,30 @@ test "global defaults merge with legacy paths and remember removals across app m
         assert read_globals(file,"/second") is .Ok(restored) && restored.modules.len() == 3
     }
 }
+
+test "a future project cannot replace a running document or fall back to standalone decoding" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let s = State.sprite_example(test_texture())
+        assert save_folder(mut s,"/current")
+        let file = "/current/project.heme"
+        let folder = std.json.decode<Folder>(std.sys.Fs.read_text(file)?)?
+        assert folder.library.format == heme.scene.FOLDER_FORMAT
+        assert folder.editor_version == heme.modules.EDITOR_VERSION
+        assert read_document(file) is .Ok(_)
+        folder.editor_version = "99.0.0"
+        std.sys.write_text("/future.heme",std.json.encode(folder))?
+        assert read_document("/future.heme") is .Err(reason) && reason.contains("99.0.0")
+        s.nodes[1].name = "Keep me"
+        s.project.dirty = true
+        open_document(mut s,"/future.heme")
+        assert s.project.path == .Some(file.clone()) && s.project.dirty && s.nodes[1].name == "Keep me"
+        let future = std.json.encode(folder)
+        std.sys.write_text(file,future)?
+        assert !save_folder(mut s,"/current")
+        assert std.sys.Fs.read_text(file)? == future
+        folder.library.format = 1
+        folder.editor_version = ""
+        std.sys.write_text(file,std.json.encode(folder))?
+        assert read_document(file) is .Err(_)
+    }
+}

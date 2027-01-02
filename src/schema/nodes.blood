@@ -13,6 +13,7 @@ pub struct Adapter {
     pub copy: fn(u64,heme.runtime.Frame,u64,mut heme.runtime.Frame)
 }
 pub struct Port {
+    pub expose_unconnected: bool = true
     pub clock: bool = false
     pub surface: bool = false
     pub label: str = ""
@@ -63,12 +64,13 @@ pub struct Blueprint {
     pub initialize: Option<fn(u64, mut heme.runtime.Frame)> = .None
     pub links: Vec<Link> = []
 }
+@repr(C)
 pub struct Context {
+    pub frame: heme.runtime.Frame
     pub arena: u64 = 0
     pub selected: u64 = ROOT
     pub nodes: Vec<Description> = []
     pub defaults: Map<str, u64> = Map.new()
-    pub frame: heme.runtime.Frame
 }
 
 pub service Constructors { fn create(kind: str, context: Context) -> Result<Blueprint, str> }

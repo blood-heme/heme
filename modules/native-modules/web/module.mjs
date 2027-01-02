@@ -1,15 +1,25 @@
 // Browser and Node host for a module bundle's portable WebAssembly interface.
+export const ENGINE_VERSION = '0.1.0';
 export async function loadModule(manifest, loadBytes) {
   if (manifest.version !== 2) throw new Error('Expected HEME archive format 2. Rebuild the .hemod.');
   const release = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([\w-]+(?:\.[\w-]+)*))?(?:\+[\w-]+(?:\.[\w-]+)*)?$/;
   for (const version of [manifest.module_version, manifest.engine_version]) {
     const match = typeof version === 'string' && release.exec(version);
-    if (!match || version.includes('_') || match[4]?.split('.').some(id => /^0\d+$/.test(id))) {
+    if (!match || version.includes('_') || match[1]?.split('.').some(id => /^0\d+$/.test(id))) {
       throw new Error('Invalid HEME module or engine version');
     }
   }
   if (!manifest.id?.trim() || !Array.isArray(manifest.targets)) throw new Error('Invalid HEME manifest');
-  const target = manifest.targets.find(target => target.name === 'wasm32');
+  // The host engine release is stable, so equal-core prereleases qualify.
+  const host = ENGINE_VERSION.split('.').map(BigInt);
+  const required = manifest.engine_version.split(/[-+]/, 1)[0].split('.').map(BigInt);
+  for (let i = 0; i < host.length; i++) {
+    if (required[i] > host[i]) throw new Error('Requires HEME engine ' + manifest.engine_version);
+    if (required[i] < host[i]) break;
+  }
+  const targets = manifest.targets.filter(target => target.name === 'wasm32');
+  if (targets.length > 1) throw new Error('Duplicate WebAssembly target');
+  const [target] = targets;
   if (!target) throw new Error('This module has no WebAssembly target');
   if (target.api !== 1) throw new Error('Unsupported WebAssembly module API. Expected 1.');
   const { instance } = await WebAssembly.instantiate(await loadBytes(target.file), {});

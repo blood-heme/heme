@@ -1,14 +1,94 @@
 namespace heme.modules
 
-// Native Blood ABI: bump whenever the schema or runtime layout changes.
-// Modules and hosts must use Blood 0.0.30 and the same HEME revision.
-pub const ABI: u64 = 0x48454d4500300025
+// Stable discovery IDs, mirrored in native/heme_v1.h.
+pub const ABI: u64 = 0x48454d4500020001
 
 @derive(Copy)
-pub struct Exports { pub register: fn(heme.sdk.Api) -> heme.schema.Registry }
+pub struct Exports { pub bind: fn(mut Registration) }
 
-pub fn publish(address: u64, size: u64, abi: u64, exports: Exports) -> u32 needs { std.Unsafe } {
-    if address == 0 || abi != ABI || size != std.mem.size_of<Exports>() { return 0 }
-    std.ffi.MutPtr.from_raw<Exports>(address).write(exports)
-    1
+@derive(Copy)
+pub struct Capability {
+    pub id: u64
+    pub major: u64 = 1
+    pub minor: u64 = 0
+    pub bytes: u64
+}
+
+pub fn picking_capability() -> Capability { Capability { id: 10,bytes: std.mem.size_of<heme.sdk.Picking>() } }
+pub fn render_capability() -> Capability { Capability { id: 11,bytes: std.mem.size_of<heme.sdk.Rectangles>() } }
+pub fn scripts_capability() -> Capability { Capability { id: 12,bytes: std.mem.size_of<heme.sdk.Scripts>() } }
+pub fn scene_capability() -> Capability { Capability { id: 14,bytes: std.mem.size_of<heme.sdk.SceneAccess>() } }
+pub fn audio_capability() -> Capability { Capability { id: 13,bytes: std.mem.size_of<heme.sdk.AudioAccess>() } }
+
+// The first field of a borrowed frame or construction context is its
+// dispatch table. The host can change everything following that table.
+priv fn bridge() -> Vec<Capability> {
+    [Capability { id: 1,major: 30,bytes: std.mem.size_of<heme.sdk.Api>() },
+     Capability { id: 2,bytes: std.mem.size_of<Exports>() },
+     Capability { id: 3,bytes: std.mem.size_of<heme.schema.NodeType>() },
+     Capability { id: 4,bytes: std.mem.size_of<heme.schema.Type>() },
+     Capability { id: 5,bytes: std.mem.size_of<heme.sdk.Slots>() },
+     Capability { id: 6,bytes: std.mem.size_of<heme.runtime.Cell>() },
+     Capability { id: 7,bytes: std.mem.size_of<heme.schema.Port>() },
+     Capability { id: 30,bytes: std.mem.size_of<heme.schema.Description>() },
+     Capability { id: 31,bytes: std.mem.size_of<heme.schema.Blueprint>() },
+     Capability { id: 33,bytes: std.mem.size_of<heme.schema.Field>() },
+     Capability { id: 34,bytes: std.mem.size_of<heme.schema.Input>() },
+     Capability { id: 35,bytes: std.mem.size_of<heme.schema.Value>() },
+     Capability { id: 36,bytes: std.mem.size_of<heme.schema.Action>() },
+     Capability { id: 37,bytes: std.mem.size_of<heme.runtime.Job>() }]
+}
+
+pub fn host_capabilities() -> Vec<u64> {
+    let caps = bridge()
+    caps.push(picking_capability())
+    caps.push(render_capability())
+    caps.push(scripts_capability())
+    caps.push(audio_capability())
+    caps.push(scene_capability())
+    let words: Vec<u64> = []
+    for cap in caps {
+        words.push(cap.id)
+        words.push(cap.major)
+        words.push(cap.minor)
+        words.push(cap.bytes)
+    }
+    words
+}
+
+pub fn supports(words: [u64], need: Capability) -> bool {
+    if words.len() % 4 != 0 { return false }
+    let i: u64 = 0
+    while i < words.len() {
+        if words[i] == need.id && words[i+1] == need.major && words[i+2] >= need.minor && words[i+3] == need.bytes { return true }
+        i += 4
+    }
+    false
+}
+
+pub fn output(address: u64,size: u64,capacity: u64,required: [Capability]) -> u64 needs { std.Unsafe } {
+    if address == 0 || size < 16 || (size-16) % 32 != 0 { return 0 }
+    if heme.runtime.read<u64>(address+8) < capacity { return 0 }
+    let words: Vec<u64> = []
+    let offset: u64 = 16
+    while offset < size {
+        words.push(heme.runtime.read<u64>(address+offset))
+        offset += 8
+    }
+    for cap in bridge() { if !supports(words,cap) { return 0 } }
+    for cap in required { if !supports(words,cap) { return 0 } }
+    heme.runtime.read<u64>(address)
+}
+
+pub fn publish_with(address: u64,size: u64,abi: u64,required: [Capability],exports: Exports) -> u32 needs { std.Unsafe } {
+    if abi != ABI { return 0 }
+    let bytes = std.mem.size_of<Exports>()
+    let target = output(address,size,bytes,required)
+    if target == 0 { return 0 }
+    heme.runtime.write<Exports>(target,exports)
+    bytes.to_u32()
+}
+
+pub fn publish(address: u64,size: u64,abi: u64,exports: Exports) -> u32 needs { std.Unsafe } {
+    publish_with(address,size,abi,[],exports)
 }

@@ -2,7 +2,7 @@
 pub extern service Display {
     fn raster(source: [u32],text: [u8],px: u32,mut output: [u32]) -> u64 = "heme_metal_shape"
     fn next_frame() -> f64 = "heme_next_frame"
-    fn configure(index: u32,width: u32,height: u32,fullscreen: u32) -> u32 = "heme_surface"
+    fn configure(index: u32,width: u32,height: u32,fullscreen: u32,scale: f64,tracking: u32) -> u32 = "heme_surface"
     fn control(index: u32,field: u32) -> f64 = "heme_control"
     fn present(index: u32,words: [u32]) = "heme_present"
     fn sound(index: u32,hz: f64,gain: f64,pcm: [f32]) = "heme_sound"
@@ -33,7 +33,15 @@ priv fn configure_outputs(mut frame: heme.runtime.Frame,base: u64) needs { Displ
         let index = (base+i).to_u32()
         let cell = frame.outputs[i].cell
         let data = frame.cells[cell]
-        let mode = Display.configure(index,data.integers[0].to_u32(),data.integers[1].to_u32(),data.integers[3].to_u32())
+        let scale = if data.integers[4] == 2 { heme.Window.from_cell(cell).render_scale(frame) }
+            else if data.integers[4] == 1 { 1.0 } else { 0.0 }
+        let tracking = data.integers[5].to_u32()
+        let mode = Display.configure(index,data.integers[0].to_u32(),data.integers[1].to_u32(),data.integers[3].to_u32(),scale,tracking)
+        if tracking != 0 {
+            for channel in 0..5 {
+                frame.cells[cell].numbers[8+channel] = Display.control(index,0x50000000+channel.to_u32())
+            }
+        }
         frame.outputs[i].recording = mode != 0
         frame.outputs[i].ready = false
         let full = Display.control(index,4)
@@ -43,6 +51,13 @@ priv fn configure_outputs(mut frame: heme.runtime.Frame,base: u64) needs { Displ
         if x < 0.0 { continue }
         let controls = [x,Display.control(index,1),Display.control(index,2),Display.control(index,3)]
         frame.outputs[i].controls = .Some(controls)
+        if (frame.cells.any { data => data.integers[15] == heme.POINTER3_TAG }) {
+            let sample: Vec<f32> = []
+            if mode != 0 && Display.control(index,0x40000000) > 0.0 {
+                for channel in 0..8 { sample.push(Display.control(index,0x40000001+channel.to_u32()).to_f32()) }
+            }
+            heme.pick_surface(mut frame,cell,x,controls[1],controls[2],sample)
+        }
         heme.surface_input(mut frame,cell,controls[0],controls[1],controls[2],controls[3])
     }
 }
@@ -50,7 +65,7 @@ priv fn configure_outputs(mut frame: heme.runtime.Frame,base: u64) needs { Displ
 priv fn flush_outputs(frame: heme.runtime.Frame,base: u64,loaded: bool,voice: u32) -> u32 needs { Display } {
     for i in 0..frame.outputs.len() {
         let index = (base+i).to_u32()
-        if !loaded { let _ = Display.configure(index,0,0,0) }
+        if !loaded { let _ = Display.configure(index,0,0,0,0.0,0) }
         else if frame.outputs[i].ready { Display.present(index,frame.outputs[i].data) }
     }
     let next = voice

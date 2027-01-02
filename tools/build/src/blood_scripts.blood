@@ -10,10 +10,10 @@ priv fn adapter(item: heme.script.Asset,i: u64) -> str fails { Error } {
     for j in 0..slots.len()-2 {
         let name = slots[j].name
         let kind = if slots[j].initial.type_id == heme.schema.BOOL_VALUE { "bool" } else { "number" }
-        fields.push("    $name: (get_$kind(frame.cells[base+$j]) ?? return false),\n")
+        fields.push("    $name: (get_$kind(frame.snapshot(base+$j)) ?? return false),\n")
         if slots[j].role == "state" {
             if kind == "number" { checks.push("if !std.f64.is_finite(s.$name) { return false }\n") }
-            writes.push("put_$kind(mut frame.cells[base+$j],s.$name)\n")
+            writes.push("let item$j = frame.snapshot(base+$j)\nput_$kind(mut item$j,s.$name)\nframe.replace_cell(base+$j,item$j)\n")
         }
     }
     """
@@ -21,9 +21,9 @@ priv fn adapter(item: heme.script.Asset,i: u64) -> str fails { Error } {
         ${item.source}
 
         pub fn invoke(source: u64,target: u64,mut frame: heme.runtime.Frame) -> bool {
-            let cell = frame.cells[target].integers[0]
-            let base = frame.cells[cell].integers[1]
-            if base > frame.cells.len() || frame.cells.len()-base < ${slots.len()} { return false }
+            let cell = frame.index(target,0)
+            let base = frame.index(cell,1)
+            if base > frame.cell_count() || frame.cell_count()-base < ${slots.len()} { return false }
             let api = frame.sdk.script()
             let get_number = api.get_number
             let get_bool = api.get_bool
@@ -37,8 +37,11 @@ priv fn adapter(item: heme.script.Asset,i: u64) -> str fails { Error } {
             if !std.f64.is_finite(result) { return false }
             $checks
             $writes
-            frame.cells[cell].revision += 1
-            put_number(mut frame.cells[base+${slots.len()-1}],result)
+            frame.touch(cell)
+            let out = base+${slots.len()-1}
+            let item = frame.snapshot(out)
+            put_number(mut item,result)
+            frame.replace_cell(out,item)
             true
         }
         """
@@ -65,11 +68,16 @@ pub fn generate_scripts(root: str,folder: str,items: [heme.script.Asset],native:
         }
         entry = """
             $controls
-            @export("heme_module_entry")
+            priv fn bind_native(mut sink: heme.modules.Registration) {
+                let local = register(sink.api.local())
+                sink.submit(local)
+            }
+
+            @export("heme_module_v1")
             pub fn entry(address: u64,size: u64,abi: u64) -> u32 {
                 provide { std.Unsafe } {
                     $publish
-                    heme.modules.publish(address,size,abi,heme.modules.Exports { register })
+                    heme.modules.publish_with(address,size,abi,[heme.modules.scripts_capability()],heme.modules.Exports { bind: bind_native })
                 }
             }
 
@@ -131,7 +139,7 @@ pub fn generate_scripts(root: str,folder: str,items: [heme.script.Asset],native:
             }
             priv fn describe(cell: u64,frame: heme.runtime.Frame) -> heme.schema.Description {
                 let fingerprint = frame.sdk.script().fingerprint
-                let id = frame.cells[cell].integers[0]
+                let id = frame.index(cell,0)
                 $cases
                 heme.bloodscript.describe(cell,frame,.None)
             }
@@ -187,7 +195,7 @@ pub fn build_scripts(root: str,folder: str,tools: Toolchain)
     let env: Option<Vec<str>> = .Some(tools.environment.clone())
     let _ = process("blood",["pkg","lock"],work,env,true)?
     native_library(work,"heme_scripts.entry","$work/scripts.dylib",tools)?
-    let info = heme.modules.Bundle { version: heme.modules.FORMAT,id: "heme_scripts",
+    let info = heme.modules.Bundle { blood_version: heme.modules.BLOOD_VERSION,version: heme.modules.FORMAT,id: "heme_scripts",
         module_version: "0.1.0",engine_version: package_version(read_text("$root/package.blood")?,"heme")?,
         editor_abi: if ui { "${heme.modules.UI_ABI}" } else { "" },runtime_api: heme.modules.RUNTIME_API,native_abi: "${heme.modules.ABI}",
         targets: [heme.modules.Target { name: "macos-arm64",file: "scripts.dylib",api: heme.modules.NATIVE_API }] }

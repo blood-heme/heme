@@ -23,7 +23,9 @@ priv fn translate(s: heme.editor.State,n: heme.editor.Node,mut r: heme.editor.To
     let y = if d.handle == "center" || d.handle == "origin" || d.handle == "y" { dy*d.units } else { 0.0 }
     if initial(s,n,"position3d") is .Some(v) && v.vector3() is .Some(p) {
         let z = if d.handle == "z" { -(dx+dy)*0.70710678*d.units } else { 0.0 }
-        put(s,n,mut r,"position3d",heme.schema.vector3_value(heme.types.Vector3 { x: p.x+x,y: p.y+y,z: p.z+z }))
+        let c = heme.editor.edit_camera(s,.None,s.preview.window.cell)
+        let delta = c.transform().rotation().rotate(heme.types.Vector3 { x,y,z },true)
+        put(s,n,mut r,"position3d",heme.schema.vector3_value(heme.types.Vector3 { x: p.x+delta.x,y: p.y+delta.y,z: p.z+delta.z }))
     } else if initial(s,n,"position2d") is .Some(v) {
         if d.handle == "origin" {
             let extent = n.extent ?? return

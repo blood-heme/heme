@@ -37,7 +37,7 @@ pub fn refresh_composites(mut s: State) {
                     if edge.source == endpoint { connected = true; if !in_group(s, edge.target.node, group) { crossing = true } }
                     if edge.target == endpoint { connected = true; if !in_group(s, edge.source.node, group) { crossing = true } }
                 }
-                if crossing || !connected {
+                if crossing || (!connected && node.ports[p].expose_unconnected) {
                     let port = node.ports[p].clone()
                     port.name = "${node.name}.${port.title()}"
                     port.binding = .Some(endpoint)
@@ -76,10 +76,10 @@ pub fn open_graph(mut s: State, id: u64, width: f32, height: f32) {
     s.locations = [location for location in s.locations if location.scope != s.scope]
     s.locations.push(GraphLocation { scope: s.scope, camera: s.camera })
     s.scope = id
-    s.monitor.activity = false; s.graph_view = true; s.resource_tab = false; s.resource_selection = .None
+    show_panel(mut s,"graph",true); s.resource_selection = .None
     s.context = .None
     s.pending_source = .None
-    s.gesture = .None
+    set_graph_gesture(mut s,.None)
     s.show_color = false
     cancel_transfer(mut s)
     s.binding_menu = .None
@@ -109,5 +109,6 @@ pub fn ungroup(mut s: State, id: u64) {
     if s.scope == id { s.scope = group.graph }
     s.nodes = [n.clone() for n in s.nodes if n.id != id]
     select_node(mut s, group.graph)
+    invalidate_wire_routes(mut s)
     refresh_composites(mut s)
 }

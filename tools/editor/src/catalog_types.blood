@@ -1,6 +1,10 @@
 namespace heme.editor
 
+@repr(C)
 pub struct Catalog {
+    pub access: Option<CatalogAccess> = .None
+    pub panel_access: Option<PanelAccess> = .None
+    pub panels: Vec<DockPanel> = []
     pub tools: Vec<ViewportTool> = []
     pub providers: Vec<Provider> = []
     pub nodes: Vec<heme.schema.NodeType> = []

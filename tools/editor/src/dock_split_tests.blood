@@ -1,0 +1,40 @@
+namespace heme.editor
+
+test "nested splits promote the surviving branch without losing its ratio or tab order" {
+    let s = State.new()
+    split_panel(mut s,"viewport",2,.Left)
+    assert s.docks.splits.is_empty()
+    split_panel(mut s,"resources",3,.Right)
+    assert s.docks.splits.len() == 1 && !s.docks.splits[0].vertical
+    assert panel_area(s,"resources") == s.docks.splits[0].second
+    let left = first_leaf(s,3)
+    assert panel_area(s,"graph") == left && valid_leaf(s,left) && !valid_leaf(s,3)
+    split_panel(mut s,"activity",left,.Top)
+    s.docks.splits[1].fraction = 275
+    assert panel_area(s,"activity") == first_leaf(s,3)
+    assert panel_visible(s,"activity") && panel_visible(s,"graph") && panel_visible(s,"resources")
+
+    move_panel(mut s,"resources",2,"viewport")
+    assert s.docks.splits.len() == 1 && s.docks.splits[0].parent == 3
+    assert s.docks.splits[0].fraction == 275 && s.docks.splits[0].vertical
+    assert !valid_leaf(s,left)
+    let graph = panel_area(s,"graph")
+    split_panel(mut s,"activity",graph,.Center)
+    assert s.docks.splits.is_empty() && panel_area(s,"graph") == 3
+    assert panel_visible(s,"activity") && !panel_visible(s,"graph")
+    let tabs = area_tabs(s,3)
+    assert tabs == [panel_index(s,"graph"),panel_index(s,"activity")]
+}
+
+test "unavailable modules keep their split until their last saved tab is removed" {
+    let s = State.new()
+    split_panel(mut s,"resources",0,.Bottom)
+    let reserved = panel_area(s,"resources")
+    s.docks.tabs.push(DockTab { id: "example.hidden",area: reserved,active: false })
+    move_panel(mut s,"resources",3,"")
+    assert valid_leaf(s,reserved) && panel_area(s,"example.hidden") == reserved
+    assert s.docks.splits.len() == 1
+    s.docks.tabs = [tab.clone() for tab in s.docks.tabs if tab.id != "example.hidden"]
+    prune_splits(mut s)
+    assert s.docks.splits.is_empty() && panel_area(s,"scene") == 0
+}

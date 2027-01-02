@@ -1,7 +1,9 @@
 namespace heme.modules
 
 pub fn script_key(items: [heme.script.Asset],kind: str) -> str {
-    let data = "Blood-0.0.30-macos-arm64-$ABI-$UI_ABI-$NATIVE_API-$RUNTIME_API-$kind-v4"
+    let data = "Blood-0.0.30-macos-arm64-$ABI-$UI_ABI-$NATIVE_API-$RUNTIME_API-$kind-v5"
+    // Generated scripts bind to the typed bridge, even when discovery is unchanged.
+    data.push(std.json.encode(host_capabilities()))
     for i in 0..items.len() {
         if items[i].kind == kind { data.push("$i:"); data.push(heme.script.fingerprint(items[i])) }
     }

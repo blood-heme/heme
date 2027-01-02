@@ -1,0 +1,94 @@
+namespace heme
+
+pub fn attach_picker(cell: u64,renderer: u64,mut frame: runtime.Frame) { frame.cells[cell].integers[1] = renderer+1 }
+pub fn detach_picker(cell: u64,_renderer: u64,mut frame: runtime.Frame) { frame.cells[cell].integers[1] = 0 }
+pub fn PointerEvents3D.attach(pointer: PointerEvents3D,renderer: Renderer2D,mut frame: runtime.Frame,mode: PickMode = .GPU) {
+    attach_picker(pointer.cell,renderer.cell,mut frame)
+    frame.cells[pointer.cell].integers[11] = match mode { .GPU => 0, .Mesh => 1, .Bounds => 2, .Collider => 3 }
+}
+
+priv fn pick_read(cell: u64,i: u64,frame: runtime.Frame) -> schema.Value {
+    let d = frame.cells[cell]
+    if i < 16 { return schema.number_value(d.numbers[i]) }
+    if i == 16 { return schema.number_value(d.integers[0].to_f64()) }
+    if i == 17 { return schema.number_value(d.integers[2].to_f64()) }
+    if i == 18 { return schema.number_value(d.integers[10].to_f64()) }
+    if i == 19 { return schema.number_value(if d.integers[0] == 0 { 0.0 } else { 1.0 }) }
+    schema.number_value(((d.integers[5] >> (i-20))&1).to_f64())
+}
+
+pub fn PointerEvents3D.publish(pointer: PointerEvents3D,mut frame: runtime.Frame) -> bool {
+    let d = frame.cells[pointer.cell]
+    let active = d.integers[4] != 0 || d.integers[5] != 0
+    if d.integers[3] == 0 && d.integers[4]&8 == 0 { d.integers[2] = 0 }
+    if d.integers[4]&2 == 0 { d.integers[10] = 0 }
+    d.integers[5] = d.integers[4]; d.integers[4] = 0
+    d.numbers[12] = std.f64.from_bits(d.integers[8]); d.integers[8] = 0
+    d.numbers[13] = std.f64.from_bits(d.integers[9]); d.integers[9] = 0
+    d.numbers[15] = std.f64.from_bits(d.integers[12]); d.integers[12] = 0
+    // Each event output owns an ordinary Tick cell so multiple transitions
+    // in one simulation step do not overwrite one another.
+    let elapsed = std.f64.from_bits(d.integers[13])+frame.delta
+    d.integers[13] = elapsed.to_bits()
+    if active {
+        d.revision += 1
+        for i in 1..POINTER_CELLS {
+            if d.integers[5] & (1 << (i-1)) == 0 { continue }
+            let slot = pointer.cell+i
+            frame.cells[slot].numbers[0] = elapsed
+            frame.cells[slot].numbers[1] = frame.delta
+            frame.cells[slot].integers[0] += 1
+            frame.cells[slot].revision += 1
+        }
+    }
+    frame.cells[pointer.cell] = d
+    active
+}
+
+priv fn publish_pick(_source: u64,cell: u64,mut frame: runtime.Frame) -> bool {
+    let pointer = PointerEvents3D { cell }
+    pointer.publish(mut frame)
+}
+
+priv fn activate_pick(cell: u64,mut frame: runtime.Frame) -> schema.Activation {
+    let mode = frame.cells[cell].integers[11]
+    for i in 1..POINTER_CELLS { frame.cells[cell+i] = runtime.Cell {} }
+    frame.cells[cell] = pointer_state()
+    frame.cells[cell].integers[11] = mode
+    schema.Activation { drivers: [runtime.Job { context: cell,invoke: publish_pick }] }
+}
+
+priv fn pick_mode(cell: u64,_i: u64,frame: runtime.Frame) -> schema.Value { schema.number_value(frame.cells[cell].integers[11].to_f64()) }
+priv fn change_mode(cell: u64,_i: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let n = value.number() ?? return false
+    if !(n >= 0.0 && n <= 3.0) { return false }
+    frame.cells[cell].integers[11] = n.to_u64()
+    frame.cells[cell].revision += 1
+    true
+}
+
+pub fn pointer_description(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    let node = signal_node(cell,POINTER3_NODE,"Pointer Events 3D",[],
+        ["World X","World Y","World Z","Normal X","Normal Y","Normal Z","U","V","Distance","Pick ID","Pointer X","Pointer Y",
+         "Drag X","Drag Y","Clicks","Clicked ID","Object","Capture","Previous","Hover","Enter","Exit","Press","Release","Click","Drag"],pick_read)
+    let mode = schema.Hint { key: "mode",label: "Picking",type_id: schema.NUMBER_VALUE,slot: 0 }.bind(pick_mode,change_mode)
+    mode.choices = ["GPU","Mesh","Bounds","Collider"]
+    node.properties.push(schema.Property { label: "Picking",input: schema.Input { field: mode } })
+    node.activate = .Some(activate_pick)
+    node.ports.push(pick_port(cell))
+    let events = ["entered","exited","pressed","released","clicked","dragged"]
+    for i in 0..events.len() {
+        node.ports.push(schema.Port { name: events[i].clone(),input: false,kind: "heme.tick",type_label: "Tick",
+            cell: cell+1+i,color: 0xc8aa78,expose_unconnected: false })
+    }
+    node
+}
+pub fn make_pointer(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let cell = c.frame.cells.len()
+    let target = scene_renderer(c)
+    let links: Vec<schema.Link> = []
+    if target != schema.ROOT { links.push(schema.Link { source: cell,output: "pointer",target,input: "pointers" }) }
+    let cells = Vec.filled(POINTER_CELLS,runtime.Cell {})
+    cells[0] = pointer_state()
+    .Ok(schema.Blueprint { node: pointer_description(cell,c.frame),cells,links,drivers: [runtime.Job { context: cell,invoke: publish_pick }] })
+}

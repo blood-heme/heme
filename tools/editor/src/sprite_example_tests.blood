@@ -2,7 +2,7 @@ namespace heme.editor
 
 pub fn State.sprite_example(texture: heme.png.TextureData) -> State needs { std.Unsafe, heme.runtime.Storage } {
     let preview = Preview.open(texture)
-    let state = State { catalog: builtin_catalog(), base_catalog: builtin_catalog(),  nodes: [], preview: move preview }
+    let state = State { access: .Some(state_access()),catalog: builtin_catalog(), base_catalog: builtin_catalog(),  nodes: [], preview: move preview }
     state.nodes = initial_nodes(state)
     state.textures.push(TextureResource { texture: state.preview.image, name: "Sprite Texture" })
     let _ = state.preview.image.set_source(mut state.preview.graph.frame, "sprite.png")

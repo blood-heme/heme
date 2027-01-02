@@ -14,8 +14,8 @@ pub fn math_description(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.De
     signal(cell,"heme.math","Math",["A","B"],["Sum","Difference","Product","Quotient","Sine A","Cosine A","Min","Max"],math_result).clone()
 }
 priv fn math_result(cell: u64, i: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
-    let a = frame.cells[cell].numbers[0]
-    let b = frame.cells[cell].numbers[1]
+    let a = frame.number(cell,0)
+    let b = frame.number(cell,1)
     finite_number(frame,match i {
         0 => a+b, 1 => a-b, 2 => a*b, 3 => if b == 0.0 { 0.0 } else { a/b },
         4 => std.f64.sin(a), 5 => std.f64.cos(a), 6 => std.num.min(a,b), _ => std.num.max(a,b)

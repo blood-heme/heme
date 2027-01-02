@@ -50,14 +50,15 @@ pub fn editor_start(bytes: [u8]) -> u32 {
                         }
                     }
                     if kind == 1 {
-                        reveal_at(mut state,graph_rect(scene),ui.canvas.Pt.new(x,y),data[2] != 0.0)
+                        let rect = graph_rect(state,scene)
+                        reveal_at(mut state,rect,ui.canvas.Pt.new(x,y),data[2] != 0.0)
                     }
                     if kind >= 11 {
                         browser_action(mut state,kind)
                         continue
                     }
                     if kind == 9 {
-                        let rect = graph_rect(scene)
+                        let rect = graph_rect(state,scene)
                         if state.graph_view && contains(rect,ui.canvas.Pt.new(x,y)) {
                             graph_input(mut state,ui.InputEvent { kind: .Down { button: .Right,clicks: 1 },x: x-rect.x,y: y-rect.y,rect,mods: ui.Mods {},time_ns: state.hover_clock })
                         }
@@ -114,6 +115,7 @@ pub fn editor_start(bytes: [u8]) -> u32 {
                 }
                 state.shader_previews.clear()
                 scene.invalidate()
+                let _ = prepare_wire_routes(mut state)
                 let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
                 Browser.bytes(0,scene.slab.v.decl.bytes)
                 let size = state.preview.window.size(state.preview.graph.frame)

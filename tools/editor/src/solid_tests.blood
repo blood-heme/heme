@@ -196,3 +196,53 @@ test "Light color picker renders and edits a color without separate channel fiel
         }
     }
 }
+
+test "camera rays, colliders, depth and pointer capture agree through the picking SDK" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            s.preview.graph.frame.recording = true
+            add_node(mut s,heme.PRIMITIVE_NODE)
+            let source = s.selected
+            add_node(mut s,heme.INSTANCE_NODE)
+            connect(mut s,Endpoint { node: source,port: 0 },Endpoint { node: s.selected,port: 1 })
+            let obj = heme.MeshInstance { cell: s.nodes[find_node(s.nodes,s.selected)].cell }
+            add_node(mut s,heme.POINTER3_NODE)
+            let picker = heme.PointerEvents3D { cell: s.nodes[find_node(s.nodes,s.selected)].cell }
+            let pass = s.preview.renderer
+            let frame = s.preview.graph.frame.clone()
+            assert frame.cells[picker.cell].integers[1] == pass.cell+1
+            let api = frame.sdk.pick()
+            let cast = api.cast
+            let ray = (heme.View3D { x: 320.0,y: 200.0,z: 500.0,focal: 300.0 }).pointer_ray(640,400,320.0,200.0)
+            let .Some(hit) = cast(pass,frame,ray,.Mesh) else { assert false; return }
+            assert hit.object.cell == obj.cell && hit.distance >= 419.9 && hit.distance < 422.0
+            let off = (heme.View3D { x: 320.0,y: 200.0,z: 500.0 }).pointer_ray(640,400,380.0,260.0)
+            assert obj.intersect(frame,off,.Bounds).is_some()
+            assert obj.intersect(frame,off,.Mesh).is_none()
+            obj.set_collider(mut frame,heme.Collider3D { center: heme.types.Vector3 {},half: heme.types.Vector3 { x: 0.1,y: 0.1,z: 0.1 } })
+            assert obj.intersect(frame,ray,.Collider).is_some()
+            assert obj.intersect(frame,off,.Collider).is_none()
+            obj.set_pick_id(mut frame,22.0)
+            let sample = [10.0f32,20.0,30.0,-(obj.cell+1).to_f32(),0.5,0.5,0.25,0.75]
+            heme.pick_surface(mut frame,s.preview.window.cell,80.0,40.0,1.0,sample)
+            assert picker.publish(mut frame)
+            let current = api.hit
+            let .Some(pixel) = current(picker,frame) else { assert false; return }
+            assert pixel.point.x == 10.0 && pixel.normal.z == -1.0 && pixel.uv.y == 0.75
+            assert picker.events(frame).pressed && picker.events(frame).entered
+            let drag = picker.feed(mut frame,108.0,40.0,1.0,.None)
+            assert drag.drag && drag.exited && drag.capture == obj.cell && drag.dx == 28.0
+            assert !picker.feed(mut frame,80.0,40.0,0.0,.Some(pixel)).clicked
+            let _ = picker.publish(mut frame)
+            let _ = picker.feed(mut frame,80.0,40.0,1.0,.Some(pixel))
+            assert picker.feed(mut frame,81.0,40.0,0.0,.Some(pixel)).clicked
+            let _ = picker.publish(mut frame)
+            assert frame.cells[picker.cell].numbers[15] == 22.0
+            assert heme.Timer.read_tick(picker.cell+5,frame).index == 1
+            assert heme.Timer.read_tick(picker.cell+4,frame).index == 2
+            let _ = picker.publish(mut frame)
+            assert !picker.events(frame).clicked && frame.cells[picker.cell].numbers[15] == 0.0
+        }
+    }
+}

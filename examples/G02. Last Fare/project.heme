@@ -1,0 +1,34 @@
+{
+  "editor_version": "0.1.0-alpha.3.dev",
+  "library": {
+    "format": 2,
+    "startup": 1,
+    "entries": [
+      {
+        "id": 1,
+        "name": "Night Ferry",
+        "alternate": true
+      }
+    ]
+  },
+  "name": "Last Fare",
+  "modules": [
+    {
+      "module_version": "0.1.0",
+      "key": "lastfare",
+      "category": "Arcade",
+      "label": "Last Fare",
+      "id": 1,
+      "path": "Modules/1-1.hemod",
+      "types": [
+        "lastfare.machine"
+      ],
+      "targets": [
+        "macos-arm64",
+        "wasm32"
+      ]
+    }
+  ],
+  "disabled_modules": [],
+  "alternate": true
+}

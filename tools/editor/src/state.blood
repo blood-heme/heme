@@ -1,13 +1,13 @@
 namespace heme.editor
 
 pub enum Msg {
-    ViewportEdit(bool), ChooseTool(str),
+    OpenCamera(Option<u64>,u64), SelectCamera(CameraChoice), ResetView, ViewportEdit(bool), ChooseTool(str),
     ActivityTab, Record(Capture), ClearActivity, ActivityLifecycle, ActivityFilter, ActivityPage(u64), LiveSelect(LiveNode), FoldRuntime(u64),
     ToggleModule(str), FoldModules(str), FoldFields(str), ToggleProperty(FieldRef), ToggleWatch(Watch),
     Undo, Redo, DeleteResource,
     ParameterPicker(Option<ParameterTarget>), LinkParameter { target: ParameterTarget, source: Option<FieldRef> },
     ResourceNew(bool), ResourceZoom(f32), ResourceList(bool), ResourceFilter(Option<u64>),
-    ShaderPicker(Option<ResourceRef>), SamplerPanel(SamplerPanel),
+    OpenPicker(PickerTarget), PickerQuery(str), SamplerPanel(SamplerPanel),
     CreateResource(u64), SelectResource(ResourceRef), ResourceEvent { reference: ResourceRef, name: str, data: heme.schema.Value }, ResourceTab(bool),
     FieldFocus { reference: FieldRef, active: bool },
     Noop, QueueValueEffect { reference: FieldRef, name: str, data: heme.schema.Value }, WheelValue { reference: FieldRef, dy: f32, precise: bool, mods: ui.Mods },
@@ -23,12 +23,16 @@ pub enum Msg {
     SetView(bool), ToggleGraph, LoadModule, ProjectSettings(bool), SettingsTab(SettingsTab), FocusDelay(str), ProjectName(str), ProjectRequest(ProjectCommand), Build(str), BuildTarget(str), OpenContext(GraphMenu), AddAt { kind: str, position: Option<ui.canvas.Pt> },
     Port(Endpoint), GraphInput(ui.InputEvent), Zoom { factor: f32, anchor: ui.canvas.Pt }, Fit { width: f32, height: f32 },
     Dismiss, Disconnect, OpenColor(u64), OpenColorAt { index: u64, anchor: ui.Rect }, CloseColor, ColorSV { saturation: f32, value: f32 },
-    ColorHue(f32), ColorAlpha(f32), ColorHex(str), ColorChannel { channel: u32, text: str }
+    ColorHue(f32), ColorAlpha(f32), ColorHex(str), ColorChannel { channel: u32, text: str }, EditResource(ResourceRef),
+    PanelEvent { id: str, action: str }, DockInput { id: str, event: ui.InputEvent, width: f32, height: f32 },
+    TogglePanel(str), ResetLayout, SplitResize { parent: u64, event: ui.DragEvent, span: f32 }
 }
 
 pub enum Action { ValueEffect { reference: FieldRef, name: str, data: heme.schema.Value }, Add(str), AddAt { kind: str, position: Option<ui.canvas.Pt> } }
 
+@repr(C)
 pub struct State {
+    pub access: Option<EditorAccess> = .None
     pub edit_viewport: bool = false
     pub preferred_tool: str = ""
     pub tooling: ToolSession = ToolSession {}
@@ -45,7 +49,8 @@ pub struct State {
     pub redo: Vec<Revision> = []
     pub parameter_picker: Option<ParameterTarget> = .None
     pub parameter_links: Vec<ParameterLink> = []
-    pub shader_picker: Option<ResourceRef> = .None
+    pub picker_query: str = ""
+    pub picker_target: Option<PickerTarget> = .None
     pub edit_script: Option<u64> = .None
     pub edit_shader: Option<u64> = .None
     pub shader_previews: Vec<ShaderPreview> = []
@@ -103,6 +108,9 @@ pub struct State {
     pub render_settings: Vec<SettingsResource> = []
     pub materials: Vec<MaterialResource> = []
     pub status: Option<Status> = .None
+    pub docks: DockLayout = DockLayout {}
+    pub split_start: u64 = 500
+    pub dock_drag: Option<DockDrag> = .None
     pub show_scene: bool = true
     pub show_inspector: bool = true
     pub target_menu: Option<u64> = .None
@@ -127,6 +135,10 @@ pub struct State {
     pub color_hex: str = "#000000FF"
     pub color_inputs: Vec<str> = ["0", "0", "0", "255"]
     pub pending: Vec<Action> = []
+    pub resource_origin: Option<u64> = .None
+    pub resource_trail: Vec<ResourceRef> = []
+    pub wires: WireCache = WireCache {}
+    pub navigation: Navigation = Navigation {}
 }
 
 pub fn State.new() -> State {
@@ -136,7 +148,7 @@ pub fn State.new() -> State {
         timer: heme.Timer.from_cell(ROOT,frame), sprite: heme.Sprite2D { cell: ROOT }, image: heme.Texture2D { cell: ROOT },
         graph: heme.runtime.Graph { frame: move frame, drivers: [], reactions: [], running: true }, texture: heme.types.Texture { width: 0,height: 0 }
     }
-    let state = State { catalog: builtin_catalog(),base_catalog: builtin_catalog(),nodes: [],edges: [],selected: 0,selection: [0],preview: move preview }
+    let state = State { access: .Some(state_access()),catalog: builtin_catalog(),base_catalog: builtin_catalog(),nodes: [],edges: [],selected: 0,selection: [0],preview: move preview }
     let root = node_from_schema(0,heme.schema.scene_description(state.preview.graph.frame),.None)
     root.graph = ROOT
     state.nodes.push(root)
@@ -171,6 +183,8 @@ pub fn inspect_node(mut s: State, id: u64) {
     if s.selected != id { close_tool(mut s) }
     clear_live_selection(mut s)
     s.resource_selection = .None
+    s.resource_origin = .None
+    s.resource_trail.clear()
     s.binding_menu = .None
     s.target_menu = .None
     s.show_color = false
@@ -219,10 +233,12 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
     }
     match move msg {
-        .ActivityTab => {
-            s.monitor.activity = !s.monitor.activity
-            s.resource_tab = false; s.graph_view = false; s.resource_selection = .None
-        },
+        .PanelEvent { id,action } => panel_event(mut s,id,action),
+        .DockInput { id,event,width,height } => dock_input(mut s,id,move event,width,height),
+        .TogglePanel(id) => toggle_panel(mut s,id),
+        .SplitResize { parent,event,span } => resize_split(mut s,parent,event,span),
+        .ResetLayout => reset_layout(mut s),
+        .ActivityTab => toggle_panel(mut s,"activity"),
         .Record(mode) => set_capture(mut s.monitor,mode),
         .ClearActivity => { let mode = s.monitor.mode; set_capture(mut s.monitor,mode) },
         .ActivityLifecycle => { s.monitor.lifecycle = !s.monitor.lifecycle; s.monitor.page = 0 },
@@ -233,7 +249,7 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             cancel_transfer(mut s)
             s.selection.clear(); s.selected = 0
             s.binding_menu = .None; s.value_popup = .None; s.show_color = false
-            s.show_inspector = true; s.resource_selection = .None; s.monitor.page = 0
+            show_panel(mut s,"inspector",true); s.resource_selection = .None; s.monitor.page = 0
         },
         .FoldRuntime(index) => {
             if s.monitor.folded.contains(index) { s.monitor.folded = [id for id in s.monitor.folded if id != index] }
@@ -250,21 +266,26 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .Undo => travel(mut s,false),
         .Redo => travel(mut s,true),
         .DeleteResource => delete_resource(mut s),
+        .OpenCamera(owner,window) => { s.navigation.picker = .Some(edit_camera(s,owner,window)); s.picker_query = "" },
+        .SelectCamera(choice) => select_camera(mut s,choice),
+        .ResetView => { s.navigation = Navigation {}; s.preview.dirty = true },
         .ViewportEdit(enabled) => viewport_mode(mut s,enabled),
         .ChooseTool(id) => choose_tool(mut s,id),
         .Noop => (),
-        .ParameterPicker(target) => s.parameter_picker = target.clone(),
+        .ParameterPicker(target) => { s.picker_query = ""; s.parameter_picker = target.clone() },
         .LinkParameter { target, source } => link_parameter(mut s,target,source),
         .ResourceNew(open) => s.resource_new = open,
         .ResourceZoom(value) => s.resource_zoom = resource_scale(value),
         .ResourceList(list) => s.resource_list = list,
         .ResourceFilter(filter) => s.resource_filter = filter,
-        .ShaderPicker(reference) => s.shader_picker = reference,
+        .OpenPicker(target) => { s.picker_query = ""; s.picker_target = .Some(target); s.value_popup = .None },
+        .PickerQuery(query) => s.picker_query = query,
         .SamplerPanel(panel) => s.sampler_panel = panel,
         .CreateResource(index) => create_resource(mut s, index),
+        .EditResource(reference) => edit_resource(mut s, reference),
         .SelectResource(reference) => select_resource(mut s, reference),
-        .ResourceEvent { reference, name, data } => resource_event(mut s, reference, name, data),
-        .ResourceTab(resources) => { s.monitor.activity = false; s.resource_new = false; s.resource_tab = resources; s.graph_view = false; if !resources { s.resource_selection = .None } },
+        .ResourceEvent { reference, name, data } => { s.picker_target = .None; resource_event(mut s, reference, name, data) },
+        .ResourceTab(resources) => { s.resource_new = false; show_panel(mut s,"resources",resources); if !resources { s.resource_selection = .None } },
         .QueueValueEffect { reference, name, data } => s.pending.push(.ValueEffect { reference, name: name.clone(), data: data.clone() }),
         .FieldFocus { reference, active } => {
             if active { s.value_wheel = .Some(ValueWheel { reference }) }
@@ -272,9 +293,9 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         },
         .WheelValue { reference, dy, precise, mods } => wheel_value(mut s, reference, dy, precise, mods),
         .WriteField { reference, value } => { if write_field(mut s, reference, value) { s.preview.render() } },
-        .EditorEvent { reference, name, data } => value_event(mut s, reference, name, data),
-        .OpenValuePopup { reference, anchor } => { s.context = .None; s.binding_menu = .None; s.target_menu = .None; s.show_color = false; s.value_popup = .Some(ValuePopup { reference, anchor }) },
-        .CloseValuePopup => { s.value_popup = .None; s.show_color = false },
+        .EditorEvent { reference, name, data } => { s.picker_target = .None; value_event(mut s, reference, name, data) },
+        .OpenValuePopup { reference, anchor } => { s.context = .None; s.binding_menu = .None; s.target_menu = .None; s.show_color = false; s.picker_query = ""; s.picker_target = .None; s.value_popup = .Some(ValuePopup { reference, anchor }) },
+        .CloseValuePopup => { s.navigation.picker = .None; s.parameter_picker = .None; s.picker_target = .None; s.value_popup = .None; s.show_color = false },
         .TransferInput { source, event } => transfer_input(mut s, source, move event),
         .ValueDrag { reference, event } => value_drag(mut s, reference, event),
         .ShowBindings(reference) => show_bindings(mut s, reference, .None, ui.canvas.Pt.new(950.0, 180.0)),
@@ -288,15 +309,8 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .Select(id) => select_node(mut s, id),
         .SelectWith { id, mods } => select_with(mut s, id, mods, false),
         .GroupSelection => group_selection(mut s),
-        .ToggleInspector => {
-            s.show_inspector = !s.show_inspector
-            if !s.show_inspector {
-                s.shader_picker = .None; s.parameter_picker = .None
-                s.value_popup = .None; s.binding_menu = .None
-                s.target_menu = .None; s.show_color = false
-            }
-        },
-        .ToggleScene => { s.show_scene = !s.show_scene },
+        .ToggleInspector => toggle_panel(mut s,"inspector"),
+        .ToggleScene => { toggle_panel(mut s,"scene") },
         .Rename(name) => { unbind_field(mut s, FieldRef { node: s.selected, part: .Name }); s.nodes[find_node(s.nodes, s.selected)].name = move name; refresh_composites(mut s) },
         .Value { index, component, text } => {
             unbind_field(mut s, FieldRef { node: s.selected, part: .Component { property: index, component } })
@@ -331,10 +345,10 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         },
         .Add(kind) => { s.pending.push(.Add(kind)) },
         .AddAt { kind, position } => s.pending.push(.AddAt { kind: kind.clone(), position }),
-        .OpenContext(menu) => { s.context = .Some(menu); s.gesture = .None; if menu.target is .Node(id) && !s.selection.contains(id) { select_node(mut s, id) } },
+        .OpenContext(menu) => { s.context = .Some(menu); set_graph_gesture(mut s,.None); if menu.target is .Node(id) { select_with(mut s,id,ui.Mods {},true) } },
         .Remove => { if s.resource_selection.is_some() { delete_resource(mut s) } else { remove_selection(mut s) } },
-        .SetView(graph) => { s.monitor.activity = false; s.graph_view = graph; s.resource_tab = false; s.resource_selection = .None },
-        .ToggleGraph => { s.monitor.activity = false; s.graph_view = !s.graph_view; s.resource_tab = false; s.resource_selection = .None },
+        .SetView(graph) => { show_panel(mut s,"graph",graph); s.resource_selection = .None },
+        .ToggleGraph => { toggle_panel(mut s,"graph") },
         .FocusDelay(text) => { s.globals.delay_text = move text; s.save_delay = true },
         .SettingsTab(tab) => { s.settings_tab = tab },
         .ProjectSettings(show) => {
@@ -349,7 +363,7 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .GraphInput(event) => graph_input(mut s, move event),
         .Zoom { factor, anchor } => s.camera.zoom_at(s.camera.zoom * factor, anchor),
         .Fit { width, height } => fit_graph(mut s, width, height),
-        .Dismiss => { s.resource_new = false; s.parameter_picker = .None; s.shader_picker = .None; s.project_settings = false; s.context = .None; s.gesture = .None; s.pending_source = .None; s.show_color = false; s.value_popup = .None; s.target_menu = .None; s.binding_menu = .None; cancel_transfer(mut s) },
+        .Dismiss => { s.navigation.picker = .None; s.dock_drag = .None; s.resource_new = false; s.parameter_picker = .None; s.picker_target = .None; s.project_settings = false; s.context = .None; set_graph_gesture(mut s,.None); s.pending_source = .None; s.show_color = false; s.value_popup = .None; s.target_menu = .None; s.binding_menu = .None; cancel_transfer(mut s) },
         .Disconnect => disconnect_context(mut s),
         .OpenColor(index) => open_color(mut s, index),
         .OpenColorAt { index, anchor } => { s.color_anchor = anchor; open_color(mut s, index) },
@@ -393,7 +407,7 @@ pub fn apply_pending(mut s: State) needs { std.Unsafe, heme.runtime.Storage, std
             .AddAt { kind, position } => {
                 let next = s.next_id
                 add_node(mut s, kind)
-                if s.next_id != next && position is .Some(point) { let index = find_node(s.nodes, next); s.nodes[index].x = point.x; s.nodes[index].y = point.y }
+                if s.next_id != next && position is .Some(point) { position_node(mut s,next,point.x,point.y) }
             },
         }
     }

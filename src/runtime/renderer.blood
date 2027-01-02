@@ -117,58 +117,30 @@ pub fn draw_target(state: runtime.Cell,destination: u64,width: u64,height: u64,m
     }
     let samplers = SamplerPass {}
     let camera = state.integers[5]
+    let stage = if destination == schema.ROOT { frame.stage_view } else { StageView {} }
     if camera != 0 && !scene.available(camera-1,frame) { camera = 0 }
     if frame.recording {
         runtime.begin_pass(mut frame.commands, width.to_u32(), height.to_u32(), state.integers[0].to_u32())
-        if camera != 0 && state.integers[4] != 0 {
-            scene_view(camera,width,height,frame).record(mut frame.commands)
+        if (camera != 0 || stage.camera.is_some()) && state.integers[4] != 0 {
+            let view = stage.camera ?? scene_view(camera,width,height,frame)
+            view.record(mut frame.commands)
         }
         draw_objects(state.integers[4], mut frame, mut samplers)
     }
     else {
         for pixel in mut frame.pixels { pixel = state.integers[0].to_u32() }
         if state.integers[4] != 0 {
-            let view = scene_view(camera,width,height,frame)
-            software_objects(view, state.integers[4], width, height, state.integers[0].to_u32(), mut frame)
+            let view = stage.camera ?? scene_view(camera,width,height,frame)
+            software_objects(view,stage, state.integers[4], width, height, state.integers[0].to_u32(), mut frame)
         }
     }
     let renderer = nodes.renderer2d.Renderer2D.new(0, state.integers[0].to_u32())
     let cursor = state.integers[2]
     while cursor != std.u64.MAX {
-        let data = frame.cells[cursor]
-        if !scene.available(cursor,frame) { cursor = data.integers[3]; continue }
-        if data.integers[15] == PARTICLE_TAG {
-            draw_particles(cursor,width,height,mut frame,mut samplers)
-            cursor = data.integers[3]
-            continue
-        }
-        if data.integers[15] == NINE_TAG { draw_slice(cursor,width,height,mut frame,mut samplers); cursor = data.integers[3]; continue }
-        if data.integers[15] == TEXT_TAG { draw_text(data,width,height,mut frame); cursor = data.integers[3]; continue }
-        let list = MaterialUse.from_cell(cursor,frame).resolve(frame)
-        let image_id = list.get(0) ?? data.integers[2]
-        if image_id >= frame.cells.len() { cursor = data.integers[3]; continue }
-        let image = frame.cells[image_id]
-        if image.integers[0] > 0xffffffff || image.integers[1] > 0xffffffff { cursor = data.integers[3]; continue }
-        let position = Sprite2D { cell: cursor }.position(frame).world(frame)
-        let sprite = nodes.sprite2d.Sprite2D.new(0, types.Position { x: position.x, y: position.y, z: position.z }, sprite_scale(data, image))
-        sprite.origin = Sprite2D { cell: cursor }.origin(frame)
-        sprite.uv = Sprite2D { cell: cursor }.uv(frame)
-        sprite.surface = Sprite2D { cell: cursor }.material(frame).surface(frame)
-        let count = image.integers[0] * image.integers[1]
-        let offset = image.integers[3]
-        if !frame.recording && (offset > frame.texels.len() || count > frame.texels.len()-offset) { cursor = data.integers[3]; continue }
-        let texture = types.Texture { width: image.integers[0].to_u32(), height: image.integers[1].to_u32() }
-        if frame.recording {
-            let draw = frame.commands[3].to_u64()
-            runtime.draw_sprite(mut frame.commands, sprite, texture, offset)
-            if frame.commands[3].to_u64() != draw { samplers.include(draw,list,Sprite2D { cell: cursor }.material(frame),frame) }
-        }
-        else {
-            renderer.draw(width.to_u32(), height.to_u32(), sprite, texture,
-                frame.texels[offset..offset + count], mut frame.pixels)
-        }
-        cursor = data.integers[3]
+        draw_layer(renderer,cursor,width,height,mut frame,mut samplers)
+        cursor = frame.cells[cursor].integers[3]
     }
+    if !frame.recording { stage.reframe(width,height,state.integers[0].to_u32(),mut frame.pixels) }
     let settings = RenderSettings { id: state.integers[RENDER_SETTINGS_SLOT] }
     if settings.id != 0 { settings.process(mut frame,mut samplers) }
     if frame.recording {
@@ -184,4 +156,38 @@ pub fn draw_target(state: runtime.Cell,destination: u64,width: u64,height: u64,m
 priv fn sprite_scale(sprite: runtime.Cell, image: runtime.Cell) -> f64 {
     if sprite.integers[0] != 0 { return sprite.numbers[4] }
     std.num.max(1u32, 96 / std.num.max(1u32,std.num.max(image.integers[0], image.integers[1]).to_u32())).to_f64()
+}
+
+priv fn draw_layer(renderer: nodes.renderer2d.Renderer2D,cursor: u64,width: u64,height: u64,mut frame: runtime.Frame,mut samplers: SamplerPass) {
+    let data = frame.cells[cursor]
+    if !scene.available(cursor,frame) { return }
+    if data.integers[15] == PARTICLE_TAG {
+        draw_particles(cursor,width,height,mut frame,mut samplers)
+        return
+    }
+    if data.integers[15] == NINE_TAG { draw_slice(cursor,width,height,mut frame,mut samplers); return }
+    if data.integers[15] == TEXT_TAG { draw_text(data,width,height,mut frame); return }
+    let list = MaterialUse.from_cell(cursor,frame).resolve(frame)
+    let image_id = list.get(0) ?? data.integers[2]
+    if image_id >= frame.cells.len() { return }
+    let image = frame.cells[image_id]
+    if image.integers[0] > 0xffffffff || image.integers[1] > 0xffffffff { return }
+    let position = Sprite2D { cell: cursor }.position(frame).world(frame)
+    let sprite = nodes.sprite2d.Sprite2D.new(0, types.Position { x: position.x, y: position.y, z: position.z }, sprite_scale(data, image))
+    sprite.origin = Sprite2D { cell: cursor }.origin(frame)
+    sprite.uv = Sprite2D { cell: cursor }.uv(frame)
+    sprite.surface = Sprite2D { cell: cursor }.material(frame).surface(frame)
+    let count = image.integers[0] * image.integers[1]
+    let offset = image.integers[3]
+    if !frame.recording && (offset > frame.texels.len() || count > frame.texels.len()-offset) { return }
+    let texture = types.Texture { width: image.integers[0].to_u32(), height: image.integers[1].to_u32() }
+    if frame.recording {
+        let draw = frame.commands[3].to_u64()
+        runtime.draw_sprite(mut frame.commands, sprite, texture, offset)
+        if frame.commands[3].to_u64() != draw { samplers.include(draw,list,Sprite2D { cell: cursor }.material(frame),frame) }
+    }
+    else {
+        renderer.draw(width.to_u32(), height.to_u32(), sprite, texture,
+            frame.texels[offset..offset + count], mut frame.pixels)
+    }
 }

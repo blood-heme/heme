@@ -6,11 +6,16 @@ priv fn register(api: heme.sdk.Api) -> heme.schema.Registry {
     registry
 }
 
-@export("heme_module_entry")
+priv fn bind_native(mut sink: heme.modules.Registration) {
+    let local = register(sink.api.local())
+    sink.submit(local)
+}
+
+@export("heme_module_v1")
 pub fn entry(address: u64, size: u64, abi: u64) -> u32 {
     provide { std.Unsafe } {
         if abi == heme.editor.MODULE_UI_ABI { return heme.editor.publish_module_ui(address, size, abi, heme.editor.ModuleUI { register: heme.sample_extension.register_controls }) }
-        heme.modules.publish(address, size, abi, heme.modules.Exports { register })
+        heme.modules.publish(address, size, abi, heme.modules.Exports { bind: bind_native })
     }
 }
 

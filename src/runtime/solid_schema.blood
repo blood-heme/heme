@@ -1,6 +1,7 @@
 namespace heme
 
 pub fn register_objects(mut registry: schema.Registry) {
+    register_rays(mut registry)
     let _ = registry.register_type(schema.ValueType.contract<Shape>())
     let _ = registry.register_type(schema.ValueType.contract<Primitive>())
     let _ = registry.register_type(schema.ValueType.contract<Light>())
@@ -28,7 +29,7 @@ pub layer ObjectNodes: schema.Constructors needs { schema.Constructors, runtime.
 
 pub fn object_renderer(cell: u64, frame: runtime.Frame) -> u64 { frame.cells[cell].integers[1] }
 pub fn object_window(cell: u64, frame: runtime.Frame) -> Window { Renderer2D.from_cell(object_renderer(cell, frame), frame).window(frame) }
-priv fn activate_object(cell: u64, mut frame: runtime.Frame) -> schema.Activation { frame.cells[cell].integers[3] = 0; frame.cells[cell].integers[6] = 0; schema.Activation {} }
+priv fn activate_object(cell: u64, mut frame: runtime.Frame) -> schema.Activation { frame.cells[cell].integers[3] = 0; frame.cells[cell].integers[6] = 0; frame.cells[cell].integers[9] = 0; schema.Activation {} }
 
 @derive(schema.Inspect)
 priv struct LightSettings {
@@ -50,6 +51,28 @@ priv struct MeshSettings {
     pub material: Material
 }
 
+@derive(schema.Inspect)
+priv struct PickSettings {
+    @schema.Inspect(label: "Pick ID",group: "Picking",slot: 6)
+    pub pickID: f64
+}
+
+@derive(schema.Inspect)
+priv struct BoxSettings {
+    @schema.Inspect(label: "Half width",group: "Collider",slot: 9,min: 0)
+    pub halfWidth: f64
+    @schema.Inspect(label: "Half height",group: "Collider",slot: 10,min: 0)
+    pub halfHeight: f64
+    @schema.Inspect(label: "Half depth",group: "Collider",slot: 11,min: 0)
+    pub halfDepth: f64
+    @schema.Inspect(label: "Center X",group: "Collider",slot: 12)
+    pub centerX: f64
+    @schema.Inspect(label: "Center Y",group: "Collider",slot: 13)
+    pub centerY: f64
+    @schema.Inspect(label: "Center Z",group: "Collider",slot: 14)
+    pub centerZ: f64
+}
+
 pub fn object_description(cell: u64, frame: runtime.Frame) -> schema.Description {
     let light = frame.cells[cell].integers[0] == 9
     let label = if light { "Light" } else { "Mesh Instance" }
@@ -66,12 +89,15 @@ pub fn object_description(cell: u64, frame: runtime.Frame) -> schema.Description
             properties.push(schema.Property { label: h.label.clone(),input: schema.Input { field } })
         }
         properties.push(sampler_property())
+        for property in schema.bound_properties<PickSettings>(signal_input,set_signal_input) { properties.push(property.clone()) }
     }
     let ports: Vec<schema.Port> = []
     if light { ports.push(schema.Port { name: "light", input: false, kind: "heme.light_ref", type_label: "Light", color: 0xffcc66, cell, exclusive: true }) }
     else {
         ports.push(MeshInstance { cell }.renderable().output("renderable"))
         ports.push(schema.Port { name: "mesh", input: true, kind: MESH_VALUE, type_label: "Mesh", color: 0x73bfea, cell, association: .Some(schema.Association { connect: attach_mesh, disconnect: detach_mesh }) })
+        ports.push(schema.Port { name: "collider",expose_unconnected: false,input: true,kind: COLLIDER_3D,type_label: "Collider",color: 0x73bfea,cell,
+            association: .Some(schema.Association { connect: attach_collider,disconnect: detach_collider }) })
     }
     schema.Description { kind: if light { LIGHT_NODE } else { INSTANCE_NODE }, name: label.clone(), label, cell, capabilities, properties,
         activate: .Some(activate_object), window: .Some(object_window), renderer: .Some(object_renderer),

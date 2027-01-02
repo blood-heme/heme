@@ -1,0 +1,98 @@
+namespace heme.editor
+
+pub fn dock_split(s: State,area: u64) -> Option<DockSplit> {
+    if !s.docks.maximized.is_empty() { return .None }
+    for split in s.docks.splits { if split.parent == area { return .Some(split) } }
+    .None
+}
+
+priv fn parent_split(s: State,area: u64) -> Option<DockSplit> {
+    if area < 4 { return .None }
+    for split in s.docks.splits {
+        if split.first == area || split.second == area { return .Some(split) }
+    }
+    .None
+}
+
+priv fn branch_id(s: State,area: u64) -> ui.Id {
+    if parent_split(s,area) is .Some(split) {
+        return branch_id(s,split.parent).child("split-${split.parent}")
+    }
+    let workspace = ui.key("shell").child("editor").child("workspace")
+    if area < 2 { workspace } else { workspace.child("viewport") }
+}
+
+pub fn pane_id(s: State,area: u64) -> ui.Id {
+    if area < 4 { return dock_area_id(area) }
+    branch_id(s,area).child("area-$area")
+}
+
+priv fn split_span(split: DockSplit,size: ui.Size) -> f32 {
+    std.num.max(1.0f32,(if split.vertical { size.h } else { size.w })-6.0)
+}
+
+priv fn split_parts(s: State,split: DockSplit,size: ui.Size) -> (ui.Size,ui.Size) {
+    let empty = ui.Size { w: 0.0,h: 0.0 }
+    if active_panel(s,split.first) == ROOT { return (empty,size) }
+    if active_panel(s,split.second) == ROOT { return (size,empty) }
+    let span = split_span(split,size)
+    let minimum = std.num.min(span*0.5,if split.vertical { 114.0f32 } else { 160.0f32 })
+    let a = std.num.clamp(span*split.fraction.to_f32()/1000.0,minimum,span-minimum)
+    if split.vertical { return (ui.Size { w: size.w,h: a },ui.Size { w: size.w,h: span-a }) }
+    (ui.Size { w: a,h: size.h },ui.Size { w: span-a,h: size.h })
+}
+
+pub fn pane_size(s: State,area: u64,sizes: PanelSizes) -> ui.Size {
+    if parent_split(s,area) is .Some(split) {
+        let parts = split_parts(s,split,pane_size(s,split.parent,sizes))
+        return if split.first == area { parts.0 } else { parts.1 }
+    }
+    match area {
+        0 => ui.Size { w: sizes.scene,h: sizes.body },
+        1 => ui.Size { w: sizes.inspector,h: sizes.body },
+        3 => ui.Size { w: sizes.center,h: sizes.graph+GRAPH_TAB_HEIGHT },
+        _ => ui.Size { w: sizes.center,h: sizes.preview }
+    }
+}
+
+pub fn resize_split(mut s: State,parent: u64,event: ui.DragEvent,span: f32) {
+    for split in mut s.docks.splits {
+        if split.parent != parent { continue }
+        if event.kind is .Start { s.split_start = split.fraction }
+        let delta = if split.vertical { event.dy } else { event.dx }
+        let limit = std.num.min(500.0f32,(if split.vertical { 114000.0f32 } else { 160000.0f32 })/span)
+        split.fraction = if event.kind is .Cancel { s.split_start } else {
+            std.num.clamp(s.split_start.to_f32()+1000.0*delta/span,limit,1000.0-limit).to_u64()
+        }
+        break
+    }
+}
+
+pub fn dock_tree(s: State,area: u64,width: f32,height: f32,mut v: ui.View<Msg>,st: Styles) {
+    let .Some(split) = dock_split(s,area) else {
+        dock_view(s,area,width,height,mut v,st)
+        return
+    }
+    let size = ui.Size { w: width,h: height }
+    let box = ui.Box { w: .Fixed { pt: width },h: .Fixed { pt: height },gap: 0.0 }
+    if split.vertical {
+        v.col("split-$area",box) { mut v => draw_split(s,split,size,mut v,st) }
+    } else {
+        v.row("split-$area",box) { mut v => draw_split(s,split,size,mut v,st) }
+    }
+}
+
+priv fn draw_split(s: State,split: DockSplit,size: ui.Size,mut v: ui.View<Msg>,st: Styles) {
+    let parts = split_parts(s,split,size)
+    if parts.0.w > 0.0 { dock_tree(s,split.first,parts.0.w,parts.0.h,mut v,st) }
+    if parts.0.w > 0.0 && parts.1.w > 0.0 {
+        let bar = v.style(ui.Style { bg: .Some(ink(0x111113)),hover_bg: .Some(ink(0x414149)),pressed_bg: .Some(ink(0xf87171)) })
+        let vertical = split.vertical
+        let parent = split.parent
+        let span = split_span(split,size)
+        v.rect("divider",ui.Box { w: if vertical { .Fill } else { .Fixed { pt: 6.0 } },h: if vertical { .Fixed { pt: 6.0 } } else { .Fill },style: bar })
+        v.describe_click_label("Resize split")
+        v.on_drag { event => .Some(.SplitResize { parent,event,span }) }
+    }
+    if parts.1.w > 0.0 { dock_tree(s,split.second,parts.1.w,parts.1.h,mut v,st) }
+}

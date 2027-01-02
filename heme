@@ -10,6 +10,11 @@ fi
 if [ -z "${SDKROOT:-}" ] && [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk ]; then
     export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
 fi
+# Finder-launched builds have no shell setup. Select the linker that belongs
+# to the standalone SDK before Blood links the build tool itself.
+if [ -z "${DEVELOPER_DIR:-}" ] && [ "${SDKROOT:-}" = /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk ] && [ -x /Library/Developer/CommandLineTools/usr/bin/ld ]; then
+    export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+fi
 cd "$heme_root"
 # Keep nested compiler invocations on the workspace toolchain, even when
 # the user's default Blood executable dispatched us from an older release.

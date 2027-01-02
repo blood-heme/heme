@@ -7,6 +7,11 @@ in CHANGELOG alongside the code. Leave internal refactors out of release notes.
 
 Release policy
 --------------
+Set EDITOR_VERSION in modules/native-modules/src/project_versions.blood to
+the exact release version before building. After tagging, append .dev to the
+alpha version for subsequent development. Bump the folder format before
+introducing incompatible changes between development builds.
+
 Group related changes into tested milestones. Cut an alpha when a workflow
 is ready for testers or a serious regression needs a fix. Batch minor fixes
 and cosmetic changes. Use X.Y.Z-alpha.N, increasing N for each new preview.
@@ -23,8 +28,8 @@ Keep Unreleased ready for the next change. Commit and verify a clean checkout.
     ./heme check
     ./heme lint
     ./heme editor --build
-    ./heme build "examples/13. Ion Wake"
-    node "examples/13. Ion Wake/test.mjs"
+    ./heme build "examples/G01. Ion Wake"
+    node "examples/G01. Ion Wake/test.mjs"
 
 Run bash tools/build/package-alpha.sh X.Y.Z-alpha.N on macOS. Smoke-test
 the extracted editor and bundled game. Publish a GitHub prerelease at the

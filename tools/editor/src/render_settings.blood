@@ -70,37 +70,21 @@ pub fn settings_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: 
             v.button_box("value", "$label  ▾", .Fill, .Fixed { pt: 26.0 }, style, .OpenValuePopup { reference, anchor: ui.Rect.zero() })
             v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
         }
+        if current.id != 0 { resource_wrench(s,heme.SETTINGS_VALUE,current.id,mut v,st) }
         binding_handle(s, reference, mut v, st)
     }
 }
 
 pub fn settings_menu(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
-    let popup = s.value_popup ?? return
     let current = (read_field(s,reference) ?? return).decode<heme.RenderSettings>() ?? return
-    let height = std.num.min(280.0f32, 52.0+28.0*(s.render_settings.len()+1).to_f32())
-    let top = std.num.clamp(popup.anchor.y+30.0, 8.0f32, v.height()-height-8.0)
-    let left = v.width()-panel_sizes(s, v.width(), v.height()).inspector+4.0
-    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
-    v.rect("dismiss-settings", ui.Box { w: .Fill, h: .Fill, style: backdrop })
-    v.on_click(.CloseValuePopup)
-    let overlay = v.style(ui.Style { overlay: true })
-    v.col("settings-position", ui.Box { pad: ui.Insets { left, top, right: 12.0 }, style: overlay }) { mut v =>
-        v.scroll("menu", ui.Box { h: .Fixed { pt: height }, style: st.panel }) { mut v =>
-            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
-            v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
-                button(mut v, "new", "New", st.button, .EditorEvent { reference, name: "new", data: text_value("") })
-                if current.id != 0 { button(mut v, "copy", "Copy", st.button, .EditorEvent { reference, name: "copy", data: text_value("") }) }
-            }
-            for i in 0..s.render_settings.len()+1 {
-                let settings = if i == 0 { heme.RenderSettings {} } else { s.render_settings[i-1].settings }
-                let label = if i == 0 { "Default" } else { s.render_settings[i-1].name.clone() }
-                v.row("option-$i", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    v.button_box("item-$i", label, .Fill, .Fixed { pt: 28.0 }, if settings == current { st.active } else { st.button },
-                        .EditorEvent { reference, name: "select", data: heme.schema.Value.pack(heme.SETTINGS_VALUE, settings) })
-                }
-            }
-        }
+    let rows: Vec<PickerRow> = []
+    for i in 0..s.render_settings.len()+1 {
+        let value = if i == 0 { heme.RenderSettings {} } else { s.render_settings[i-1].settings }
+        let label = if i == 0 { "Default" } else { s.render_settings[i-1].name.clone() }
+        rows.push(PickerRow { label,selected: current == value,
+            action: .EditorEvent { reference,name: "select",data: heme.schema.Value.pack(heme.SETTINGS_VALUE,value) } })
     }
+    picker_window(s,"Render Settings",rows,mut v,st,.Some(reference),current.id != 0)
 }
 
 priv fn delete_settings(mut s: State,id: u64) -> bool {
@@ -143,7 +127,16 @@ priv fn settings_event(mut s: State,id: u64,name: str,data: heme.schema.Value) {
         settings.set_samples(mut s.preview.graph.frame,samples)
     } else {
         let effects = settings.effects(s.preview.graph.frame)
-        if name == "add" {
+        if name == "fxaa" {
+            let quality = (data.number() ?? return).to_u64()
+            if quality < 1 || quality > 3 { return }
+            let material = heme.Material.fxaa(mut s.preview.graph.frame,quality) ?? return
+            let label = "FXAA"
+            let n = 2u64
+            while (s.materials.any { item => item.name == label }) { label = "FXAA $n"; n += 1 }
+            s.materials.push(MaterialResource { material, name: label })
+            effects.push(material)
+        } else if name == "add" {
             if data.type_id != heme.MATERIAL_VALUE { return }
             effects.push(data.decode<heme.Material>() ?? return)
         } else {
@@ -176,12 +169,7 @@ priv fn settings_inspector(s: State,id: u64,mut v: ui.View<Msg>,st: Styles) {
         }
         v.field("name","Settings name",resource_label(s,reference),ui.FieldSpec { h: .Fixed { pt: 28.0 },style: st.field }) { move text => .ResourceEvent { reference,name: "rename",data: text_value(text) } }
         heading(mut v,"aa","Anti-aliasing")
-        v.row("samples",ui.Box { gap: 4.0 }) { mut v =>
-            for count in caps.samples {
-                let label = if count == 1 { "Off" } else { "$count× SSAA" }
-                button(mut v,"option-$count",label,if samples == count { st.active } else { st.button },.ResourceEvent { reference,name: "samples",data: number_value(count.to_f64()) })
-            }
-        }
+        v.button_box("samples","${sample_label(samples)}  ▾",.Fill,.Fixed { pt: 28.0 },st.button,.OpenPicker(.Samples(reference)))
         if !caps.samples.contains(samples) { v.text("fallback","Requested AA unavailable",st.text) }
         if caps.post_processing {
             heading(mut v,"post","Post Processing")
@@ -195,16 +183,14 @@ priv fn settings_inspector(s: State,id: u64,mut v: ui.View<Msg>,st: Styles) {
                 v.row("pass-$i",ui.Box { gap: 4.0,align: .Center }) { mut v =>
                     v.text("label","${i+1}  $label",st.text)
                     v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+                    resource_wrench(s,heme.MATERIAL_VALUE,effect.id,mut v,st)
                     if i > 0 { button(mut v,"up","↑",st.button,.ResourceEvent { reference,name: "up",data: number_value(i.to_f64()) }) }
                     if i+1 < effects.len() { button(mut v,"down","↓",st.button,.ResourceEvent { reference,name: "down",data: number_value(i.to_f64()) }) }
                     button(mut v,"remove","×",st.button,.ResourceEvent { reference,name: "remove",data: number_value(i.to_f64()) })
                 }
             }
-            heading(mut v,"add","Add Material")
-            if s.materials.is_empty() { v.text("empty","Create a Material in Resources",st.text) }
-            for item in s.materials {
-                v.button_box("add-${item.material.id}","+  ${item.name}",.Fill,.Fixed { pt: 26.0 },st.button,.ResourceEvent { reference,name: "add",data: heme.schema.Value.pack(heme.MATERIAL_VALUE,item.material) })
-            }
+            v.button_box("fxaa","+ FXAA…",.Fill,.Fixed { pt: 28.0 },st.button,.OpenPicker(.Fxaa(reference)))
+            v.button_box("add","+ Add Material…",.Fill,.Fixed { pt: 28.0 },st.button,.OpenPicker(.Effect(reference)))
         }
     }
 }

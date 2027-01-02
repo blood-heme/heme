@@ -10,7 +10,8 @@ pub const SPRITE_NODE: str = heme.SPRITE_NODE
 pub const TIMER_NODE: str = heme.TIMER_NODE
 
 pub fn builtin_catalog() -> Catalog {
-    let catalog = Catalog {}
+    let catalog = Catalog { access: .Some(catalog_access()), panel_access: .Some(PanelAccess { add: add_panel }) }
+    register_builtin_panels(mut catalog)
     let registry = heme.schema.Registry.new()
     heme.register_builtins(mut registry)
     catalog.register_nodes(registry)

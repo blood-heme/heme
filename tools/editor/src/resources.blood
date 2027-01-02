@@ -30,13 +30,20 @@ pub fn Catalog.register_resource(mut catalog: Catalog, resource: ResourceType) -
 }
 
 pub fn select_resource(mut s: State, reference: ResourceRef) {
+    s.resource_origin = .None
+    s.resource_trail.clear()
+    inspect_resource(mut s,reference)
+}
+
+pub fn inspect_resource(mut s: State, reference: ResourceRef) {
+    if !s.show_inspector { show_panel(mut s,"inspector",true) }
     clear_live_selection(mut s)
     cancel_transfer(mut s)
     s.value_popup = .None
     s.show_color = false
     s.resource_new = false
     s.parameter_picker = .None
-    s.shader_picker = .None
+    s.picker_target = .None
     if s.resource_filter is .Some(index) && index != reference.catalog { s.resource_filter = .None }
     s.resource_selection = .Some(reference)
 }
@@ -62,6 +69,7 @@ pub fn resource_event(mut s: State, reference: ResourceRef, name: str, data: hem
 
 pub fn resource_inspector(s: State, reference: ResourceRef, mut v: ui.View<Msg>, st: Styles) {
     let descriptor = s.catalog.resources.get_cloned(reference.catalog) ?? return
+    resource_breadcrumbs(s,mut v,st)
     let draw = descriptor.draw
     draw(s, reference.key, mut v, st)
 }
@@ -81,7 +89,7 @@ pub fn resource_preview(s: State, key: str, width: u64, height: u64, mut v: ui.V
 
 pub fn slot_preview(s: State,slot: Option<ui.ExternalSlot>,width: u64,height: u64,mut v: ui.View<Msg>) {
     if width == 0 || height == 0 { return }
-    let available = panel_sizes(s, v.width(), v.height()).inspector-22.0
+    let available = panel_width(s,"inspector",v.width(),v.height())-22.0
     let scale = std.num.min(available/width.to_f32(), 190.0/height.to_f32())
     let size = ui.Size { w: width.to_f32()*scale, h: height.to_f32()*scale }
     v.col("stage", ui.Box { align: .Center }) { mut v =>
@@ -111,7 +119,7 @@ pub fn delete_resource(mut s: State) {
     s.undo.push(move before)
     s.redo.clear()
     s.resource_selection = .None
-    s.shader_picker = .None
+    s.picker_target = .None
     s.parameter_picker = .None
     s.project.dirty = true
     s.preview.render()

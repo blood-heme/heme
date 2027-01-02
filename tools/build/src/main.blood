@@ -51,6 +51,9 @@ pub fn main() -> u8 {
             }
             if command == "check" || command == "test" || command == "lint" {
                 let _ = process("blood", args, root, .Some(tools.environment.clone()), true)?
+                if command == "test" && args.len() == 1 {
+                    let _ = process("sh",["modules/native-modules/tests/compat.sh"],root,.Some(tools.environment.clone()),true)?
+                }
                 return 0
             }
             if command != "build" && command != "run" && command != "smoke" && command != "smoke-window" {

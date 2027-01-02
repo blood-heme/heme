@@ -7,10 +7,33 @@ pub struct ModuleUI {
     pub global_settings: Option<fn(str,bool,bool,mut ui.View<Msg>,Styles)> = .None
 }
 
+priv fn editor_capabilities() -> Vec<heme.modules.Capability> {
+    [heme.modules.Capability { id: 20,bytes: std.mem.size_of<Option<CatalogAccess>>() },
+     heme.modules.Capability { id: 23,bytes: std.mem.size_of<Option<EditorAccess>>() },
+     heme.modules.Capability { id: 24,bytes: std.mem.size_of<Option<PanelAccess>>() },
+     heme.modules.Capability { id: 25,bytes: std.mem.size_of<DockPanel>() },
+     heme.modules.Capability { id: 21,bytes: std.mem.size_of<Styles>() },
+     heme.modules.Capability { id: 22,bytes: std.mem.size_of<Msg>() }]
+}
+
+pub fn load_controls(image: [u8]) -> Result<u64,str> needs { heme.modules.Native } {
+    let caps = heme.modules.host_capabilities()
+    for cap in editor_capabilities() {
+        caps.push(cap.id)
+        caps.push(cap.major)
+        caps.push(cap.minor)
+        caps.push(cap.bytes)
+    }
+    heme.modules.load_with(image,MODULE_UI_ABI,std.mem.size_of<ModuleUI>(),caps)
+}
+
 pub fn publish_module_ui(address: u64, size: u64, abi: u64, exports: ModuleUI) -> u32 needs { std.Unsafe } {
-    if address == 0 || abi != MODULE_UI_ABI || size != std.mem.size_of<ModuleUI>() { return 0 }
-    std.ffi.MutPtr.from_raw<ModuleUI>(address).write(exports)
-    1
+    if abi != MODULE_UI_ABI { return 0 }
+    let bytes = std.mem.size_of<ModuleUI>()
+    let target = heme.modules.output(address,size,bytes,editor_capabilities())
+    if target == 0 { return 0 }
+    heme.runtime.write<ModuleUI>(target,exports)
+    bytes.to_u32()
 }
 
 pub fn choose_module() -> Option<str> needs { FileHost } {
@@ -39,7 +62,7 @@ priv fn register_archive(mut catalog: Catalog, mut requirement: ModuleRequiremen
     }
     requirement.types = [node.id.clone() for node in registry.types]
     let provider = Provider { key: requirement.key.clone(), name: requirement.label.clone(), category: requirement.category.clone(), registry: registry.clone(), path: path.clone() }
-    if heme.modules.load_table(resolved.image, MODULE_UI_ABI, std.mem.size_of<ModuleUI>()) is .Ok(table) {
+    if resolved.editor_compatible && load_controls(resolved.image) is .Ok(table) {
         provider.controls = .Some(std.ffi.Ptr.from_raw<ModuleUI>(table).read())
         heme.modules.Native.release(table)
     }

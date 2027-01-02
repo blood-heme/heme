@@ -1,0 +1,24 @@
+namespace heme.editor
+
+test "read-only and linked fields share contrast and preserve field metrics" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let scene = ui.Scene.open<Msg>(256,640.0,480.0)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut window,ui.OutlineText {}) { state,mut v =>
+            let st = styles(mut v)
+            let timer = state.nodes[find_node(state.nodes,5)]
+            let rate = input_styles(mut v,st,timer.properties[0].input.field)
+            let elapsed = input_styles(mut v,st,timer.properties[1].input.field)
+            let source = read_only_style(mut v,st,true)
+            let normal = v.lookup_style(rate.field)
+            let output = v.lookup_style(elapsed.field)
+            let linked = v.lookup_style(source)
+            assert normal.bg != output.bg && normal.border != output.border
+            assert output.bg == linked.bg && output.border == linked.border
+            assert normal.pad == output.pad && normal.border_w == linked.border_w
+            v.text("sample","Elapsed",elapsed.field)
+        }
+        assert presented_rect(scene,ui.key("sample")).is_some()
+    }
+}

@@ -12,8 +12,8 @@ pub fn logic_description(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.D
     signal(cell,"heme.logic","Logic",["A","B"],["Equal","Less","Greater","And","Or","Not A"],logic_result).clone()
 }
 priv fn logic_result(cell: u64, i: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
-    let a = frame.cells[cell].numbers[0]
-    let b = frame.cells[cell].numbers[1]
+    let a = frame.number(cell,0)
+    let b = frame.number(cell,1)
     let result = match i {
         0 => a == b, 1 => a < b, 2 => a > b, 3 => a != 0.0 && b != 0.0,
         4 => a != 0.0 || b != 0.0, _ => a == 0.0

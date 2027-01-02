@@ -1,8 +1,8 @@
 namespace heme.modules
 
 pub const FORMAT: u64 = 2
-pub const NATIVE_API: u64 = 5
-pub const UI_ABI: u64 = 0x48454d450030102b
+pub const NATIVE_API: u64 = 7
+pub const UI_ABI: u64 = 0x48454d4500020002
 pub const RUNTIME_API: u64 = 3
 
 pub fn valid_version(text: str) -> bool {
@@ -27,18 +27,25 @@ pub fn compatibility(bundle: Bundle, target: str) -> Option<str> {
         return .Some("Invalid module ID or release version. Rebuild the .hemod.")
     }
     let name = "${bundle.id} v${bundle.module_version}"
+    if version_error(bundle.engine_version,ENGINE_VERSION,"HEME engine") is .Some(reason) { return .Some("$name — $reason") }
+    if target != "wasm32" && bundle.blood_version != BLOOD_VERSION {
+        return .Some("$name requires Blood ${bundle.blood_version}. Rebuild with Blood $BLOOD_VERSION.")
+    }
     if target == "runtime" {
         if bundle.runtime_api != RUNTIME_API { return .Some("$name runtime API ${bundle.runtime_api}, expected $RUNTIME_API. Rebuild the module.") }
         return .None
     }
+    let found = false
     for entry in bundle.targets {
         if entry.name != target { continue }
+        if found { return .Some("$name has duplicate $target targets.") }
+        found = true
         let expected = if target == "wasm32" { web.API } else { NATIVE_API }
         if entry.api != expected { return .Some("$name $target API ${entry.api}, expected $expected. Rebuild the module.") }
         if target != "wasm32" {
             if bundle.native_abi != "$ABI" { return .Some("$name native ABI mismatch (HEME ${bundle.engine_version}). Rebuild the module.") }
-            if !bundle.editor_abi.is_empty() && bundle.editor_abi != "$UI_ABI" { return .Some("$name editor ABI mismatch. Rebuild the module.") }
         }
     }
+    if !found { return .Some("No $target target. Available: ${std.text.join([item.name.clone() for item in bundle.targets], ", ")}") }
     .None
 }

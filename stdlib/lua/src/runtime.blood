@@ -26,37 +26,28 @@ pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
 }
 
 priv fn construct(context: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
-    let frame = context.frame.clone()
-    let cell = frame.cells.len()
-    let root = heme.runtime.Cell {}
-    for i in 0..frame.scripts.len() {
-        if frame.scripts[i].kind == KIND { root.integers[0] = i+1; break }
-    }
-    frame.cells.push(root)
-    let prepare = frame.sdk.script().prepare
-    prepare(cell,mut frame)
-    .Ok(heme.schema.Blueprint { node: describe(cell,frame), cells: [frame.cells[i] for i in cell..frame.cells.len()], drivers: activate(cell,mut frame).drivers })
+    let create_node = context.frame.sdk.script().create
+    .Ok(create_node(context,KIND,describe,.Some(activate)).clone())
 }
 
 priv fn activate(cell: u64, mut _frame: heme.runtime.Frame) -> heme.schema.Activation {
     heme.schema.Activation { drivers: [heme.runtime.Job { context: cell,invoke: start }] }
 }
 priv fn finish(cell: u64, mut frame: heme.runtime.Frame) {
-    if frame.cells[cell].integers[3] == 0 { return }
+    if frame.index(cell,3) == 0 { return }
     let dispatch = frame.sdk.script().dispatch
     dispatch(language(),cell,"onUnload",0.0,mut frame)
-    frame.cells[cell].integers[3] = 0
+    frame.set_index(cell,3,0)
 }
 priv fn start(_source: u64, cell: u64, mut frame: heme.runtime.Frame) -> bool {
-    if frame.cells[cell].integers[3] == 0 { let load = frame.sdk.script().load; load(language(),cell,mut frame) }
+    if frame.index(cell,3) == 0 { let load = frame.sdk.script().load; load(language(),cell,mut frame) }
     false
 }
 priv fn tick(source: u64, target: u64, mut frame: heme.runtime.Frame) -> bool {
-    let item = frame.cells[target]
-    let cell = item.integers[0]
+    let cell = frame.index(target,0)
     let asset = frame.sdk.script().asset
     let code = asset(cell,frame).clone() ?? return false
-    let slot = code.slots.get_cloned(item.integers[1]) ?? return false
+    let slot = code.slots.get_cloned(frame.index(target,1)) ?? return false
     let read_tick = frame.sdk.read_tick
     let delta = read_tick(source,frame).delta
     let load = frame.sdk.script().load
@@ -70,9 +61,9 @@ priv fn write(cell: u64, index: u64, mut frame: heme.runtime.Frame, value: heme.
     change(language(),cell,index,mut frame,value)
 }
 priv fn slot_version(cell: u64,index: u64,frame: heme.runtime.Frame) -> u64 {
-    let base = frame.cells[cell].integers[1]
-    if base >= frame.cells.len() || index >= frame.cells.len()-base { return 0 }
-    frame.cells[base+index].revision
+    let base = frame.index(cell,1)
+    if base >= frame.cell_count() || index >= frame.cell_count()-base { return 0 }
+    frame.version(base+index)
 }
 
 priv fn read_slot(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
@@ -93,11 +84,12 @@ priv struct Diagnostics {
 
 priv fn describe(cell: u64, frame: heme.runtime.Frame) -> heme.schema.Description {
     let node = heme.schema.Description { name: "Lua Script", label: "Lua Script",kind: KIND,cell,activate: .Some(activate) }
-    for i in 0..frame.scripts.len() {
-        let item = frame.scripts[i]
-        if item.kind != KIND { continue }
-        let active = cell < frame.cells.len() && frame.cells[cell].integers[0] == i+1
-        node.actions.push(heme.schema.Action { label: if active { "Edit ${item.name}…" } else { "Use ${item.name}" },command: "script.$i" })
+    let library = frame.sdk.script().library
+    for item in library(frame) {
+        let i = item.0
+        if item.1 != KIND { continue }
+        let active = cell < frame.cell_count() && frame.index(cell,0) == i+1
+        node.actions.push(heme.schema.Action { label: if active { "Edit ${item.2}…" } else { "Use ${item.2}" },command: "script.$i" })
     }
     if node.actions.is_empty() { node.actions.push(heme.schema.Action { label: "New Lua Script", command: "script.new" }) }
     node.actions.push(heme.schema.Action { label: "Delete",command: "node.delete" })
@@ -108,7 +100,7 @@ priv fn describe(cell: u64, frame: heme.runtime.Frame) -> heme.schema.Descriptio
         if slot.role == "state" { continue }
         let kind = slot.initial.type_id.clone()
         if kind == "heme.tick" {
-            node.ports.push(heme.schema.Port { name: slot.name.clone(),input: true,kind,cell: frame.cells[cell].integers[1]+i,invoke: .Some(tick) })
+            node.ports.push(heme.schema.Port { name: slot.name.clone(),input: true,kind,cell: frame.index(cell,1)+i,invoke: .Some(tick) })
         } else {
             node.properties.push(heme.schema.Property { label: slot.name.clone(),input: heme.schema.Input { field: heme.schema.Hint { key: slot.name.clone(), label: slot.name.clone(),
                 type_id: kind, slot: i, readonly: slot.role == "outputs" }.bind(read_slot,write,.Some(slot_version)) } })

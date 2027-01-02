@@ -1,0 +1,51 @@
+namespace heme
+
+// A presentation override applies only to window passes. Simulation and
+// offscreen texture producers continue to use the authored camera.
+@derive(Copy,Eq)
+pub struct StageView {
+    pub camera: Option<View3D> = .None
+    pub yaw: f64 = 0.0
+    pub pitch: f64 = 0.0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub zoom: f64 = 1.0
+}
+
+@derive(Copy,Eq)
+pub struct StageRotation { pub a: f64,pub b: f64,pub d: f64,pub e: f64 }
+
+pub fn StageView.rotation(c: StageView) -> StageRotation {
+    StageRotation { a: std.f64.cos(c.yaw),b: std.f64.sin(c.yaw),d: std.f64.cos(c.pitch),e: std.f64.sin(c.pitch) }
+}
+
+pub fn StageRotation.rotate(r: StageRotation,p: types.Vector3,inverse: bool) -> types.Vector3 {
+    if inverse {
+        let z = r.d*p.z-r.e*p.y
+        return types.Vector3 { x: r.a*p.x-r.b*z,y: r.d*p.y+r.e*p.z,z: r.a*z+r.b*p.x }
+    }
+    let z = r.a*p.z-r.b*p.x
+    types.Vector3 { x: r.a*p.x+r.b*p.z,y: r.d*p.y-r.e*z,z: r.d*z+r.e*p.y }
+}
+
+pub fn StageRotation.orbit(r: StageRotation,p: types.Vector3,w: f64,h: f64,inverse: bool) -> types.Vector3 {
+    let v = r.rotate(types.Vector3 { x: p.x-w*0.5,y: p.y-h*0.5,z: p.z },inverse)
+    v.x += w*0.5; v.y += h*0.5
+    v
+}
+
+pub fn StageView.reframe(c: StageView,width: u64,height: u64,clear: u32,mut pixels: Vec<u32>) {
+    if (c.zoom == 1.0 && c.x == 0.0 && c.y == 0.0) || pixels.len() < width*height { return }
+    let next = Vec.filled(width*height,clear)
+    let mx = width.to_f64()*0.5
+    let my = height.to_f64()*0.5
+    for row in 0..height {
+        let y = my+(row.to_f64()+0.5-my-c.y)/c.zoom
+        if y < 0.0 || y >= height.to_f64() { continue }
+        for col in 0..width {
+            let x = mx+(col.to_f64()+0.5-mx-c.x)/c.zoom
+            if x >= 0.0 && x < width.to_f64() { next[row*width+col] = pixels[y.to_u64()*width+x.to_u64()] }
+        }
+    }
+    pixels = move next
+}

@@ -9,6 +9,16 @@ priv fn cancel_pointer(mut scene: ui.Scene<Msg>, mut s: State) {
 // A reference drag belongs to the window once it moves. Its source inspector may
 // disappear when hovering another node; cancel the toolkit press before switching.
 pub fn transfer_pointer_input(mut scene: ui.Scene<Msg>, mut s: State, input: ui.Input) -> bool {
+    if s.dock_drag is .Some(drag) {
+        match input {
+            .Move { x,y } | .Up { x,y } => {
+                let next = drag.clone()
+                target_pane(scene,s,ui.canvas.Pt.new(x,y),mut next)
+                s.dock_drag = .Some(move next)
+            },
+            _ => ()
+        }
+    }
     let .Some(previous) = s.transfer else { return false }
     match input {
         .Move { x, y } => {
@@ -34,8 +44,16 @@ pub fn transfer_pointer_input(mut scene: ui.Scene<Msg>, mut s: State, input: ui.
 }
 
 pub fn route_editor_event(window: ui.Window, event: ui.engine.HostEvent, mut scene: ui.Scene<Msg>, mut s: State) -> bool needs { ui.WindowHost } {
+    if event.kind == ui.engine.EV_DOWN || event.kind == ui.engine.EV_BLUR { s.navigation.focus = .None }
+    if picker_open(s) {
+        return window.route_event_with(event, mut scene, mut s,
+            { state, mut v => draw(0, state, mut v) },
+            { mut state, move message, move commands => update(mut state, move message, mut commands); move commands })
+    }
     if event.input(0.0,0.0) is .Some(input) {
-        if tool_input(mut s,scene,input) { return true }
+        let alternate = s.edit_viewport && event.kind == ui.engine.EV_DOWN && !(ui.engine.button_from_mods(event.mods) is .Left)
+        if !alternate && s.navigation.drag.is_none() && tool_input(mut s,scene,input) { return true }
+        if navigate_view(mut s,scene,input,event.mods) { return true }
         if event.mods & ui.engine.MOD_REPEAT == 0 { preview_input(mut s,scene,input) }
         if s.preview_keys && (event.kind == ui.engine.EV_KEY || event.kind == ui.engine.EV_TEXT) && input is .Key { mods, .. } && !mods.cmd && !mods.ctrl && !mods.opt { return true }
     }

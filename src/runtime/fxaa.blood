@@ -1,0 +1,100 @@
+namespace heme
+
+// A regular editable shader asset. Quality 1, 2 and 3 search two, five
+// and ten pixels in each direction. Zero bypasses the filter.
+pub fn Material.fxaa(mut frame: runtime.Frame, quality: u64) -> Option<Material> {
+    let source = fxaa_source()
+    let id = 4u64
+    while id-4 < frame.shaders.assets.len() && frame.shaders.assets[id-4].code.source != source { id += 1 }
+    if id-4 == frame.shaders.assets.len() {
+        let code = ShaderCode { source: source.clone(), web: source.clone(), inputs: [ShaderInput { name: "quality", width: 1 }] }
+        frame.shaders.assets.push(ShaderAsset { name: "FXAA", code })
+    }
+    let material = Material.create(mut frame,0xffffffff)?
+    if !material.set_shader(mut frame,Shader { id }) { return .None }
+    frame.shaders.set(material.id,id,"quality",0,if quality > 3 { 3.0 } else { quality.to_f64() })
+    .Some(material)
+}
+
+priv fn fxaa_source() -> str {
+    """
+fn shade(color: vec4f, uv: vec2f, quality: f32) -> vec4f {
+    let size = sampleSize(0u);
+    if quality < 0.5 || any(size<vec2f(1.0)) { return color; }
+    let pixel = vec2f(1.0)/size;
+    let dx = vec2f(pixel.x, 0.0);
+    let dy = vec2f(0.0, pixel.y);
+    let weights = vec3f(0.299, 0.587, 0.114);
+    let c = dot(color.rgb, weights);
+    let n = dot(sampleSlot(0u, uv-dy).rgb, weights);
+    let s = dot(sampleSlot(0u, uv+dy).rgb, weights);
+    let e = dot(sampleSlot(0u, uv+dx).rgb, weights);
+    let w = dot(sampleSlot(0u, uv-dx).rgb, weights);
+    let lo = min(c, min(min(n,s),min(e,w)));
+    let hi = max(c, max(max(n,s),max(e,w)));
+    let contrast = hi-lo;
+    let fast = quality < 1.5;
+    let fine = quality >= 2.5;
+    let threshold = select(select(0.125,0.0833,fine),0.2,fast);
+    if contrast < max(0.03125,hi*threshold) { return color; }
+
+    // Estimate edge orientation from the second differences of luminance.
+    let nw = dot(sampleSlot(0u,uv-dx-dy).rgb,weights);
+    let ne = dot(sampleSlot(0u,uv+dx-dy).rgb,weights);
+    let sw = dot(sampleSlot(0u,uv-dx+dy).rgb,weights);
+    let se = dot(sampleSlot(0u,uv+dx+dy).rgb,weights);
+    let horizontal = abs(nw+sw - 2.0*w)+2.0*abs(n+s - 2.0*c)+abs(ne+se - 2.0*e);
+    let vertical = abs(nw+ne - 2.0*n)+2.0*abs(w+e - 2.0*c)+abs(sw+se - 2.0*s);
+    let horiz = horizontal >= vertical;
+    let a = select(w,n,horiz);
+    let b = select(e,s,horiz);
+    let negative = abs(a-c)>abs(b-c);
+    let normal = select(dx,dy,horiz)*select(1.0,-1.0,negative);
+    let tangent = select(dy,dx,horiz);
+    let neighbor = select(b,a,negative);
+    let mid = 0.5*(c+neighbor);
+    let cutoff = max(0.001,abs(c-neighbor)*0.25);
+    // Walk both ways along the edge. Slot reads are nearest, so average
+    // the two sides explicitly at each half-pixel sample.
+    let span = select(select(5,10,fine),2,fast);
+    var distances = vec2f(f32(span+1));
+    var ends = vec2f(0.0);
+    for (var side=0;side<2;side++) {
+        let stride = tangent*select(-1.0,1.0,side==1);
+        for (var i=1;i<=span;i++) {
+            let at = uv+stride*f32(i);
+            let pair = sampleSlot(0u,at).rgb+sampleSlot(0u,at+normal).rgb;
+            let delta = 0.5*dot(pair,weights)-mid;
+            if abs(delta)>=cutoff {
+                distances[side] = f32(i);
+                ends[side] = delta;
+                break;
+            }
+        }
+    }
+    let nearest = select(ends.y,ends.x,distances.x<distances.y);
+    let offset = 0.5-min(distances.x,distances.y)/(distances.x+distances.y);
+    let edge = select(0.0,offset,nearest*(c-mid)<0.0);
+    let mean = (2.0*(n+s+w+e)+nw+ne+sw+se)/12.0;
+    let sub = smoothstep(0.0,contrast,abs(mean-c));
+    let blend = max(edge,sub*sub*select(0.5,0.75,fine));
+    let other = sampleSlot(0u,uv+normal);
+    return vec4f(mix(color.rgb,other.rgb,blend),color.a);
+}
+"""
+}
+
+test "FXAA materials share shader code and keep independent quality" {
+    let frame = runtime.Frame { sdk: sdk.host(), delta: 0.0, cells: [], texels: [], pixels: [] }
+    let low = Material.fxaa(mut frame,1) ?? Material {}
+    let high = Material.fxaa(mut frame,3) ?? Material {}
+    assert low.id != 0 && high.id != 0 && high.id != low.id
+    assert frame.shaders.assets.len() == 1
+    let id = low.shader(frame).id
+    assert id == high.shader(frame).id
+    assert frame.shaders.parameter(low.id,id,"quality",0) == 1.0
+    assert frame.shaders.parameter(high.id,id,"quality",0) == 3.0
+    let settings = RenderSettings.create(mut frame)
+    assert settings.set_effects(mut frame,[low])
+    assert settings.effects(frame)[0].id == low.id
+}

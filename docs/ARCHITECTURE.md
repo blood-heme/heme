@@ -104,7 +104,12 @@ retained. An explicit user deletion can remove a placeholder.
 
 Current `.hemod` bundles are ZIP archives with module.json, native and WASM
 targets, and module.mjs. Native modules expose runtime registration and optional
-editor UI function tables; compile with the same Blood/HEME revision as the host.
+editor UI function tables through independent v2 requests under v1 discovery.
+Registration submits module-local descriptors to a host sink. The runtime and
+editor pass nonescaping borrows with fixed dispatch tables. Private host
+storage can change independently. Public Blood 0.0.30 SDK layouts are
+negotiated at load time. See the
+[native protocol](../modules/native-modules/README.md).
 Native images remain pinned until exit. Unloading/hot replacement is not supported.
 
 The portable WASM entry uses JSON requests/responses and calls schema callbacks

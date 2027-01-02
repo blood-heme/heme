@@ -1,4 +1,11 @@
 @"#include <metal_stdlib>\n"
+@"#ifdef HEME_PREVIEW\n"
+@"#define HEME_NAV_ARG , constant float *nav [[buffer(1)]]\n"
+@"#define HEME_NAV(...) if (nav[2] > 0) { __VA_ARGS__ }\n"
+@"#else\n"
+@"#define HEME_NAV_ARG\n"
+@"#define HEME_NAV(...)\n"
+@"#endif\n"
 HEME_MSL(
 using namespace metal;
 float4 straight(float4 c) {
@@ -18,6 +25,12 @@ struct HemeSamples {
     bool post;
     device const uint *table;
     device const uint *atlas;
+    float2 size(uint slot) const {
+        if (post && slot == 0) return float2(previous.get_width(),previous.get_height());
+        if (slot >= table[0]) return float2(0);
+        device const uint *image = table+1+3*slot;
+        return float2(image[0],image[1]);
+    }
     float4 read(uint slot, float2 coord) const {
         if (post && slot == 0) {
             uint2 size = uint2(previous.get_width(),previous.get_height());
@@ -121,7 +134,7 @@ float3 rotateMesh(float3 v,device const uint *s) {
     float z = v.z*as_type<float>(s[7])-v.x*as_type<float>(s[6]);
     return float3(x,v.y*as_type<float>(s[5])+z*as_type<float>(s[4]),z*as_type<float>(s[5])-v.y*as_type<float>(s[4]));
 }
-vertex MeshOut meshVS(uint v [[vertex_id]], uint i [[instance_id]], device const uint *words [[buffer(0)]]) {
+vertex MeshOut meshVS(uint v [[vertex_id]], uint i [[instance_id]], device const uint *words [[buffer(0)]] HEME_NAV_ARG) {
     uint b = 4+i*12;
     device const uint *s = words+b;
     auto geo = geometry(s[10],v);
@@ -141,19 +154,28 @@ vertex MeshOut meshVS(uint v [[vertex_id]], uint i [[instance_id]], device const
         focal = param(words,7);
         zoom = param(words,8);
     }
-    float delta = eye.z-world.z;
-    float2 screen = (world.xy-eye.xy)*float2(1,-1)/halfSize;
-    float4 clip = float4(screen*zoom,0.5f-atan(world.z/4096.0f)/3.14159265f,1);
+    float3 view = world;
+    HEME_NAV(
+        float3 pivot = float3(nav[3],nav[4],nav[5]);
+        float3 d = world-pivot;
+        d.xz = d.xz*nav[6]+float2(d.z,-d.x)*nav[7];
+        d.yz = d.yz*nav[8]+float2(-d.z,d.y)*nav[9];
+        view = pivot+d;
+    )
+    float delta = eye.z-view.z;
+    float2 screen = (view.xy-eye.xy)*float2(1,-1)/halfSize;
+    float4 clip = float4(screen*zoom,0.5f-atan(view.z/4096.0f)/3.14159265f,1);
     if (focal>0) clip = float4(screen*focal,delta-0.1f,delta);
     else if (delta<0) clip.z = -1;
     if (s[11]&0x40000000u) { HEME_PROJECT_CALLS; }
+    HEME_NAV(clip.xy = clip.xy*nav[2] + float2(nav[0],-nav[1])*clip.w/halfSize;)
     return MeshOut{clip,b,geo.uv,world,rotateMesh(geo.n,s)};
 }
-fragment float4 meshFS(MeshOut in [[stage_in]], device const uint *words [[buffer(0)]],
-    device const uint *texels [[buffer(1)]],texture2d<float,access::read> previous [[texture(0)]]) {
+struct PickOut { float4 color [[color(0)]]; float4 point [[color(1)]]; ushort4 detail [[color(2)]]; };
+float4 shadeMesh(MeshOut in,device const uint *words,device const uint *texels,texture2d<float,access::read> previous,thread float3 &n) {
     uint b = in.base;
     float3 plane = cross(dfdx(in.world),dfdy(in.world));
-    float3 n = normalize(in.normal);
+    n = normalize(in.normal);
     if ((words[b+11]&0x40000000u) && dot(plane,plane)>0.00000001f) n = normalize(plane);
     float3 rgb = float3(0.15f);
     bool lit = false;
@@ -178,13 +200,25 @@ fragment float4 meshFS(MeshOut in [[stage_in]], device const uint *words [[buffe
     if (shaded.a<=0.0f) discard_fragment();
     return shaded;
 }
+fragment float4 meshFS(MeshOut in [[stage_in]],device const uint *words [[buffer(0)]],
+    device const uint *texels [[buffer(1)]],texture2d<float,access::read> previous [[texture(0)]]) {
+    float3 n;
+    return shadeMesh(in,words,texels,previous,n);
+}
+fragment PickOut pickFS(MeshOut in [[stage_in]],device const uint *words [[buffer(0)]],
+    device const uint *texels [[buffer(1)]],texture2d<float,access::read> previous [[texture(0)]]) {
+    float3 n;
+    float4 color = shadeMesh(in,words,texels,previous,n);
+    float id = float(words[in.base+8] >> 8);
+    return PickOut{color,float4(in.world,n.z<0 ? -id : id),ushort4(round(saturate(float4(n.xy*0.5f+0.5f,in.uv))*65535.0f))};
+}
 float2 deformVertex(float2 position, float2 corner, device const uint *p) {
     HEME_VERTEX_CALLS;
     return position;
 }
 struct Vertex { float4 position [[position]]; uint index [[flat]]; float2 local; };
 vertex Vertex sprite_vertex(uint v [[vertex_id]], uint i [[instance_id]],
-                            device const uint *words [[buffer(0)]]) {
+                            device const uint *words [[buffer(0)]] HEME_NAV_ARG) {
     device const uint *s = words + 4 + i*12;
     float2 origin = float2(as_type<float>(s[0]), as_type<float>(s[1]));
     float2 extent = float2(s[7], s[8]) * as_type<float>(s[2]);
@@ -194,7 +228,9 @@ vertex Vertex sprite_vertex(uint v [[vertex_id]], uint i [[instance_id]],
         uint table = words[5+12*words[3]+i];
         position = deformVertex(position,corner,words+table+1+3*words[table]);
     }
-    float2 p = position / float2(words[0],words[1]);
+    float2 size = float2(words[0],words[1]);
+    HEME_NAV(position = (position-size*0.5f)*nav[2]+size*0.5f+float2(nav[0],nav[1]);)
+    float2 p = position / size;
     return Vertex{float4(p.x*2-1, 1-p.y*2, 0, 1), i,corner};
 }
 fragment float4 sprite_fragment(Vertex in [[stage_in]], device const uint *words [[buffer(0)]],
@@ -205,19 +241,19 @@ fragment float4 sprite_fragment(Vertex in [[stage_in]], device const uint *words
     if (s[4]==0) {
         uint2 xy = uint2(pixel);
         float4 c;
-        if (previous.get_width() > words[0]) {
+        if (s[3] == 2 && (in.index == 0 || s[-8] != 0 || s[-2] >= 4)) {
             xy *= 2;
             c = (previous.read(xy)+previous.read(xy+uint2(1,0))+previous.read(xy+uint2(0,1))+previous.read(xy+uint2(1,1)))*0.25f;
         } else c = previous.read(xy);
-        return paint(straight(c),words,4+in.index*12,s[10],pixel/float2(words[0],words[1]),texels,previous);
+        return paint(straight(c),words,4+in.index*12,s[10],in.local,texels,previous);
     }
-    float2 uv = floor((s[11]&0x40000000u) ? in.local*float2(s[7],s[8]) : (pixel-origin)/as_type<float>(s[2]));
+    float2 uv = floor(in.local*float2(s[7],s[8]));
     if (any(uv < 0.0) || any(uv >= float2(s[7],s[8]))) discard_fragment();
     if (s[11]&0x20000000u) {
         device const uint *meta = words + words[5+12*words[3]+in.index]-8;
         float2 span = float2(meta[0],meta[1]);
         float2 tile = float2(as_type<float>(meta[2]),as_type<float>(meta[3]));
-        float2 local = uv+0.5f;
+        float2 local = (s[11]&0x40000000u) ? in.local*float2(s[7],s[8]) : uv+0.5f;
         float2 st = select(local/float2(s[7],s[8]),fract(local/max(tile,float2(1))),tile>0);
         float2 obj = (local+float2(meta[4],meta[5]))/float2(meta[6],meta[7]);
         float4 color = float4(1);
@@ -247,6 +283,6 @@ fragment float4 sprite_fragment(Vertex in [[stage_in]], device const uint *words
     uint offset = image ? words[image+2] : s[3];
     uint at = offset + (s[6]+uint(uv.y))*stride + s[5]+uint(uv.x);
     float4 color = unpack_unorm4x8_to_float(texels[at]);
-    return paint(color,words,4+in.index*12,s[10],(uv+0.5f)/float2(s[7],s[8]),texels,previous);
+    return paint(color,words,4+in.index*12,s[10],in.local,texels,previous);
 }
 )

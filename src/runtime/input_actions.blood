@@ -6,6 +6,7 @@ priv const CLICK_TAG: u64 = 0x48454d45434c4943
 priv const KEY_TAG: u64 = 0x48454d454b455950
 
 pub fn register_actions(mut registry: schema.Registry) {
+    let _ = registry.register(schema.NodeType { id: POINTER3_NODE,label: "Pointer Events 3D",category: "Input",cells: POINTER_CELLS,describe: pointer_description,construct: .Some(make_pointer) })
     let _ = registry.register(schema.NodeType { id: CLICK_NODE,label: "Click",category: "Input",cells: 2,describe: click_description,construct: .Some(make_click) })
     let _ = registry.register(schema.NodeType { id: KEY_PRESS_NODE,label: "Key Press",category: "Input",cells: 1,describe: key_description,construct: .Some(make_key) })
 }

@@ -115,6 +115,7 @@ pub fn runtime_inspector(s: State,key: LiveNode,mut v: ui.View<Msg>,st: Styles) 
 }
 
 priv fn runtime_fields(s: State,node: heme.schema.Description,frame: heme.runtime.Frame,mut v: ui.View<Msg>,st: Styles) {
+    let output = read_only_style(mut v,st)
     for i in 0..node.properties.len() {
         let field = node.properties[i].input.field
         if field.hidden_in("inspector") { continue }
@@ -124,7 +125,7 @@ priv fn runtime_fields(s: State,node: heme.schema.Description,frame: heme.runtim
             describe(s,value).clone()
         } else { (value.text() ?? value.data).clone() }
         v.text("label-$i",field.label,st.muted)
-        v.text_box("field-$i",compact_inspection(detail,96),.Fill,.Fixed { pt: 20.0 },st.text)
+        v.text_box("field-$i",compact_inspection(detail,96),.Fill,.Fixed { pt: 26.0 },output)
     }
     if !node.ports.is_empty() { heading(mut v,"ports","Live I/O") }
     for i in 0..node.ports.len() {

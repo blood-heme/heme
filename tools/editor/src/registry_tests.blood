@@ -38,3 +38,9 @@ test "player executes live links after releasing all registration data" {
         player.dispose(mut frame)
     }
 }
+
+test "direct catalog literals support controls before a module is installed" {
+    let catalog = Catalog {}
+    register_builtin_values(mut catalog)
+    assert catalog.value_type("heme.control.number").is_some()
+}

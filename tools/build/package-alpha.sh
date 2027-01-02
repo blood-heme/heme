@@ -25,7 +25,7 @@ for file in "$app/Contents/Resources/Blood/blood" "$app"/Contents/MacOS/* "$app"
     codesign --force --sign - "$file"
 done
 for item in project.heme Scenes Resources Arena.lua Wake.wgsl Wake.cpu.js README.md; do
-    ditto --noextattr --noqtn "examples/13. Ion Wake/$item" "$folder/Ion Wake/$item"
+    ditto --noextattr --noqtn "examples/G01. Ion Wake/$item" "$folder/Ion Wake/$item"
 done
 cat > "$folder/Read Me.txt" <<END
 HEME Editor $version

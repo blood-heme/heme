@@ -1,0 +1,53 @@
+namespace heme.editor
+
+test "dock positions, ordering, visibility and sizes survive restart and project changes" {
+    provide { std.Unsafe, Storage, SceneStorage, std.sys.MemFs, heme.modules.Native } {
+        let file = "/prefs/layout.json"
+        let s = State.new()
+        let storage = DockStorage.open(mut s,file)
+        move_panel(mut s,"graph",2,"viewport")
+        show_panel(mut s,"inspector",false)
+        s.docks.tabs.push(DockTab { id: "unavailable.hemod.stats", area: 0, active: false })
+        s.panels.scene = 287.0
+        storage.update(mut s,100,false)
+        assert !(std.sys.Fs.exists(file) ?? false)
+        s.panels.graph = 0.75
+        storage.update(mut s,200,false)
+        storage.update(mut s,250000200,false)
+
+        let restored = State.new()
+        let session = DockStorage.open(mut restored,file)
+        assert restored.docks.tabs == s.docks.tabs
+        assert panel_visible(restored,"graph") && !panel_visible(restored,"inspector")
+        assert restored.panels.scene == 287.0 && restored.panels.graph == 0.75
+        assert save_folder(mut restored,"/work/sample")
+        open_document(mut restored,"/work/sample")
+        assert restored.docks.tabs == s.docks.tabs
+
+        reset_layout(mut restored)
+        session.update(mut restored,250000201,true)
+        let fresh = State.new()
+        let _ = DockStorage.open(mut fresh,file)
+        assert fresh.docks.tabs == restored.docks.tabs && fresh.panels.scene == restored.panels.scene
+    }
+}
+
+test "legacy docks migrate on edit and preserve nested splits and divider changes" {
+    provide { std.sys.MemFs } {
+        let file = "/layout.json"
+        std.sys.write_text(file,"{\"version\":1,\"panels\":{\"scene\":230,\"inspector\":284,\"graph\":0.5},\"tabs\":[{\"id\":\"graph\",\"area\":0,\"active\":true}]}")?
+        let s = State.new()
+        let storage = DockStorage.open(mut s,file)
+        assert s.panels.scene == 230.0 && panel_area(s,"graph") == 0 && s.docks.splits.is_empty()
+        split_panel(mut s,"graph",2,.Right)
+        let target = panel_area(s,"graph")
+        split_panel(mut s,"inspector",target,.Bottom)
+        assert s.docks.splits.len() == 2
+        storage.update(mut s,100,true)
+        s.docks.splits[1].fraction = 365
+        storage.update(mut s,200,true)
+        let fresh = State.new()
+        let _ = DockStorage.open(mut fresh,file)
+        assert fresh.docks.splits == s.docks.splits && fresh.docks.tabs == s.docks.tabs
+    }
+}

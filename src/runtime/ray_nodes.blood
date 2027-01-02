@@ -1,0 +1,96 @@
+namespace heme
+
+pub const POINTER_RAY: str = "heme.pointer_ray"
+pub const RAYCAST_3D: str = "heme.raycast_3d"
+pub const COLLIDER_3D: str = "heme.collider_3d"
+
+pub fn register_rays(mut registry: schema.Registry) {
+    let _ = registry.register(schema.NodeType { id: POINTER_RAY,label: "Pointer Ray",category: "3D",cells: 1,describe: ray_description,construct: .Some(make_ray) })
+    let _ = registry.register(schema.NodeType { id: RAYCAST_3D,label: "Raycast 3D",category: "3D",cells: 1,describe: cast_description,construct: .Some(make_cast) })
+    let _ = registry.register(schema.NodeType { id: COLLIDER_3D,label: "Collider 3D",category: "3D",cells: 1,describe: collider_description,construct: .Some(make_collider) })
+}
+
+priv fn pick_port(cell: u64) -> schema.Port {
+    schema.Port { name: "pointer",input: false,kind: POINTER3_NODE,type_label: "Pointer",color: 0x73bfea,cell,exclusive: true }
+}
+
+priv fn ray_blueprint(c: schema.Context,move node: schema.Description,data: runtime.Cell) -> Result<schema.Blueprint,str> {
+    let pass = scene_renderer(c)
+    let links: Vec<schema.Link> = []
+    if pass != schema.ROOT { links.push(schema.Link { source: node.cell,output: "pointer",target: pass,input: "pointers" }) }
+    .Ok(schema.Blueprint { node: move node,cells: [data],links })
+}
+priv fn make_ray(c: schema.Context) -> Result<schema.Blueprint,str> {
+    ray_blueprint(c,ray_description(c.frame.cells.len(),c.frame),runtime.Cell {})
+}
+priv fn make_cast(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let data = runtime.Cell {}
+    data.numbers[5] = -1.0
+    ray_blueprint(c,cast_description(c.frame.cells.len(),c.frame),data)
+}
+priv fn make_collider(c: schema.Context) -> Result<schema.Blueprint,str> {
+    let data = runtime.Cell {}
+    for i in 9..12 { data.numbers[i] = 1.0 }
+    .Ok(schema.Blueprint { node: collider_description(c.frame.cells.len(),c.frame),cells: [data] })
+}
+
+priv fn ray_read(cell: u64,i: u64,frame: runtime.Frame) -> schema.Value {
+    let d = frame.cells[cell]
+    let owner = d.integers[1]
+    if owner == 0 || owner > frame.cells.len() { return schema.number_value(0.0) }
+    let window = frame.cells[owner-1].integers[1]
+    if window >= frame.cells.len() { return schema.number_value(0.0) }
+    let w = frame.cells[window].integers[0]
+    let h = frame.cells[window].integers[1]
+    let ray = renderer_view(owner-1,w,h,frame).pointer_ray(w,h,d.numbers[0],d.numbers[1])
+    let v = if i < 3 { ray.origin } else { ray.direction }
+    schema.number_value([v.x,v.y,v.z][i%3])
+}
+priv fn ray_description(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    let node = signal_node(cell,POINTER_RAY,"Pointer Ray",["X","Y"],["Origin X","Origin Y","Origin Z","Direction X","Direction Y","Direction Z"],ray_read)
+    node.ports.push(pick_port(cell))
+    node
+}
+priv fn cast_description(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    let node = signal_node(cell,RAYCAST_3D,"Raycast 3D",["Origin X","Origin Y","Origin Z","Direction X","Direction Y","Direction Z"],
+        ["World X","World Y","World Z","Normal X","Normal Y","Normal Z","U","V","Distance","Pick ID","Object"],cast_read)
+    let mode = schema.Hint { key: "mode",label: "Picking",type_id: schema.NUMBER_VALUE,slot: 0 }.bind(pick_mode,change_mode)
+    mode.choices = ["Mesh","Bounds","Collider"]
+    node.properties.push(schema.Property { label: "Picking",input: schema.Input { field: mode } })
+    node.ports.push(pick_port(cell))
+    node.ports.push(schema.Port { name: "cast",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(cast_ray) })
+    node
+}
+priv fn cast_read(cell: u64,i: u64,frame: runtime.Frame) -> schema.Value {
+    let d = frame.cells[cell]
+    schema.number_value(if i == 10 { d.integers[0].to_f64() } else { d.numbers[6+i] })
+}
+priv fn cast_ray(_source: u64,cell: u64,mut frame: runtime.Frame) -> bool {
+    let d = frame.cells[cell]
+    let owner = d.integers[1]
+    d.integers[0] = 0
+    for i in 6..16 { d.numbers[i] = 0.0 }
+    if owner > 0 && owner <= frame.cells.len() {
+        let ray = Ray3D { origin: point3(d.numbers[0],d.numbers[1],d.numbers[2]),direction: point3(d.numbers[3],d.numbers[4],d.numbers[5]) }
+        let mode = if d.integers[11] == 1 { PickMode.Bounds } else if d.integers[11] == 2 { PickMode.Collider } else { PickMode.Mesh }
+        if Renderer2D.from_cell(owner-1,frame).raycast(frame,ray,mode) is .Some(hit) {
+            d.integers[0] = hit.object.cell+1
+            d.numbers[6] = hit.point.x; d.numbers[7] = hit.point.y; d.numbers[8] = hit.point.z
+            d.numbers[9] = hit.normal.x; d.numbers[10] = hit.normal.y; d.numbers[11] = hit.normal.z
+            d.numbers[12] = hit.uv.x; d.numbers[13] = hit.uv.y
+            d.numbers[14] = hit.distance; d.numbers[15] = hit.object.pick_id(frame)
+        }
+    }
+    d.revision += 1
+    frame.cells[cell] = d
+    true
+}
+
+pub fn attach_collider(source: u64,target: u64,mut frame: runtime.Frame) { frame.cells[target].integers[9] = source+1 }
+pub fn detach_collider(_source: u64,target: u64,mut frame: runtime.Frame) { frame.cells[target].integers[9] = 0 }
+priv fn collider_description(cell: u64,_frame: runtime.Frame) -> schema.Description {
+    let fields = schema.bound_properties<BoxSettings>(signal_input,set_signal_input)
+    schema.Description { cell,kind: COLLIDER_3D,label: "Collider 3D",name: "Collider 3D",properties: fields,
+        actions: [schema.Action { label: "Delete",command: "node.delete" }],
+        ports: [schema.Port { name: "collider",input: false,kind: COLLIDER_3D,type_label: "Collider",color: 0x73bfea,cell }] }
+}

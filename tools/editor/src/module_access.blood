@@ -1,0 +1,96 @@
+namespace heme.editor
+
+// Native providers borrow a catalog or editor state. Only the table at the
+// head of the borrow is part of the SDK. Never retain a state borrow.
+@repr(C)
+pub struct CatalogAccess {
+    pub value: fn(Catalog,str) -> Option<ValueType>
+    pub add: fn(mut Catalog,ValueType) -> bool
+    pub tool: fn(mut Catalog,ViewportTool) -> bool
+}
+pub fn Catalog.value_type(catalog: Catalog,id: str) -> Option<ValueType> {
+    let api = catalog.access ?? return lookup_control(catalog,id)
+    let find = api.value
+    find(catalog,id).clone()
+}
+pub fn Catalog.register_value(mut catalog: Catalog,value: ValueType) -> bool {
+    let api = catalog.access ?? return add_control(mut catalog,value)
+    let add = api.add
+    add(mut catalog,value)
+}
+pub fn Catalog.register_tool(mut catalog: Catalog,tool: ViewportTool) -> bool {
+    let api = catalog.access ?? return add_tool(mut catalog,tool)
+    let add = api.tool
+    add(mut catalog,tool)
+}
+
+@repr(C)
+pub struct EditorAccess {
+    pub read: fn(State,FieldRef) -> Option<heme.schema.Value>
+    pub write: fn(mut State,FieldRef,heme.schema.Value,bool) -> bool
+    pub render: fn(mut State)
+    pub popup: fn(State) -> Option<ValuePopup>
+    pub dismiss: fn(mut State)
+    pub text: fn(State,FieldRef) -> Option<str>
+    pub edit: fn(mut State,FieldRef,Option<str>)
+    pub bound: fn(State,FieldRef,str,str,f32,mut ui.View<Msg>,Styles) -> bool
+    pub style: fn(State,FieldRef,mut ui.View<Msg>,Styles) -> ui.StyleId
+    pub drag: fn(State,FieldRef,mut ui.View<Msg>)
+    pub handle: fn(State,FieldRef,mut ui.View<Msg>,Styles)
+    pub field: fn(State,Node,str,bool) -> Option<FieldRef>
+    pub fields: fn(State,str) -> Vec<(FieldRef,bool)>
+    pub selected: fn(State,str) -> Option<FieldRef>
+    pub captured: fn(State) -> bool
+}
+
+priv fn render_preview(mut s: State) { s.preview.render() }
+priv fn current_popup(s: State) -> Option<ValuePopup> { s.value_popup.clone() }
+priv fn dismiss_popup(mut s: State) { s.value_popup = .None }
+priv fn field_text(s: State,r: FieldRef) -> Option<str> { s.editor_data.lookup(r).clone() }
+priv fn edit_text(mut s: State,r: FieldRef,value: Option<str>) {
+    if value is .Some(text) { s.editor_data.insert(r,text.clone()) }
+    else { let _ = s.editor_data.remove(r) }
+}
+priv fn pointer_captured(s: State) -> bool { s.tooling.captured }
+priv fn selected_field(s: State,role: str) -> Option<FieldRef> {
+    let index = find_node(s.nodes,s.selected)
+    if index >= s.nodes.len() { return .None }
+    tool_field(s,s.nodes[index],role)
+}
+priv fn visible_fields(s: State,role: str) -> Vec<(FieldRef,bool)> {
+    let result: Vec<(FieldRef,bool)> = []
+    for node in s.nodes {
+        if node.unavailable { continue }
+        let field = tool_field(s,node,role,false) ?? continue
+        result.push((field,node.id == s.selected))
+    }
+    result
+}
+
+pub fn state_access() -> EditorAccess {
+    EditorAccess {
+        read: read_field,
+        write: write_field,
+        render: render_preview,
+        popup: current_popup,
+        dismiss: dismiss_popup,
+        text: field_text,
+        edit: edit_text,
+        bound: bound_input,
+        style: field_style,
+        drag: field_input_drag,
+        handle: binding_handle,
+        field: tool_field,
+        fields: visible_fields,
+        selected: selected_field,
+        captured: pointer_captured
+    }
+}
+
+pub fn catalog_access() -> CatalogAccess {
+    CatalogAccess {
+        value: lookup_control,
+        add: add_control,
+        tool: add_tool
+    }
+}

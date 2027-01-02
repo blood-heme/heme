@@ -2,6 +2,10 @@
 <h2>Draw a sprite</h2><ol><li>Open Resources and create a Texture. Replace the white placeholder with a PNG.</li><li>Add a Sprite2D and choose the texture in its inspector. Connect the sprite output to the Renderer’s renderables array.</li><li>Set both origin components to <code>0.5</code> to scale around the center. Set the position to the center of the stage.</li></ol>
 <h2>Share a material</h2><p>Create a Material in Resources. Start with Grayscale or Posterize to see the effect clearly. Assign it to the sprite. Editing this resource updates every object that uses it.</p>
 <p>Add textures with <b>+ Sampler</b>. A slot’s position determines its sampler index. Override an individual slot on the object to reuse the material with a different texture. A resolved slot zero takes precedence over the object’s texture.</p>
+<h2>Smooth edges with FXAA</h2>
+<p>Create Render Settings in Resources and assign it to the renderer. Under Post Processing, choose <b>+ FXAA…</b> and pick Low, Medium or High. Heme creates an editable Material and appends it to the stack. Reuse it with <b>+ Add Material…</b> in another stack. Place it after effects that introduce hard edges.</p>
+<p>The quality input sets the search distance along an edge. Values 1, 2 and 3 search up to two, five and ten pixels on each side. Zero passes the image through. Remove the material from the stack to skip the pass entirely. FXAA runs on Metal and WebGPU. It works on the current frame, so it cannot eliminate all shimmer in motion.</p>
+<p>In post-processing shaders, <code>sampleSlot(0u, uv)</code> reads the previous pass. <code>sampleSize(0u)</code> gives its width and height in pixels. Other indices return the dimensions of the corresponding sampler, or zero for an empty slot.</p>
 <h2>Write a shader</h2><p>Create a Shader in Resources and edit its WGSL source. This fragment exposes a numeric control named <code>amount</code>.</p>
 <pre><code>fn shade(color: vec4f, uv: vec2f, amount: f32) -&gt; vec4f {
     let gain = 1.0 - amount * uv.y;
@@ -23,3 +27,12 @@ fn projectVertex(clip: vec4f, uv: vec2f) -&gt; vec4f {
     let grid = vec2f(160.0, 120.0);
     return vec4f(round(clip.xy / clip.w * grid) / grid * clip.w, clip.zw);
 }</code></pre>
+<h2>Pick a mesh</h2>
+<ol>
+<li>Add <strong>Pointer Events 3D</strong> and connect its pointer output to the Renderer's pointers input.</li>
+<li>Select a Mesh Instance and give it a Pick ID. Use the same ID on several parts when they share an action, like the handle and knob in Last Fare.</li>
+<li>Switch the viewport to Interact. Watch Object, Pick ID, UV and the world position while moving the pointer. Object identifies the individual mesh. A zero Object means the ray missed.</li>
+<li>Connect clicked to a Tick input or bind Clicked ID to a numeric property. Drag X and Drag Y report movement once the pointer moves five stage pixels. Releasing after a drag cannot trigger a click.</li>
+</ol>
+<p>GPU mode uses the previous Metal or WebGPU mesh pass, including shader deformation, depth and discarded fragments. Sprites and post-processing are outside that pass. CPU fallback uses undeformed triangles. Choose Bounds for a quick box test, or link a Collider 3D to a mesh and choose Collider for a custom box in local coordinates.</p>
+<p>For a world-space query, use Raycast 3D. Supply its origin and direction directly or bind them to Pointer Ray, which converts stage X and Y through the active camera. Connect both nodes to the renderer. Send a Tick to cast and read the closest hit.</p>

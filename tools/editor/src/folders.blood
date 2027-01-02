@@ -10,10 +10,12 @@ pub struct Document {
 pub fn read_document(path: str) -> Result<Document,str> needs { std.sys.Fs } {
     let file = if std.sys.Fs.exists("$path/project.heme") ?? false { "$path/project.heme" } else { path.clone() }
     let text = std.sys.Fs.read_text(file) ?? return .Err("Cannot open project. Select a HEME project folder.")
-    let .Ok(folder) = (try std.json.decode<Folder>(text)) else {
-        let .Ok(data) = read_project(file) else { return .Err("Invalid HEME project.") }
-        return .Ok(Document { path: file.clone(), data: data.clone() })
+    let is_folder = heme.modules.project_header(text)?
+    if !is_folder {
+        let data = decode_project(text)?
+        return .Ok(Document { path: file.clone(), data: move data })
     }
+    let folder = std.json.decode<Folder>(text) ?? return .Err("Invalid project folder manifest.")
     if !folder.library.valid() { return .Err("Invalid scene library or startup scene.") }
     let root = std.path.parent(file) ?? "."
     let bytes = std.sys.Fs.read("$root/${heme.scene.asset_file(folder.alternate)}") ?? return .Err("Missing project resource library.")
@@ -24,7 +26,8 @@ pub fn read_document(path: str) -> Result<Document,str> needs { std.sys.Fs } {
         let message = "Cannot open scene ${entry.name}."
         let source = std.sys.Fs.read("$root/${entry.file()}") ?? return .Err(message)
         let data = std.json.decode_bytes<ProjectData>(source) ?? return .Err(message)
-        if validate_project(data).is_some() || upgrade_geometry(mut data).is_some() { return .Err(message) }
+        if validate_project(data) is .Some(reason) { return .Err("$message $reason") }
+        if upgrade_geometry(mut data).is_some() { return .Err(message) }
         if (assets.cells.any { item => item.index >= data.cells.len() }) { return .Err(message) }
         if entry.id == folder.library.startup {
             if !attach_scene(mut data,assets,folder) { return .Err(message) }
@@ -67,9 +70,16 @@ priv fn commit_folder(mut s: State, root: str) -> bool needs { std.sys.Fs } {
     if root.is_empty() || !s.project.library.valid() { return false }
     let file = "$root/project.heme"
     if s.project.path == .Some(file.clone()) && !s.project.folder { return false }
-    if s.project.path != .Some(file.clone()) && (std.sys.Fs.exists(file) ?? true) { return false }
+    let exists = std.sys.Fs.exists(file) ?? return false
+    if exists {
+        if s.project.path != .Some(file.clone()) { return false }
+        let current = std.sys.Fs.read_text(file) ?? return false
+        let .Ok(true) = heme.modules.project_header(current) else { return false }
+    }
     for dir in ["Scenes","Resources","Cache","Modules"] { std.sys.Fs.make_dir_all("$root/$dir") ?? return false }
     let folder = project_folder(s)
+    folder.library.format = heme.scene.FOLDER_FORMAT
+    folder.editor_version = heme.modules.EDITOR_VERSION
     folder.alternate = !folder.alternate
     for i in 0..folder.modules.len() {
         let source = module_path(s.project,folder.modules[i])

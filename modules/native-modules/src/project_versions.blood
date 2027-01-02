@@ -1,0 +1,43 @@
+namespace heme.modules
+
+// Development builds sort after the last published alpha. The release check
+// requires the packaged version to agree with the writer before shipping.
+pub const EDITOR_VERSION: str = "0.1.0-alpha.4"
+pub const ENGINE_VERSION: str = "0.1.0"
+pub const BLOOD_VERSION: str = "0.0.30"
+
+pub fn version_error(required: str,installed: str,product: str) -> Option<str> {
+    let need = semver.Version.parse(required) ?? return .Some("Invalid $product version.")
+    let host = semver.Version.parse(installed) ?? return .Some("Invalid installed $product version.")
+    if need.cmp_precedence(host) is .Greater {
+        return .Some("Requires $product $required or later. Installed $installed.")
+    }
+    .None
+}
+
+// Inspect before decoding either document shape. A failed folder decode must
+// never be retried as a legacy project with default fields.
+pub fn project_header(text: str) -> Result<bool,str> {
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text))
+    let library = cursor.get_field("library") ?? return .Err("Invalid project header.")
+    let writer = cursor.get_field("editor_version") ?? return .Err("Invalid editor version.")
+    if writer is .Some(field) {
+        let version = field.as_str() ?? return .Err("Invalid editor version.")
+        if version_error(version,EDITOR_VERSION,"HEME editor") is .Some(reason) { return .Err(reason.clone()) }
+    }
+    if library is .Some(index) {
+        let format = index.field("format") ?? return .Err("Missing project folder format.")
+        let number = format.as_u64() ?? return .Err("Invalid project folder format.")
+        if number != 1 && number != heme.scene.FOLDER_FORMAT {
+            return .Err("Unsupported project folder format $number. This editor supports up to ${heme.scene.FOLDER_FORMAT}.")
+        }
+        if number != 1 && writer.is_none() { return .Err("Missing project editor version.") }
+        return .Ok(true)
+    }
+    let version = cursor.field("version") ?? return .Err("Missing project version.")
+    let runtime = cursor.field("runtime") ?? return .Err("Missing project runtime.")
+    let v = version.as_u64() ?? return .Err("Invalid project version.")
+    let r = runtime.as_u64() ?? return .Err("Invalid project runtime.")
+    if heme.scene.version_error(v,r) is .Some(reason) { return .Err(reason.clone()) }
+    .Ok(false)
+}

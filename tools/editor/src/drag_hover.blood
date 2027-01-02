@@ -8,15 +8,15 @@ pub fn presented_rect(scene: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect> {
 }
 
 pub fn drag_node_at(s: State, scene: ui.Scene<Msg>, point: ui.canvas.Pt) -> Option<u64> {
-    let list = ui.key("shell").child("editor").child("workspace").child("scene").child("nodes")
+    let list = panel_root(s,"scene").child("scene").child("nodes")
     if presented_rect(scene, list) is .Some(rect) && contains(rect, point) {
         for node in s.nodes {
             if !graph_visible(s, node) { continue }
             if presented_rect(scene, list.child("node-${node.id}")) is .Some(row) && contains(row, point) { return .Some(node.id) }
         }
     }
-    let graph = graph_rect(scene)
-    if s.graph_view && !s.resource_tab && contains(graph, point) {
+    let graph = graph_rect(s,scene)
+    if s.graph_view && contains(graph, point) {
         return hit_node(s, s.camera.world(ui.canvas.Pt.new(point.x-graph.x, point.y-graph.y)))
     }
     .None
@@ -40,10 +40,11 @@ pub fn hover_drag_node(mut s: State, scene: ui.Scene<Msg>, transfer: Transfer) -
 }
 
 pub fn reveal_at(mut s: State, rect: ui.Rect, point: ui.canvas.Pt, control: bool) {
-    if !control || !s.graph_view || s.resource_tab || s.project_settings || s.context.is_some() ||
+    if !control || !s.graph_view || s.project_settings || s.context.is_some() ||
         s.binding_menu.is_some() || s.value_popup.is_some() || !contains(rect,point) {
-        s.reveal_properties = .None
+        reveal_graph_fields(mut s,.None)
         return
     }
-    s.reveal_properties = hit_node(s,s.camera.world(ui.canvas.Pt.new(point.x-rect.x,point.y-rect.y)))
+    let hovered = hit_node(s,s.camera.world(ui.canvas.Pt.new(point.x-rect.x,point.y-rect.y)))
+    reveal_graph_fields(mut s,hovered)
 }

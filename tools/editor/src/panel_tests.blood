@@ -9,13 +9,13 @@ test "panel dividers resize the same graph and Scene toggles without changing it
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
         let workspace = ui.key("shell").child("editor").child("workspace")
-        let scene_rect = shown_rect(scene, workspace.child("scene"))
+        let scene_rect = shown_rect(scene, dock_area_id(0).child("scene"))
         let divider_rect = shown_rect(scene, workspace.child("scene-divider"))
         route_test_input(mut scene, mut state, .Down { x: divider_rect.x+3.0, y: divider_rect.y+180.0 })
         route_test_input(mut scene, mut state, .Move { x: divider_rect.x+83.0, y: divider_rect.y+180.0 })
         route_test_input(mut scene, mut state, .Up { x: divider_rect.x+83.0, y: divider_rect.y+180.0 })
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}) { s, mut v => draw(0, s, mut v) }
-        assert shown_rect(scene, workspace.child("scene")).w == scene_rect.w+80.0
+        assert shown_rect(scene, dock_area_id(0).child("scene")).w == scene_rect.w+80.0
         assert state.panels.scene == 278.0
         let sizes = panel_sizes(state, 1240.0, 780.0)
         let cmds = ui.Cmds.new<Msg>()
@@ -29,5 +29,110 @@ test "panel dividers resize the same graph and Scene toggles without changing it
         send(mut state, .ToggleScene, mut cmds)
         assert state.panels.scene == 278.0
     }
+    }
+}
+
+test "pointer drag moves and reorders dock tabs without modifying the scene" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        reset_layout(mut s)
+        let scene = ui.Scene.open<Msg>(1024,1240.0,780.0)
+        let shell = ui.Window.headless(.Dark)
+        draw_drag_test(mut scene,s,mut shell)
+        let source = shown_rect(scene,dock_area_id(3).child("tabs").child("tab-resources"))
+        let target = shown_rect(scene,dock_area_id(0).child("tabs").child("tab-scene"))
+        route_test_input(mut scene,mut s,.Down { x: source.x+10.0,y: source.y+12.0 })
+        assert s.dock_drag.is_some()
+        route_test_input(mut scene,mut s,.Move { x: target.x+9.0,y: target.y+12.0 })
+        assert s.dock_drag is .Some(drag) && drag.moving && drag.area == 0
+        draw_drag_test(mut scene,s,mut shell)
+        route_test_input(mut scene,mut s,.Up { x: target.x+9.0,y: target.y+12.0 })
+        assert s.dock_drag.is_none()
+        assert s.graph_view && s.resource_tab && !s.show_scene
+        assert panel_area(s,"resources") == 0
+        assert area_tabs(s,0)[0] == panel_index(s,"resources")
+        draw_drag_test(mut scene,s,mut shell)
+        let tab = shown_rect(scene,dock_area_id(0).child("tabs").child("tab-scene"))
+        route_test_input(mut scene,mut s,.Down { x: tab.x+10.0,y: tab.y+12.0 })
+        route_test_input(mut scene,mut s,.Up { x: tab.x+10.0,y: tab.y+12.0 })
+        assert s.show_scene && !s.resource_tab
+        assert !s.project.dirty
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
+    }
+}
+
+test "dock maximization is reversible and unavailable panel slots survive a reload" {
+    let s = State.new()
+    reset_layout(mut s)
+    move_panel(mut s,"graph",0,"scene")
+    let tabs = s.docks.tabs.clone()
+    for pass in 0..2 {
+        dock_input(mut s,"graph",ui.InputEvent { kind: .Down { button: .Left, clicks: 2 },x: 5.0,y: 5.0,rect: ui.Rect.zero(),mods: ui.Mods {},time_ns: 0 },1240.0,780.0)
+        assert s.graph_view && s.docks.tabs == tabs
+        assert panel_area(s,"graph") == (if pass == 0 { 2u64 } else { 0u64 })
+        assert s.show_inspector == (pass == 1)
+    }
+    show_panel(mut s,"graph",false)
+    s.docks.tabs.push(DockTab { id: "sample.offline",area: 0,active: true })
+    sync_docks(mut s)
+    assert s.graph_view && panel_visible(s,"graph")
+    assert s.docks.tabs.any { t => t.id == "sample.offline" && t.active }
+    reset_layout(mut s)
+    assert panel_area(s,"graph") == 3 && s.show_scene && s.show_inspector
+}
+
+test "compact tabs split Resources below Scene and Graph beside Viewport by pointer" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        reset_layout(mut s)
+        let scene = ui.Scene.open<Msg>(2048,1240.0,780.0)
+        let shell = ui.Window.headless(.Dark)
+        draw_drag_test(mut scene,s,mut shell)
+        let tabs = dock_area_id(3).child("tabs")
+        let graph = shown_rect(scene,tabs.child("tab-graph"))
+        let resources = shown_rect(scene,tabs.child("tab-resources"))
+        assert graph.h == 26.0 && graph.w >= 50.0 && graph.w < resources.w
+        for id in ["resources","graph"] {
+            let source = shown_rect(scene,tabs.child("tab-$id"))
+            let target = shown_rect(scene,dock_area_id(if id == "graph" { 2 } else { 0 }))
+            let x = if id == "graph" { target.x+target.w-24.0 } else { target.x+target.w*0.5 }
+            let y = if id == "graph" { target.y+target.h*0.5 } else { target.y+target.h-24.0 }
+            route_test_input(mut scene,mut s,.Down { x: source.x+9.0,y: source.y+10.0 })
+            route_test_input(mut scene,mut s,.Move { x,y })
+            draw_drag_test(mut scene,s,mut shell)
+            assert s.dock_drag is .Some(drag) && drag.edge != .Center
+            route_test_input(mut scene,mut s,.Up { x,y })
+            draw_drag_test(mut scene,s,mut shell)
+        }
+        assert s.docks.splits.len() == 2 && s.show_scene && s.graph_view && s.resource_tab
+        let left = shown_rect(scene,panel_root(s,"scene"))
+        let below = shown_rect(scene,panel_root(s,"resources"))
+        let viewport = shown_rect(scene,panel_root(s,"viewport"))
+        let right = shown_rect(scene,panel_root(s,"graph"))
+        assert left.y+left.h <= below.y && left.x == below.x
+        assert viewport.x+viewport.w <= right.x && viewport.y == right.y
+        let bar = panel_root(s,"graph").child("graph-panel").child("toolbar")
+        let crumbs = shown_rect(scene,bar.child("breadcrumbs"))
+        let controls = shown_rect(scene,bar.child("camera"))
+        assert crumbs.x+crumbs.w <= controls.x+0.5 && std.f32.abs(crumbs.y-controls.y) <= 2.0
+        let divider = shown_rect(scene,branch_id(s,panel_area(s,"graph")).child("divider"))
+        assert divider.w > 0.0
+        route_test_input(mut scene,mut s,.Down { x: divider.x+3.0,y: divider.y+40.0 })
+        route_test_input(mut scene,mut s,.Move { x: divider.x+33.0,y: divider.y+40.0 })
+        route_test_input(mut scene,mut s,.Up { x: divider.x+33.0,y: divider.y+40.0 })
+        draw_drag_test(mut scene,s,mut shell)
+        let changed = shown_rect(scene,panel_root(s,"viewport"))
+        assert changed.w > viewport.w+28.0 && changed.w < viewport.w+32.0
+        let size = graph_size(s,1240.0,780.0)
+        let group = group_nodes(mut s,[2,3])
+        open_graph(mut s,group,size.w,size.h)
+        draw_drag_test(mut scene,s,mut shell)
+        let root = bar.child("breadcrumbs").child("root")
+        assert scene.control(root).is_some()
+        route_test_input(mut scene,mut s,.Activate { id: root })
+        assert s.scope == 0
+        shell.core.plan_frame()
+        assert shell.core.gpu.error.is_none()
     }
 }

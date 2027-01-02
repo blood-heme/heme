@@ -1,0 +1,14 @@
+namespace lastfare
+
+priv fn bind_native(mut sink: heme.modules.Registration) {
+    let local = register(sink.api.local())
+    sink.submit(local)
+}
+
+@export("heme_module_v1")
+pub fn entry(address: u64, size: u64, abi: u64) -> u32 {
+    provide { std.Unsafe } { heme.modules.publish(address,size,abi,heme.modules.Exports { bind: bind_native }) }
+}
+
+@export("heme_module_web")
+pub fn web(request: [u8], mut response: [u8]) -> u64 { heme.modules.web.call(register(heme.sdk.host()),request,mut response) }

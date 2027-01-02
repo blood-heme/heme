@@ -1,25 +1,40 @@
 namespace heme.editor
 
-pub const GRAPH_TAB_HEIGHT: f32 = 36.0
+pub const GRAPH_TAB_HEIGHT: f32 = 26.0
 
 @derive(Copy)
 pub enum Divider { Scene, Inspector, Preview }
 
-@derive(Copy)
+@derive(Copy,std.Json)
 pub struct Panels { pub scene: f32 = 198.0, pub inspector: f32 = 246.0, pub graph: f32 = 0.62 }
 
 @derive(Copy)
 pub struct PanelSizes { pub scene: f32, pub inspector: f32, pub center: f32, pub body: f32, pub graph: f32, pub preview: f32 }
 
 pub fn panel_sizes(s: State, width: f32, height: f32) -> PanelSizes {
-    let available = width-8.0-(if s.show_scene { 6.0 } else { 0.0 })-(if s.show_inspector { 6.0 } else { 0.0 })
-    let inspector_min = if s.show_inspector { 180.0f32 } else { 0.0f32 }
-    let scene = if s.show_scene { std.num.clamp(s.panels.scene, 140.0f32, std.num.max(140.0f32, available-180.0-inspector_min)) } else { 0.0 }
-    let inspector = if s.show_inspector { std.num.clamp(s.panels.inspector, inspector_min, std.num.max(inspector_min, available-scene-180.0)) } else { 0.0 }
-    let body = std.num.max(280.0f32, height-42.0-STATUS_HEIGHT)
-    let graph = if s.graph_view || s.resource_tab || s.monitor.activity { std.num.clamp((body-GRAPH_TAB_HEIGHT-6.0)*s.panels.graph, 150.0f32, body-GRAPH_TAB_HEIGHT-126.0) } else { 0.0 }
-    PanelSizes { scene, inspector, center: std.num.max(180.0f32, available-scene-inspector), body, graph,
-        preview: body-GRAPH_TAB_HEIGHT-graph-(if s.graph_view || s.resource_tab || s.monitor.activity { 6.0 } else { 0.0 }) }
+    let left = active_panel(s,0) != ROOT
+    let right = active_panel(s,1) != ROOT
+    let bottom = active_panel(s,3) != ROOT
+    let center = active_panel(s,2) != ROOT
+    let available = width-8.0-(if left { 6.0 } else { 0.0 })-(if right { 6.0 } else { 0.0 })
+    let minimum = if right { 180.0f32 } else { 0.0f32 }
+    let scene = if left { std.num.clamp(s.panels.scene, 160.0f32, std.num.max(160.0f32,available-180.0-minimum)) } else { 0.0 }
+    let inspector = if right { std.num.clamp(s.panels.inspector,minimum,std.num.max(minimum,available-scene-180.0)) } else { 0.0 }
+    let body = std.num.max(280.0f32,height-42.0-STATUS_HEIGHT)
+    let strip = if area_tabs(s,3).is_empty() { 0.0f32 } else { GRAPH_TAB_HEIGHT }
+    let room = body-strip
+    let graph = if !bottom { 0.0f32 } else if !center { room } else { std.num.clamp((room-6.0)*s.panels.graph,100.0f32,room-110.0) }
+    PanelSizes { scene,inspector,center: std.num.max(180.0f32,available-scene-inspector),body,graph,
+        preview: room-graph-(if bottom && center { 6.0 } else { 0.0 }) }
+}
+
+pub fn panel_width(s: State, id: str, width: f32, height: f32) -> f32 {
+    pane_size(s,panel_area(s,id),panel_sizes(s,width,height)).w
+}
+
+pub fn graph_size(s: State, width: f32, height: f32) -> ui.Size {
+    let size = pane_size(s,panel_area(s,"graph"),panel_sizes(s,width,height))
+    ui.Size { w: size.w,h: std.num.max(1.0f32,size.h-GRAPH_TAB_HEIGHT-GRAPH_TOOLBAR_HEIGHT) }
 }
 
 pub fn resize_panel(mut s: State, divider: Divider, event: ui.DragEvent, width: f32, height: f32) {
@@ -34,9 +49,9 @@ pub fn resize_panel(mut s: State, divider: Divider, event: ui.DragEvent, width: 
         }
     }
     let sizes = panel_sizes(s, width, height)
-    if s.show_scene { s.panels.scene = sizes.scene }
-    if s.show_inspector { s.panels.inspector = sizes.inspector }
-    s.panels.graph = if s.graph_view || s.resource_tab || s.monitor.activity { sizes.graph/(sizes.body-GRAPH_TAB_HEIGHT-6.0) } else { start.graph }
+    if sizes.scene > 0.0 { s.panels.scene = sizes.scene }
+    if sizes.inspector > 0.0 { s.panels.inspector = sizes.inspector }
+    s.panels.graph = if sizes.graph > 0.0 && sizes.preview > 0.0 { sizes.graph/(sizes.body-GRAPH_TAB_HEIGHT-6.0) } else { start.graph }
     if event.kind is .Cancel { s.panels = start }
 }
 

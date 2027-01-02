@@ -27,7 +27,8 @@ pub fn renderer_description(cell: u64, frame: runtime.Frame) -> schema.Descripti
             schema.Port { name: "renderables", input: true, kind: RENDERABLE_VALUE, type_label: "Renderable", color: 0x9da4d2, cell, many: true },
             schema.Port { name: "rendered", surface: true, input: false, kind: "heme.frame", type_label: "Frame", color: 0x88bfb8, cell: renderer.rendered.cell },
             schema.Port { name: "camera", input: true, kind: CAMERA_NODE, type_label: "Camera", color: 0x73bfea, cell, association: .Some(schema.Association { connect: attach_camera, disconnect: detach_camera }) },
-            schema.Port { name: "lights", input: true, kind: "heme.light_ref", type_label: "Light", color: 0xffcc66, cell, many: true, association: .Some(schema.Association { connect: attach_object, disconnect: detach_object }) }] }
+            schema.Port { name: "lights", input: true, kind: "heme.light_ref", type_label: "Light", color: 0xffcc66, cell, many: true, association: .Some(schema.Association { connect: attach_object, disconnect: detach_object }) },
+            schema.Port { name: "pointers",expose_unconnected: false,input: true,kind: POINTER3_NODE,type_label: "Pointer",color: 0x73bfea,cell,many: true,association: .Some(schema.Association { connect: attach_picker,disconnect: detach_picker }) }] }
 }
 pub layer RendererNodes: schema.Constructors needs { schema.Constructors, runtime.Session } {
     fn create(kind: str, context: schema.Context) -> Result<schema.Blueprint, str> {

@@ -1,0 +1,204 @@
+namespace heme.editor
+
+@derive(Copy)
+pub struct EditCamera {
+    pub owner: Option<u64> = .None
+    pub choice: CameraChoice = .Scene
+    pub free: Option<heme.View3D> = .None
+    pub ticket: u64 = 0
+    pub window: u64 = ROOT
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub yaw: f64 = 0.0
+    pub pitch: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct ViewDrag {
+    pub camera: EditCamera
+    pub x: f32
+    pub y: f32
+    pub scale: f64
+    pub look: bool
+    pub select: bool
+    pub moved: bool = false
+}
+
+pub struct Navigation {
+    pub focus: Option<(Option<u64>,u64,u64)> = .None
+    pub picker: Option<EditCamera> = .None
+    pub views: Vec<EditCamera> = []
+    pub drag: Option<ViewDrag> = .None
+    pub pending: Option<(Option<u64>,f64,f64,u64)> = .None
+}
+
+pub fn edit_camera(s: State,owner: Option<u64>,window: u64) -> EditCamera {
+    let ticket = if owner is .Some(i) && i < s.children.list.len() { s.children.list[i].ticket+1 } else { 0u64 }
+    if s.edit_viewport {
+        for c in s.navigation.views { if c.owner == owner && c.window == window && c.ticket == ticket { return c } }
+    }
+    EditCamera { owner,ticket,window }
+}
+
+pub fn save_camera(mut s: State,c: EditCamera) {
+    s.preview.dirty = true
+    for item in mut s.navigation.views {
+        if item.owner == c.owner && item.window == c.window && item.ticket == c.ticket { item = c; return }
+    }
+    s.navigation.views.push(c)
+}
+
+pub fn navigation_values(s: State,owner: Option<u64>,window: u64,size: heme.types.Texture) -> Vec<f32> {
+    if !s.edit_viewport || s.navigation.views.is_empty() { return [] }
+    let c = edit_camera(s,owner,window)
+    if !(c.choice is .Virtual) { return [] }
+    [c.x.to_f32(),c.y.to_f32(),c.zoom.to_f32(),size.width.to_f32()*0.5,size.height.to_f32()*0.5,0.0,
+        std.f64.cos(c.yaw).to_f32(),std.f64.sin(c.yaw).to_f32(),std.f64.cos(c.pitch).to_f32(),std.f64.sin(c.pitch).to_f32()]
+}
+
+pub fn EditCamera.transform(c: EditCamera) -> heme.StageView {
+    if !(c.choice is .Virtual) { return heme.StageView {} }
+    heme.StageView { camera: c.free,x: c.x,y: c.y,zoom: c.zoom,yaw: c.yaw,pitch: c.pitch }
+}
+
+pub fn edit_ray(s: State,owner: Option<u64>,window: u64,renderer: u64,width: u64,height: u64,x: f64,y: f64,frame: heme.runtime.Frame) -> heme.Ray3D {
+    let c = edit_camera(s,owner,window)
+    let view = camera_override(s,c,width,height,frame) ?? heme.renderer_view(renderer,width,height,frame)
+    let ray = view.pointer_ray(width,height,x,y)
+    let r = c.transform().rotation()
+    heme.Ray3D { origin: r.orbit(ray.origin,width.to_f64(),height.to_f64(),true),direction: r.rotate(ray.direction,true) }
+}
+
+pub fn camera_target(s: State,index: u64) -> (u64,heme.types.Texture) {
+    if index == ROOT { return (s.preview.window.cell,s.preview.window.size(s.preview.graph.frame)) }
+    (s.surfaces[index].window,s.surfaces[index].size)
+}
+
+pub fn zoom_view(mut s: State,scene: ui.Scene<Msg>,x: f32,y: f32,factor: f64) -> bool {
+    if factor == 1.0 || !s.edit_viewport || s.tooling.captured || s.navigation.drag.is_some() { return false }
+    let hit = preview_hit(s,scene,x,y) ?? return false
+    let target = camera_target(s,hit.3)
+    let c = free_camera(s,edit_camera(s,hit.0,target.0))
+    let next = std.num.max(0.01,std.num.min(100.0,c.zoom*factor))
+    c.x += (hit.1-target.1.width.to_f64()*0.5-c.x)*(1.0-next/c.zoom)
+    c.y += (hit.2-target.1.height.to_f64()*0.5-c.y)*(1.0-next/c.zoom)
+    c.zoom = next
+    save_camera(mut s,c)
+    true
+}
+
+pub fn navigate_view(mut s: State,scene: ui.Scene<Msg>,input: ui.Input,mods: u32) -> bool {
+    if !s.edit_viewport || s.project_settings || s.binding_menu.is_some() || s.value_popup.is_some() || s.context.is_some() { return false }
+    match input {
+        .Wheel { x,y,dy,precise,.. } => {
+            let scale = if precise { 1.0+std.num.min(0.35,std.f64.abs(dy.to_f64())*0.004) } else { 1.1 }
+            zoom_view(mut s,scene,x,y,if dy < 0.0 { scale } else if dy > 0.0 { 1.0/scale } else { 1.0 })
+        },
+        .Down { x,y } => {
+            let button = ui.engine.button_from_mods(mods)
+            let hit = preview_hit(s,scene,x,y) ?? return false
+            let target = camera_target(s,hit.3)
+            let camera = edit_camera(s,hit.0,target.0)
+            let index = if hit.3 == ROOT { 0u64 } else if show_primary(s) { hit.3+1 } else { hit.3 }
+            let scale = target.1.width.to_f64()/preview_bounds(s,scene,index).w.to_f64()
+            s.navigation.focus = .Some((camera.owner,camera.window,camera.ticket))
+            let look = button is .Right || (button is .Left && camera.choice is .Virtual)
+            s.navigation.drag = .Some(ViewDrag { camera,x,y,scale,look,select: button is .Left })
+            true
+        },
+        .Move { x,y } | .Up { x,y,.. } => {
+            let drag = s.navigation.drag ?? return false
+            let dx = (x-drag.x).to_f64()
+            let dy = (y-drag.y).to_f64()
+            if drag.moved || dx*dx+dy*dy >= 9.0 {
+                drag.moved = true
+                let c = free_camera(s,drag.camera)
+                if drag.look {
+                    let size = flight_size(s,c) ?? return false
+                    turn_camera(mut c,size,dx,dy)
+                    drag.camera = c
+                    drag.x = x; drag.y = y
+                }
+                else { c.x += dx*drag.scale; c.y += dy*drag.scale }
+                save_camera(mut s,c)
+            }
+            if input is .Up { .. } {
+                s.navigation.drag = .None
+                if !drag.moved && drag.select { s.navigation.pending = preview_hit(s,scene,x,y) }
+            } else { s.navigation.drag = .Some(drag) }
+            true
+        },
+        .Cancel => { s.navigation.drag = .None; false },
+        _ => false
+    }
+}
+
+pub fn sync_view(mut s: State) {
+    let size = s.preview.window.size(s.preview.graph.frame)
+    let stage = stage_override(s,.None,s.preview.window.cell,size,s.preview.graph.frame)
+    let changed = s.preview.graph.frame.edit_picking != s.edit_viewport || s.preview.graph.frame.stage_view != stage
+    s.preview.graph.frame.stage_view = stage
+    s.preview.graph.frame.edit_picking = s.edit_viewport
+    if changed { s.preview.render() }
+}
+
+priv fn flight_size(s: State,c: EditCamera) -> Option<heme.types.Texture> {
+    if c.owner.is_none() && c.window == s.preview.window.cell { return .Some(s.preview.window.size(s.preview.graph.frame)) }
+    for surface in s.surfaces {
+        if surface.owner == c.owner && surface.window == c.window { return .Some(surface.size) }
+    }
+    .None
+}
+
+// Match the z=0 plane when entering flight from an orthographic view.
+priv fn flight_lens(v: heme.View3D,size: heme.types.Texture) -> heme.View3D {
+    if v.focal > 0.0 { return v }
+    let focal = size.height.to_f64()*0.866025403784
+    heme.View3D { x: v.x,y: v.y,z: focal/std.num.max(0.01,v.zoom),focal }
+}
+
+// The renderer rotates geometry around the stage center. Rotate the eye
+// by the same change of basis so a look gesture keeps its world position.
+pub fn turn_camera(mut c: EditCamera,size: heme.types.Texture,dx: f64,dy: f64) {
+    let v = flight_lens(c.free ?? return,size)
+    let w = size.width.to_f64()
+    let h = size.height.to_f64()
+    let eye = c.transform().rotation().orbit(heme.types.Vector3 { x: v.x,y: v.y,z: v.z },w,h,true)
+    c.yaw += dx*0.005
+    c.pitch = std.num.clamp(c.pitch-dy*0.005,-1.56,1.56)
+    let next = c.transform().rotation().orbit(eye,w,h,false)
+    v.x = next.x; v.y = next.y; v.z = next.z
+    c.free = .Some(v)
+}
+
+pub fn travel_view(mut s: State,dx: f64,dy: f64,dz: f64,dt: f64) {
+    let key = s.navigation.focus ?? return
+    let c = edit_camera(s,key.0,key.1)
+    if c.ticket != key.2 { return }
+    if !(c.choice is .Virtual) {
+        if !(s.navigation.drag is .Some(d) && d.look) { return }
+        c = free_camera(s,c)
+    }
+    let size = flight_size(s,c) ?? return
+    let v = flight_lens(c.free ?? return,size)
+    let speed = std.num.min(dt,0.05)*360.0/c.zoom
+    v.x += dx*speed; v.y += dy*speed; v.z += dz*speed
+    c.free = .Some(v)
+    if s.navigation.drag is .Some(current) {
+        let drag = current
+        drag.camera.choice = .Virtual
+        drag.camera.free = c.free
+        drag.select = false
+        s.navigation.drag = .Some(drag)
+    }
+    save_camera(mut s,c)
+}
+
+pub fn fly_view(mut s: State,dt: f64) needs { GestureHost } {
+    if !s.edit_viewport || s.navigation.focus.is_none() || picker_open(s) || s.project_settings || s.context.is_some() || s.tooling.captured { return }
+    let dx = GestureHost.held(100).to_f64()-GestureHost.held(97).to_f64()
+    let dy = GestureHost.held(113).to_f64()-GestureHost.held(101).to_f64()
+    let dz = GestureHost.held(115).to_f64()-GestureHost.held(119).to_f64()
+    if dx != 0.0 || dy != 0.0 || dz != 0.0 { travel_view(mut s,dx,dy,dz,dt) }
+}

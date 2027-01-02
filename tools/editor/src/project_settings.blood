@@ -6,8 +6,8 @@ pub enum SettingsTab { Project, Global }
 pub fn project_settings(s: State, mut v: ui.View<Msg>, st: Styles) {
     let global = s.settings_tab == .Global
     v.row("heading", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.all(14.0), style: st.bar }) { mut v =>
-        dock_tab(mut v,"project","Project",!global,88.0,.SettingsTab(.Project))
-        dock_tab(mut v,"global","Global",global,88.0,.SettingsTab(.Global))
+        dock_tab(mut v,"project","Project",!global,.SettingsTab(.Project))
+        dock_tab(mut v,"global","Global",global,.SettingsTab(.Global))
         v.spacer("space", .Fill, .Fixed { pt: 1.0 })
         action_button(mut v, "close", "Done", .Primary, .ProjectSettings(false))
     }

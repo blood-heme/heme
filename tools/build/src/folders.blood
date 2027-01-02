@@ -4,7 +4,7 @@ namespace heme.build
 struct FolderIndex { library: heme.scene.Library, alternate: bool }
 
 priv fn validate_scene(scene: heme.scene.Project) fails { Error } {
-    if scene.version != 1 || scene.runtime != 1 { fail .Message("Unsupported project or missing window") }
+    if heme.scene.version_error(scene.version,scene.runtime) is .Some(reason) { fail .Message(reason.clone()) }
     for cell in scene.cells {
         if cell.integers.len() != 16 || cell.numbers.len() != 16 || cell.bytes.len() != 256 { fail .Message("Invalid cell layout") }
     }
@@ -14,12 +14,14 @@ priv fn validate_scene(scene: heme.scene.Project) fails { Error } {
 }
 
 pub fn load_scenes(path: str, text: str, mut scenes: heme.scene.SetList) -> heme.scene.Project needs { std.sys.Fs } fails { Error } {
-    let .Ok(folder) = (try std.json.decode<FolderIndex>(text)) else {
+    let is_folder = match heme.modules.project_header(text) { .Ok(value) => value,.Err(reason) => fail .Message(reason.clone()) }
+    if !is_folder {
         let legacy = std.json.decode<heme.scene.Project>(text) ?? fail .Message("Invalid scene")
         heme.scene.strip_observers(mut legacy)
         validate_scene(legacy)?
         return legacy
     }
+    let folder = std.json.decode<FolderIndex>(text) ?? fail .Message("Invalid project folder manifest.")
     if !folder.library.valid() { fail .Message("Invalid project scene library") }
     let base = parent(path)?
     let bytes = std.sys.Fs.read("$base/${heme.scene.asset_file(folder.alternate)}") ?? fail .Message("Missing resource library")

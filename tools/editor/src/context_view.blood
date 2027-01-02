@@ -2,6 +2,19 @@ namespace heme.editor
 
 pub fn context_menu(s: State, context: GraphMenu) -> ui.Menu<Msg> {
     let menu = ui.Menu.new<Msg>()
+    if context.target is .Node(id) {
+        let index = find_node(s.nodes,id)
+        if index != ROOT {
+            let node = s.nodes[index]
+            let added = false
+            for i in 0..node.actions.len() {
+                let message = node_action_message(s,node,i) ?? continue
+                menu.item(node.actions[i].label,move message)
+                added = true
+            }
+            if added { menu.line() }
+        }
+    }
     menu.menu("Add Node") { mut menu => append_node_categories(mut menu, node_categories(s.catalog.nodes), context.position, true) }
     if !(context.target is .Background) {
         let endpoint: Option<Endpoint> = match context.target { .Port(p) => .Some(p), .Edge(edge) => .Some(edge.source), _ => .None }

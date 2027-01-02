@@ -19,46 +19,47 @@ priv fn create(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> { co
 priv fn uncompiled(cell: u64,frame: heme.runtime.Frame) -> heme.schema.Description { describe(cell,frame,.None) }
 
 pub fn construct(c: heme.schema.Context,describe_node: fn(u64,heme.runtime.Frame) -> heme.schema.Description) -> Result<heme.schema.Blueprint,str> {
-    let frame = c.frame.clone()
-    let cell = frame.cells.len()
-    let root = heme.runtime.Cell {}
-    for i in 0..frame.scripts.len() {
-        if frame.scripts[i].kind == KIND { root.integers[0] = i+1; break }
-    }
-    frame.cells.push(root)
-    heme.script.prepare(cell,mut frame)
-    .Ok(heme.schema.Blueprint { node: describe_node(cell,frame).clone(),cells: [frame.cells[i] for i in cell..frame.cells.len()] })
+    let create_node = c.frame.sdk.script().create
+    .Ok(create_node(c,KIND,describe_node,.None).clone())
+}
+
+priv fn read(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
+    let get = frame.sdk.script().read
+    get(cell,index,frame).clone()
 }
 
 priv fn write(cell: u64,index: u64,mut frame: heme.runtime.Frame,value: heme.schema.Value) -> bool {
-    heme.script.change(language(),cell,index,mut frame,value)
+    let change = frame.sdk.script().change
+    change(language(),cell,index,mut frame,value)
 }
 priv fn pending(_source: u64,_target: u64,mut _frame: heme.runtime.Frame) -> bool { false }
 
 pub fn describe(cell: u64,frame: heme.runtime.Frame,handler: Option<fn(u64,u64,mut heme.runtime.Frame) -> bool>) -> heme.schema.Description {
     let node = heme.schema.Description { name: "Blood Script",label: "Blood Script",kind: KIND,cell }
-    let id = frame.cells[cell].integers[0]
-    for i in 0..frame.scripts.len() {
-        let item = frame.scripts[i]
-        if item.kind != KIND { continue }
-        node.actions.push(heme.schema.Action { label: if id == i+1 { "Edit ${item.name}…" } else { "Use ${item.name}" },command: "script.$i" })
+    let id = frame.index(cell,0)
+    let library = frame.sdk.script().library
+    for item in library(frame) {
+        let i = item.0
+        if item.1 != KIND { continue }
+        node.actions.push(heme.schema.Action { label: if id == i+1 { "Edit ${item.2}…" } else { "Use ${item.2}" },command: "script.$i" })
     }
     node.actions.push(heme.schema.Action { label: "New Blood Script",command: "script.new" })
     if id != 0 {
         node.actions.push(heme.schema.Action { label: if handler.is_some() { "Recompile Blood…" } else { "Compile & Enable Blood…" },command: "script.compile" })
     }
     node.actions.push(heme.schema.Action { label: "Delete",command: "node.delete" })
-    let asset = heme.script.asset(cell,frame) ?? return node
+    let get_asset = frame.sdk.script().asset
+    let asset = get_asset(cell,frame) ?? return node
     if asset.kind != KIND { return node }
     for i in 0..asset.slots.len() {
         let slot = asset.slots[i]
         if slot.role == "state" { continue }
         if slot.initial.type_id == "heme.tick" {
             node.ports.push(heme.schema.Port { name: "tick",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,
-                cell: frame.cells[cell].integers[1]+i,invoke: .Some(handler ?? pending) })
+                cell: frame.index(cell,1)+i,invoke: .Some(handler ?? pending) })
         } else {
             node.properties.push(heme.schema.Property { label: slot.name.clone(),input: heme.schema.Input { field: heme.schema.Hint { key: slot.name.clone(), label: slot.name.clone(),
-                type_id: slot.initial.type_id.clone(), slot: i, readonly: slot.role == "outputs" }.bind(heme.script.read,write) } })
+                type_id: slot.initial.type_id.clone(), slot: i, readonly: slot.role == "outputs" }.bind(read,write) } })
         }
     }
     node

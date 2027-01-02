@@ -88,6 +88,6 @@ pub fn open_color(mut s: State, index: u64) {
     s.show_color = true
     s.value_popup = .Some(ValuePopup { reference: FieldRef { node: s.selected, part: .Value(index) }, anchor: s.color_anchor })
     s.context = .None
-    s.gesture = .None
+    set_graph_gesture(mut s,.None)
     refresh_color(mut s)
 }

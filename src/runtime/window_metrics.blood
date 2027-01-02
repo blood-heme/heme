@@ -1,0 +1,100 @@
+namespace heme
+
+@derive(Copy,Eq)
+pub enum Resolution { Fixed, Display, Scaled }
+
+@derive(Copy)
+pub struct WindowMetrics {
+    pub cell: u64
+    pub fps: f64
+    pub frame_ms: f64
+    // Zero means the device has not supplied a timestamp sample.
+    pub gpu_ms: f64
+    pub width: f64
+    pub height: f64
+}
+
+// Use only the existing host slot capability, including in native hemods.
+pub fn Window.resolution(w: Window, frame: runtime.Frame) -> Resolution {
+    let mode = frame.index(w.cell,4)
+    if mode == 1 { .Display } else if mode == 2 { .Scaled } else { .Fixed }
+}
+
+pub fn Window.render_scale(w: Window, frame: runtime.Frame) -> f64 {
+    let scale = frame.number(w.cell,1)
+    if std.f64.is_finite(scale) && scale > 0.0 { scale } else { 1.0 }
+}
+
+pub fn Window.set_resolution(w: Window, mut frame: runtime.Frame, policy: Resolution, scale: f64 = 1.0) -> bool {
+    if !std.f64.is_finite(scale) || scale <= 0.0 { return false }
+    let mode = match policy { .Fixed => 0u64, .Display => 1u64, .Scaled => 2u64 }
+    if frame.index(w.cell,4) != mode || w.render_scale(frame) != scale {
+        frame.set_index(w.cell,4,mode)
+        frame.set_number(w.cell,1,scale)
+        frame.touch(w.cell)
+    }
+    true
+}
+
+pub fn Window.track_performance(w: Window, mut frame: runtime.Frame, enabled: bool) {
+    let flag = if enabled { 1u64 } else { 0u64 }
+    if frame.index(w.cell,5) == flag { return }
+    frame.set_index(w.cell,5,flag)
+    if !enabled { for i in 8..13 { frame.set_number(w.cell,i,0.0) } }
+    frame.touch(w.cell)
+}
+
+pub fn Window.metrics(w: Window, frame: runtime.Frame) -> WindowMetrics {
+    let values = frame.numbers(w.cell)
+    WindowMetrics { cell: w.cell, fps: values[8], frame_ms: values[9], gpu_ms: values[10], width: values[11], height: values[12] }
+}
+
+pub fn read_policy(cell: u64,_slot: u64,frame: runtime.Frame) -> schema.Value {
+    schema.number_value(frame.index(cell,4).to_f64())
+}
+
+pub fn write_policy(cell: u64,_slot: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let n = value.number() ?? return false
+    if n != 0.0 && n != 1.0 && n != 2.0 { return false }
+    let w = Window.from_cell(cell)
+    let mode = if n == 1.0 { Resolution.Display } else if n == 2.0 { Resolution.Scaled } else { Resolution.Fixed }
+    let scale = w.render_scale(frame)
+    w.set_resolution(mut frame,mode,scale)
+}
+
+pub fn read_scale(cell: u64,_slot: u64,frame: runtime.Frame) -> schema.Value {
+    schema.number_value(Window.from_cell(cell).render_scale(frame))
+}
+
+pub fn write_scale(cell: u64,_slot: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    let w = Window.from_cell(cell)
+    let mode = w.resolution(frame)
+    w.set_resolution(mut frame,mode,value.number() ?? return false)
+}
+
+pub fn write_tracking(cell: u64,_slot: u64,mut frame: runtime.Frame,value: schema.Value) -> bool {
+    Window.from_cell(cell).track_performance(mut frame,value.decode<bool>() ?? return false)
+    true
+}
+
+test "window metrics are local to an output and resolution uses slot access" {
+    let f = runtime.Frame { sdk: sdk.host(),delta: 0.0,cells: [runtime.Cell {},runtime.Cell {}],texels: [],pixels: [] }
+    let w = Window.from_cell(1)
+    assert w.resolution(f) == Resolution.Fixed
+    assert w.render_scale(f) == 1.0
+    assert !w.set_resolution(mut f,.Scaled,0.0)
+    assert w.set_resolution(mut f,.Scaled,0.75)
+    assert w.resolution(f) == Resolution.Scaled && w.render_scale(f) == 0.75
+    w.track_performance(mut f,true)
+    f.outputs.push(runtime.Surface { cell: 1 })
+    f.set_number(1,8,59.0)
+    f.set_number(1,10,3.4)
+    let o = runtime.Observer {}
+    runtime.Tap.stage(mut o,0,1,schema.ROOT,schema.ROOT,0,true)
+    o.capture_windows(0,f)
+    assert o.stages[0].windows[0].fps == 59.0 && w.metrics(f).gpu_ms == 3.4
+    assert Window.from_cell(0).metrics(f).fps == 0.0
+    w.track_performance(mut f,false)
+    o.capture_windows(0,f)
+    assert o.stages[0].windows.is_empty() && w.metrics(f).fps == 0.0
+}

@@ -41,30 +41,20 @@ priv fn asset_control(s: State,reference: FieldRef,mut v: ui.View<Msg>,st: Style
             v.button_box("value","$label  ▾",.Fill,.Fixed { pt: 26.0 },style,.OpenValuePopup { reference,anchor: ui.Rect.zero() })
             v.on_input { move event => if event.kind is .Down { button: .Left,.. } { .Send(.OpenValuePopup { reference,anchor: event.rect }) } else { .Pass } }
         }
+        if id != 0 { resource_wrench(s,value.type_id,id-1,mut v,st) }
         binding_handle(s,reference,mut v,st)
     }
 }
 
 priv fn asset_menu(s: State,reference: FieldRef,mut v: ui.View<Msg>,st: Styles) {
-    let popup = s.value_popup ?? return
     let current = read_field(s,reference) ?? return
-    let options = asset_options(s,current.type_id)
-    let height = std.num.min(280.0f32,16.0+28.0*options.len().to_f32())
-    let top = std.num.clamp(popup.anchor.y+30.0,8.0f32,v.height()-height-8.0)
-    let left = v.width()-panel_sizes(s,v.width(),v.height()).inspector+4.0
-    let backdrop = v.style(ui.Style { overlay: true,blocks_input: true })
-    v.rect("dismiss",ui.Box { w: .Fill,h: .Fill,style: backdrop })
-    v.on_click(.CloseValuePopup)
-    let overlay = v.style(ui.Style { overlay: true })
-    v.col("asset-position",ui.Box { pad: ui.Insets { left,top,right: 12.0 },style: overlay }) { mut v =>
-        v.scroll("menu",ui.Box { h: .Fixed { pt: height },style: st.panel }) { mut v =>
-            v.key(.Escape,ui.Mods {},.CloseValuePopup)
-            for item in options {
-                v.button_box("asset-${item.key}",item.name,.Fill,.Fixed { pt: 28.0 },st.button,
-                    .EditorEvent { reference,name: "select",data: heme.schema.Value.pack(current.type_id,item.key) })
-            }
-        }
+    let items = asset_options(s,current.type_id)
+    let rows: Vec<PickerRow> = []
+    for item in items {
+        rows.push(PickerRow { label: item.name.clone(),selected: item.key == (current.decode<u64>() ?? ROOT),
+            action: .EditorEvent { reference,name: "select",data: heme.schema.Value.pack(current.type_id,item.key) } })
     }
+    picker_window(s,field_name(s,reference),rows,mut v,st)
 }
 
 priv fn font_items(s: State) -> Vec<ResourceItem> {

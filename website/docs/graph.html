@@ -7,3 +7,8 @@ Renderer.rendered  → Window.present</code></pre>
 <p>For example, connect a Vector 4 to the renderer’s background color. Set the components to <code>0.05, 0.12, 0.24, 1</code> for an opaque dark blue. Color and Vector 4 share a registered conversion.</p>
 <h2>Check what changed</h2><p>Hover over a port to inspect its current value, or pin it to watch it while you edit. Open Activity to trace deliveries. A steady binding can stay quiet while Tick keeps arriving. Changing the target independently causes the binding to reapply its source.</p>
 <p>If the preview is blank, check that the active scene is loaded, playback is running and the render and present event links are both connected.</p>
+<h2>Follow a connection</h2>
+<p>Inside a group, dotted lines show which child sockets the group exposes. A dotted line can exist before anything is plugged into the group. Edit the incoming or outgoing wire in the parent graph.</p>
+<p>Right-click a Scene or Scene Spawner and choose <strong>Edit Scene</strong> to open the referenced scene. The wrench beside an assigned resource opens its editor. Use the inspector breadcrumbs to return to the parent resource or the node you started from.</p>
+<h2>Contribute a node action</h2>
+<p>The inspector and graph context menu both read <code>heme.schema.Description.actions</code>. A hemod can append a <code>heme.schema.Action</code> with a label and an <code>invoke</code> callback. To open a scene reference, use <code>command: "scene.edit"</code> and set <code>field</code> to the name of the scene property. Heme hides the action when the reference is missing or already active.</p>

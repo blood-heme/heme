@@ -5,6 +5,7 @@ const pipeline={getBindGroupLayout(){}};
 const passes=[];
 const device={
   queue:{writeBuffer(){},submit(){}},lost:new Promise(()=>{}),addEventListener(){},
+  createBindGroupLayout:x=>x,createPipelineLayout:x=>x,
   createComputePipeline:()=>pipeline,
   createRenderPipelineAsync:()=>pipeline,createRenderPipeline:()=>pipeline,createShaderModule:x=>x,
   createBuffer:spec=>({...spec,destroy(){}}),
@@ -18,7 +19,7 @@ const device={
   }})
 };
 const navigator={gpu:{requestAdapter:()=>({requestDevice:()=>device}),getPreferredCanvasFormat:()=>"bgra8unorm"}};
-const webGPU=Function("navigator","GPUTextureUsage","GPUBufferUsage",js+";return webGPU")(navigator,{},{});
+const webGPU=Function("navigator","GPUTextureUsage","GPUBufferUsage","GPUShaderStage",js+";return webGPU")(navigator,{},{},{VERTEX:1,FRAGMENT:2});
 const target=device.createTexture({size:[20,10]});
 const draw=await webGPU({getContext:()=>({configure(){},getCurrentTexture:()=>target})},1024,new Uint32Array(1),assert.fail);
 for (const count of [1,2,3,8,1]) {
@@ -47,3 +48,42 @@ assert.equal(passes[2].view,target);
 stream[16]=1;
 assert.throws(()=>draw(stream),RangeError);
 console.log("WebGPU render texture order and atlas bounds passed");
+
+// Display pixels change independently of the stage and atlas pass sizes.
+let resize, disconnected=false;
+class Observer {
+  constructor(fn){resize=fn}
+  observe(){}
+  disconnect(){disconnected=true}
+}
+const screen={width:20,height:10,getBoundingClientRect:()=>({width:32,height:16}),
+  getContext:()=>({configure(){},unconfigure(){},getCurrentTexture:()=>screen}),createView(){return this}};
+device.limits={maxTextureDimension2D:8192};
+device.destroy=()=>{};
+device.queue.onSubmittedWorkDone=()=>Promise.resolve();
+const factory=Function("navigator","GPUTextureUsage","GPUBufferUsage","GPUShaderStage",
+  "ResizeObserver","devicePixelRatio",js+";return webGPU")(navigator,{},{},{},Observer,3);
+const frames=[];
+const responsive=await factory(screen,1024,new Uint32Array(1),assert.fail,'opaque',
+  {displayResolution:true,onFrame:(_,w,h)=>frames.push([w,h])});
+const chain=new Uint32Array([20,10,0,2,
+  0,0,0x3f800000,0,1,0,0,20,10,0xffffffff,0,255,
+  0,0,0x3f800000,1,0,0,0,20,10,0xffffffff,0,255]);
+passes.length=0;
+responsive(chain);
+assert.equal(passes[0].view.width,96);
+assert.equal(passes[0].view.height,48);
+assert.equal(passes[1].view,screen);
+resize([{contentRect:{width:4,height:2}}]);
+chain[19]=2;
+responsive(chain);
+assert.equal(passes[2].view.width,24);
+assert.equal(screen.width,12);
+stream[16]=0;
+responsive(stream);
+assert.equal(passes[4].view.width,1);
+await Promise.resolve();
+assert.deepEqual(frames,[[96,48],[12,6],[12,6]]);
+responsive.dispose();
+assert.ok(disconnected);
+console.log('Display resolution, post effects, render targets and frame callbacks passed');

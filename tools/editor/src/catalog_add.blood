@@ -51,5 +51,6 @@ priv fn install_node(mut s: State, descriptor: heme.schema.NodeType, blueprint: 
     select_node(mut s, id)
     s.refresh_inputs()
     if !descriptor.plain { s.preview.render() }
+    invalidate_wire_routes(mut s)
     refresh_composites(mut s)
 }

@@ -62,7 +62,7 @@ test "registered custom editor and popup run through the normal UI without edito
             scene.invalidate()
             let reference = heme.editor.FieldRef { node: state.selected, part: .Value(0) }
             let _ = scene.step_with(state, mut window, ui.OutlineText {}) { s, mut v => heme.editor.draw(0, s, mut v) }
-            let properties = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${state.selected}").child("property-0")
+            let properties = heme.editor.dock_area_id(1).child("inspector-scroll").child("properties-${state.selected}").child("property-0")
             assert scene.control(properties.child("input").child("value")).is_some()
             let cmds = ui.Cmds.new<heme.editor.Msg>()
             heme.editor.update(mut state, .OpenValuePopup { reference, anchor: ui.Rect.zero() }, mut cmds)
@@ -99,5 +99,37 @@ test "a runtime-only node renders edits and invokes its own action without a cus
             heme.editor.update(mut state, .InvokeNodeAction(0), mut cmds)
             assert (heme.editor.read_field(state, reference) ?? heme.schema.text_value("missing")).decode<heme.dial.Angle>() == .Some(heme.dial.Angle { degrees: 0.0 })
         }
+    }
+}
+
+test "a module panel follows activation, edits a selected dial and remembers its area across reload" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs, heme.editor.NoFilePicker, heme.editor.BuiltinConstructors, heme.editor.BuiltinValueEffects, Constructors } {
+        let s = heme.editor.State.sprite_example(texture())
+        let registry = heme.schema.Registry.new()
+        heme.dial.register(mut registry)
+        assert s.catalog.install(heme.editor.Provider { key: "sample",name: "Sample",category: "Examples",path: "/tmp/sample.hemod",
+            registry,controls: .Some(heme.editor.ModuleUI { register: register_controls }) })
+        assert heme.editor.panel_area(s,DIAL_PANEL) == 3
+        heme.editor.move_panel(mut s,DIAL_PANEL,0,"")
+        heme.editor.add_node(mut s,DIAL_NODE)
+        let field = heme.editor.FieldRef { node: s.selected,part: .Value(0) }
+        let scene = ui.Scene.open<heme.editor.Msg>(1024,1240.0,780.0)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut window,ui.OutlineText {}) { state,mut v => heme.editor.draw(0,state,mut v) }
+        let right = heme.editor.dock_area_id(0).child("dial").child("turn").child("right")
+        assert scene.control(right).is_some()
+        let before = s.undo.len()
+        scene.input_with(mut s,.Activate { id: right },
+            { state,mut v => heme.editor.draw(0,state,mut v) },
+            { mut state,move msg,move commands => heme.editor.update(mut state,move msg,mut commands); move commands })
+        assert heme.editor.read_field(s,field) == .Some(heme.dial.angle_value(15.0))
+        assert s.undo.len() == before+1
+        heme.editor.configure_modules(mut s,["sample"])
+        assert heme.editor.panel_index(s,DIAL_PANEL) == heme.editor.ROOT
+        heme.editor.panel_event(mut s,DIAL_PANEL,"right")
+        assert s.undo.len() == before+1
+        heme.editor.configure_modules(mut s,[])
+        assert heme.editor.panel_index(s,DIAL_PANEL) != heme.editor.ROOT
+        assert heme.editor.panel_area(s,DIAL_PANEL) == 0
     }
 }

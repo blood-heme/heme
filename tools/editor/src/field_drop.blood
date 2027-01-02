@@ -1,7 +1,11 @@
 namespace heme.editor
 
-pub fn property_box(reference: FieldRef) -> ui.Id {
-    let properties = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-${reference.node}")
+priv fn inspector_scroll(s: State) -> ui.Id {
+    panel_root(s,"inspector").child("inspector-scroll")
+}
+
+pub fn property_box(s: State, reference: FieldRef) -> ui.Id {
+    let properties = inspector_scroll(s).child("properties-${reference.node}")
     if reference.part is .Name { return properties.child("name") }
     if reference.part is .Value(index) { return properties.child("property-$index") }
     properties
@@ -14,25 +18,25 @@ pub fn field_id(s: State, reference: FieldRef) -> ui.Id {
     let node = s.nodes[find_node(s.nodes, reference.node)]
     if reference.part is .Member { property, member } {
         let input = node.properties[property].input
-        return property_box(FieldRef { node: reference.node, part: .Value(property) }).child("members").child("row-${member_row(input, member)}").child("member-$member").child("input").child("value")
+        return property_box(s, FieldRef { node: reference.node, part: .Value(property) }).child("members").child("row-${member_row(input, member)}").child("member-$member").child("input").child("value")
     }
     if read_field(s, reference) is .Some(value) && field_editor(s,reference,value.type_id) is .Some(descriptor) && descriptor.field_id is .Some(resolve) {
         if resolve(s, reference) is .Some(id) { return id }
     }
-    property_box(reference)
+    property_box(s, reference)
 }
-pub fn leaf_field_id(_s: State, reference: FieldRef) -> Option<ui.Id> { .Some(property_box(reference).child("input").child("value")) }
+pub fn leaf_field_id(s: State, reference: FieldRef) -> Option<ui.Id> { .Some(property_box(s, reference).child("input").child("value")) }
 pub fn color_field_id(s: State, reference: FieldRef) -> Option<ui.Id> {
     if s.show_color {
         if reference.part is .Member { member, .. } { return .Some(ui.key("shell").child("color-position").child("color-popup").child("channels").child("channel-$member").child("input").child("value")) }
         return .Some(ui.key("shell").child("color-position").child("color-popup").child("color-value").child("hex"))
     }
-    .Some(property_box(reference).child("input").child("color"))
+    .Some(property_box(s, reference).child("input").child("color"))
 }
 
 pub fn field_at(s: State, scene: ui.Scene<Msg>, point: ui.canvas.Pt) -> Option<FieldRef> {
     if s.reveal_properties.is_some() {
-        let rect = graph_rect(scene)
+        let rect = graph_rect(s,scene)
         if contains(rect,point) {
             let socket = hit_property(s,s.camera.world(ui.canvas.Pt.new(point.x-rect.x,point.y-rect.y)))?
             if socket.input { return .Some(socket.field) }
@@ -40,6 +44,11 @@ pub fn field_at(s: State, scene: ui.Scene<Msg>, point: ui.canvas.Pt) -> Option<F
         }
     }
     if s.selection.len() != 1 { return .None }
+    // Scrolled controls can extend underneath another dock.
+    if !s.show_color && s.value_popup.is_none() {
+        let clip = presented_rect(scene,inspector_scroll(s))?
+        if !contains(clip,point) { return .None }
+    }
     let node = s.nodes[find_node(s.nodes, s.selected)]
     let fields = node_fields(node)
     // Component controls and reference slots win over the surrounding property box.
@@ -63,13 +72,15 @@ pub fn apply_drop(mut s: State, scene: ui.Scene<Msg>) {
         if s.drop_hover is .Some(target) && !can_drop_field(s, value.source, target) { s.drop_hover = .None }
     }
     if std.mem.take(mut s.drop_pending) is .Some(drop) {
-        if s.reveal_properties.is_some() && contains(graph_rect(scene),drop.point) && field_at(s,scene,drop.point) is .Some(field) {
+        if s.reveal_properties.is_some() && contains(graph_rect(s,scene),drop.point) && field_at(s,scene,drop.point) is .Some(field) {
             if can_drop_field(s,drop.source,field) { checkpoint(mut s); drop_on_field(mut s,drop.source,field,drop.point) }
             return
         }
         if s.resource_selection is .Some(selected) {
             if drop.source is .Resource(source) && resource_value(s,source) is .Some(value) {
-                let panel = ui.key("shell").child("editor").child("workspace").child("inspector-scroll")
+                let panel = inspector_scroll(s)
+                let clip = presented_rect(scene,panel) ?? return
+                if !contains(clip,drop.point) { return }
                 let id = panel.child("resource-${selected.catalog}-${selected.key}").child("input-${value.type_id}")
                 for i in 0..scene.slab.shown.id.len() {
                     if scene.slab.shown.id[i] == id && contains(scene.slab.shown.presented[i],drop.point) {

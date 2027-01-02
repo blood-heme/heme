@@ -1,7 +1,7 @@
 namespace heme.editor
 
-pub const PROJECT_VERSION: u64 = 1
-pub const PROJECT_RUNTIME: u64 = 1
+pub const PROJECT_VERSION: u64 = heme.scene.SCENE_FORMAT
+pub const PROJECT_RUNTIME: u64 = heme.scene.SCENE_RUNTIME
 
 @derive(std.Json)
 pub struct ModuleRequirement { pub module_version: str = "", pub key: str = "", pub category: str = "", pub label: str = "", pub id: u64, pub path: str, pub types: Vec<str> = [], pub targets: Vec<str> = [] }
@@ -64,6 +64,7 @@ pub struct ProjectData {
 
 @derive(std.Json)
 pub struct Folder {
+    pub editor_version: str = ""
     pub library: heme.scene.Library
     pub name: str
     pub modules: Vec<ModuleRequirement> = []

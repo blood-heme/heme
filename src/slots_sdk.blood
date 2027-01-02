@@ -1,0 +1,41 @@
+namespace heme.sdk
+
+// The frame borrow is the handle. Only host implementations dereference it.
+// Slot IDs are already resolved by construction or binding.
+@repr(C)
+pub struct Slots {
+    pub count: fn(heme.runtime.Frame) -> u64
+    pub number: fn(heme.runtime.Frame,u64,u64) -> f64
+    pub index: fn(heme.runtime.Frame,u64,u64) -> u64
+    pub version: fn(heme.runtime.Frame,u64) -> u64
+    pub numbers: fn(heme.runtime.Frame,u64) -> [f64;16]
+    pub indices: fn(heme.runtime.Frame,u64) -> [u64;16]
+    pub read: fn(heme.runtime.Frame,u64) -> heme.runtime.Cell
+    pub write: fn(mut heme.runtime.Frame,u64,heme.runtime.Cell)
+    pub set_number: fn(mut heme.runtime.Frame,u64,u64,f64)
+    pub set_index: fn(mut heme.runtime.Frame,u64,u64,u64)
+    pub touch: fn(mut heme.runtime.Frame,u64)
+    pub step: fn(mut heme.runtime.Frame,u64,fn(mut heme.runtime.Cell,f64) -> bool) -> bool
+    pub edit: fn(mut heme.runtime.Frame,u64,fn(mut heme.runtime.Cell) -> bool) -> bool
+}
+
+pub fn slots() -> Slots {
+    Slots { count,number,index,version,numbers,indices,read,write,set_number,set_index,touch,step,edit }
+}
+
+priv fn count(f: heme.runtime.Frame) -> u64 { f.cells.len() }
+priv fn number(f: heme.runtime.Frame,c: u64,i: u64) -> f64 { f.cells[c].numbers[i] }
+priv fn index(f: heme.runtime.Frame,c: u64,i: u64) -> u64 { f.cells[c].integers[i] }
+priv fn version(f: heme.runtime.Frame,c: u64) -> u64 { f.cells[c].revision }
+priv fn numbers(f: heme.runtime.Frame,c: u64) -> [f64;16] { f.cells[c].numbers }
+priv fn indices(f: heme.runtime.Frame,c: u64) -> [u64;16] { f.cells[c].integers }
+priv fn read(f: heme.runtime.Frame,c: u64) -> heme.runtime.Cell { f.cells[c] }
+priv fn write(mut f: heme.runtime.Frame,c: u64,data: heme.runtime.Cell) { f.cells[c] = data }
+priv fn set_number(mut f: heme.runtime.Frame,c: u64,i: u64,n: f64) { f.cells[c].numbers[i] = n }
+priv fn set_index(mut f: heme.runtime.Frame,c: u64,i: u64,n: u64) { f.cells[c].integers[i] = n }
+priv fn touch(mut f: heme.runtime.Frame,c: u64) { f.cells[c].revision += 1 }
+priv fn edit(mut f: heme.runtime.Frame,c: u64,apply: fn(mut heme.runtime.Cell) -> bool) -> bool { apply(mut f.cells[c]) }
+priv fn step(mut f: heme.runtime.Frame,c: u64,apply: fn(mut heme.runtime.Cell,f64) -> bool) -> bool {
+    let dt = f.delta
+    apply(mut f.cells[c],dt)
+}

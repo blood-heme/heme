@@ -71,7 +71,7 @@ test "preview clicks select the game keyboard and scale coordinates in tiled win
             let scene = ui.Scene.open<Msg>(1024,1240.0,780.0)
             let shell = ui.Window.headless(.Dark)
             let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
-            let row = ui.key("shell").child("editor").child("workspace").child("viewport").child("windows").child("row-0")
+            let row = dock_area_id(2).child("windows").child("row-0")
             let rect = dock_rect(scene,row.child("window-1").child("surface").child("pixels"))
             assert rect.w > 0.0 && rect.h > 0.0
             let event = ui.engine.HostEvent { kind: ui.engine.EV_TEXT,mods: 0,a: 0,b: 97,t_ns: 0 }

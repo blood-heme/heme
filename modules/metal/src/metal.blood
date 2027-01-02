@@ -4,7 +4,10 @@ pub extern service Host {
     fn raster(source: [u32],text: [u8],px: u32,mut output: [u32]) -> u64 = "heme_metal_shape"
     fn font(path: [u8],mut atlas: [u32]) -> u64 = "heme_metal_font"
     fn open() -> u64 = "heme_metal_open"
+    fn preview(handle: u64, width: f64, height: f64, mut samples: [f64]) = "heme_metal_preview"
+    fn navigation(handle: u64, values: [f32]) = "heme_metal_navigation"
     fn render(handle: u64, commands: [u32], texels: [u32]) -> u64 = "heme_metal_render"
+    fn pick(handle: u64,x: f64,y: f64,mut result: [f32]) -> u64 = "heme_metal_pick"
     fn close(handle: u64) = "heme_metal_close"
 }
 

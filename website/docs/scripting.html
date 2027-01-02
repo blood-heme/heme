@@ -13,4 +13,4 @@ end</code></pre>
 <h2>Build a Blood module</h2><p>A <code>.hemod</code> is a ZIP archive containing a module manifest and compiled code. Start with the Remap example in a HEME checkout.</p>
 <pre><code>./heme module contrib/remap</code></pre>
 <p>Open <b>File → Settings</b> and select Modules. Install <code>contrib/remap/build/module/remap_module.hemod</code> globally or add it to one project. Project settings can disable a global module locally.</p>
-<p>Only load native modules from a trusted source. Use the same HEME revision and Blood 0.0.30 toolchain as the host. Rebuild old archives after a native ABI change.</p>
+<p>Only load native modules from a trusted source. Use Blood 0.0.30 and rebuild archives from before native API 7. Native callbacks borrow host state through the SDK. Use <code>frame.number(cell, slot)</code> to read a number and <code>frame.set_number(cell, slot, value)</code> to write one. The host checks required capabilities when loading a module. Optional editor controls negotiate separately.</p>

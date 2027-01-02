@@ -4,7 +4,11 @@ pub const ANGLE_TYPE: str = heme.dial.ANGLE_TYPE
 pub const DIAL_NODE: str = heme.dial.DIAL_NODE
 
 pub fn angle_wheel(mut state: heme.editor.State, reference: heme.editor.FieldRef, amount: f64) {
-    let current = (heme.editor.read_field(state, reference) ?? return).decode<heme.dial.Angle>() ?? return
-    let _ = heme.editor.write_field(mut state, reference, heme.dial.angle_value(current.degrees+amount))
-    state.preview.render()
+    let access = state.access ?? return
+    let read = access.read
+    let write = access.write
+    let render = access.render
+    let current = (read(state, reference) ?? return).decode<heme.dial.Angle>() ?? return
+    let _ = write(mut state, reference, heme.dial.angle_value(current.degrees+amount),false)
+    render(mut state)
 }

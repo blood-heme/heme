@@ -11,7 +11,7 @@ priv fn construct(context: heme.schema.Context) -> Result<heme.schema.Blueprint,
     let cell = heme.runtime.Cell {}
     cell.numbers[2] = 1.0
     cell.numbers[4] = 1.0
-    .Ok(heme.schema.Blueprint { node: describe(context.frame.cells.len(),context.frame), cells: [cell] })
+    .Ok(heme.schema.Blueprint { node: describe(context.frame.cell_count(),context.frame), cells: [cell] })
 }
 
 priv fn describe(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description {
@@ -20,7 +20,7 @@ priv fn describe(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Descripti
 }
 
 priv fn result(cell: u64, _i: u64, frame: heme.runtime.Frame) -> heme.schema.Value {
-    let n = frame.cells[cell].numbers
+    let n = frame.numbers(cell)
     let value = if n[1] == n[2] { n[3] } else { n[3]+(n[0]-n[1])/(n[2]-n[1])*(n[4]-n[3]) }
     frame.sdk.num(if std.f64.is_finite(value) { value } else { 0.0 })
 }

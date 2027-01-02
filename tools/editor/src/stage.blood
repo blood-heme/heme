@@ -44,6 +44,14 @@ pub fn render_studio(mut preview: Preview) {
         if preview.graph.frame.recording { heme.runtime.begin_pass(mut preview.graph.frame.commands,640,400,heme.types.rgba(18,20,30,255)) }
         return
     }
+    let frame = studio_frame(preview)
+    let window = frame.target_window
+    let _ = heme.preview_window(0,window+1,mut frame)
+    preview.graph.frame.commands = move frame.commands
+    preview.graph.frame.pixels = move frame.pixels
+}
+
+pub fn studio_frame(preview: Preview) -> heme.runtime.Frame {
     let frame = preview.graph.frame.clone()
     let window = frame.cells.len()
     let stage = heme.runtime.Cell {}
@@ -63,8 +71,5 @@ pub fn render_studio(mut preview: Preview) {
             else if output.association is .Some(policy) { let attach = policy.connect; attach(output.cell,input.cell,mut frame) }
         }
     }
-    let invoke = renderer.preview ?? return
-    let _ = invoke(0,window+1,mut frame)
-    preview.graph.frame.commands = move frame.commands
-    preview.graph.frame.pixels = move frame.pixels
+    frame
 }

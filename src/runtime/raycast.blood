@@ -1,0 +1,170 @@
+namespace heme
+
+@derive(Copy)
+pub struct Ray3D { pub origin: types.Vector3, pub direction: types.Vector3 }
+@derive(Copy)
+pub struct Hit3D {
+    pub object: MeshInstance
+    pub point: types.Vector3
+    pub normal: types.Vector3
+    pub uv: types.Vector2
+    pub distance: f64
+}
+@derive(Copy,Eq)
+pub enum PickMode { Mesh, Bounds, Collider, GPU }
+
+priv fn point3(x: f64,y: f64,z: f64) -> types.Vector3 { types.Vector3 { x,y,z } }
+priv fn offset3(a: types.Vector3,b: types.Vector3,t: f64) -> types.Vector3 { point3(a.x+t*b.x,a.y+t*b.y,a.z+t*b.z) }
+priv fn dot3(a: types.Vector3,b: types.Vector3) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+priv fn cross3(a: types.Vector3,b: types.Vector3) -> types.Vector3 { point3(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x) }
+priv fn unit3(a: types.Vector3) -> types.Vector3 {
+    let len = std.f64.sqrt(dot3(a,a))
+    if len == 0.0 { return types.Vector3 {} }
+    point3(a.x/len,a.y/len,a.z/len)
+}
+
+pub fn View3D.pointer_ray(view: View3D,width: u64,height: u64,x: f64,y: f64) -> Ray3D {
+    let dx = x-width.to_f64()*0.5
+    let dy = y-height.to_f64()*0.5
+    if view.focal > 0.0 {
+        return Ray3D { origin: point3(view.x,view.y,view.z),direction: unit3(point3(dx,dy,-view.focal)) }
+    }
+    // A virtual orthographic camera has no finite origin. Avoid cancellation at 1e30.
+    Ray3D { origin: point3(view.x+dx/view.zoom,view.y+dy/view.zoom,if view.z == 1.0e30 { 1.0e9 } else { view.z }),direction: point3(0.0,0.0,-1.0) }
+}
+
+@derive(Copy)
+priv struct Corner3 { p: types.Vector3,u: f64,v: f64 }
+priv fn corner3(x: f64,y: f64,z: f64,u: f64,v: f64) -> Corner3 { Corner3 { p: point3(x,y,z),u,v } }
+
+// Match the triangle strips unfolded into quads by meshVS on both GPU hosts.
+priv fn mesh_corner(kind: u64,face: u64,u: f64,v: f64) -> Corner3 {
+    let turn = 6.28318530718
+    if kind == 5 {
+        let s = if face%2 == 0 { 1.0 } else { -1.0 }
+        let a = (u-0.5)*1.4
+        let b = (v-0.5)*1.4
+        if face < 2 { return corner3(s*a,b,s*0.7,u,v) }
+        if face < 4 { return corner3(s*0.7,b,-s*a,u,v) }
+        return corner3(a,s*0.7,b,u,v)
+    }
+    if kind == 6 || kind == 7 {
+        let sides: u64 = if kind == 6 { 8 } else { 4 }
+        let arc = turn/sides.to_f64()
+        let a = ((face%sides).to_f64()+u-0.5)*arc
+        let r = 0.81*v/std.f64.cos(arc*0.5)
+        let x = std.f64.sin(a)*r
+        let z = std.f64.cos(a)*r
+        if face >= sides { return corner3(x,0.8,z,0.5+x/1.62,0.5+z/1.62) }
+        return corner3(x,v*1.8-1.0,z,0.5+a/turn,v)
+    }
+    let cols: u64 = if kind == 11 { 40 } else { 32 }
+    let longitude = ((face%cols).to_f64()+u)/cols.to_f64()
+    let angle = (longitude-0.5)*turn
+    let x = std.f64.sin(angle)
+    let z = std.f64.cos(angle)
+    let row = face/cols
+    if kind == 11 {
+        if row == 0 { return corner3(x,2.0*v-1.0,z,longitude,v) }
+        return corner3(x*v,if row == 2 { 1.0 } else { -1.0 },z*v,0.5+x*v*0.5,0.5+z*v*0.5)
+    }
+    let latitude = (row.to_f64()+v)/16.0
+    let a = (latitude-0.5)*turn*(if kind == 4 { 0.5 } else { 1.0 })
+    let radius = if kind == 4 { 1.0 } else { 0.29 }
+    let r = 1.0-radius+radius*std.f64.cos(a)
+    corner3(x*r,radius*std.f64.sin(a),z*r,longitude,latitude)
+}
+
+@derive(Copy)
+pub struct Collider3D {
+    pub center: types.Vector3
+    pub half: types.Vector3
+}
+pub fn MeshInstance.set_collider(obj: MeshInstance,mut frame: runtime.Frame,box: Collider3D) {
+    let data = frame.cells[obj.cell]
+    data.numbers[9] = box.half.x; data.numbers[10] = box.half.y; data.numbers[11] = box.half.z
+    data.numbers[12] = box.center.x; data.numbers[13] = box.center.y; data.numbers[14] = box.center.z
+    data.revision += 1
+    frame.cells[obj.cell] = data
+}
+@derive(Copy)
+priv struct Pose3 { origin: types.Vector3,cp: f64,sp: f64,cy: f64,sy: f64 }
+priv fn Pose3.rotate(p: Pose3,q: types.Vector3) -> types.Vector3 {
+    let z = q.z*p.cy-q.x*p.sy
+    point3(q.x*p.cy+q.z*p.sy,q.y*p.cp+z*p.sp,z*p.cp-q.y*p.sp)
+}
+
+priv fn triangle(ray: Ray3D,id: u64,a: Corner3,b: Corner3,c: Corner3,mut best: Option<Hit3D>) {
+    let e = offset3(b.p,a.p,-1.0)
+    let f = offset3(c.p,a.p,-1.0)
+    let h = cross3(ray.direction,f)
+    let det = dot3(e,h)
+    if std.f64.abs(det) < 1.0e-12 { return }
+    let s = offset3(ray.origin,a.p,-1.0)
+    let u = dot3(s,h)/det
+    if u < -1.0e-7 || u > 1.0000001 { return }
+    let q = cross3(s,e)
+    let v = dot3(ray.direction,q)/det
+    if v < -1.0e-7 || u+v > 1.0000001 { return }
+    let d = dot3(f,q)/det
+    if d < 0.0 { return }
+    if best is .Some(old) && old.distance <= d { return }
+    let n = if det > 0.0 { cross3(e,f) } else { cross3(f,e) }
+    best = .Some(Hit3D { object: MeshInstance { cell: id },distance: d,point: offset3(ray.origin,ray.direction,d),normal: unit3(n),
+        uv: types.Vector2 { x: a.u+(b.u-a.u)*u+(c.u-a.u)*v,y: a.v+(b.v-a.v)*u+(c.v-a.v)*v } })
+}
+
+pub fn MeshInstance.intersect(obj: MeshInstance,frame: runtime.Frame,ray: Ray3D,mode: PickMode = .Mesh) -> Option<Hit3D> {
+    if obj.cell >= frame.cells.len() || mode == .GPU || !scene.available(obj.cell,frame) { return .None }
+    let data = resolve_geometry(frame.cells[obj.cell],frame) ?? return .None
+    let kind = data.integers[0]
+    if (kind < 4 || kind > 8) && kind != 11 { return .None }
+    let pitch = data.numbers[4]*0.017453292519943295
+    let yaw = data.numbers[5]*0.017453292519943295
+    let pose = Pose3 { origin: point3(data.numbers[0],data.numbers[1],data.numbers[2]),cp: std.f64.cos(pitch),sp: std.f64.sin(pitch),cy: std.f64.cos(yaw),sy: std.f64.sin(yaw) }
+    let size = data.numbers[3]
+    let half = if kind == 5 { 0.7 } else if kind == 6 || kind == 7 { 0.81 } else { 1.0 }
+    let box = Collider3D { center: types.Vector3 {},half: point3(half,if kind == 8 { 0.29 } else if kind == 5 { half } else { 1.0 },half) }
+    if mode == .Collider {
+        let link = data.integers[9]
+        if link > frame.cells.len() { return .None }
+        let data = if link == 0 { data } else { frame.cells[link-1] }
+        box = Collider3D { center: point3(data.numbers[12],data.numbers[13],data.numbers[14]),half: point3(data.numbers[9],data.numbers[10],data.numbers[11]) }
+        if box.half.x <= 0.0 || box.half.y <= 0.0 || box.half.z <= 0.0 { return .None }
+    }
+    let count: u64 = if mode != .Mesh || kind == 5 { 6 } else if kind == 6 { 16 } else if kind == 7 { 8 } else if kind == 11 { 120 } else { 512 }
+    let line = Ray3D { origin: ray.origin,direction: unit3(ray.direction) }
+    // Reject misses before tessellating. All generated shapes fit this sphere.
+    if mode == .Mesh {
+        let center = offset3(pose.origin,line.origin,-1.0)
+        let nearest = offset3(center,line.direction,-std.num.max(0.0,dot3(center,line.direction)))
+        if dot3(nearest,nearest) > 2.5*size*size { return .None }
+    }
+    let best: Option<Hit3D> = .None
+    for face in 0..count {
+        let shape: u64 = if mode == .Mesh { kind } else { 5 }
+        let corners = [mesh_corner(shape,face,0.0,0.0),mesh_corner(shape,face,1.0,0.0),
+            mesh_corner(shape,face,0.0,1.0),mesh_corner(shape,face,1.0,1.0)]
+        for corner in mut corners {
+            let p = corner.p
+            if mode != .Mesh { p = offset3(box.center,point3(p.x*box.half.x,p.y*box.half.y,p.z*box.half.z),1.0/0.7) }
+            corner.p = offset3(pose.origin,pose.rotate(p),size)
+        }
+        triangle(line,obj.cell,corners[0],corners[1],corners[2],mut best)
+        triangle(line,obj.cell,corners[2],corners[1],corners[3],mut best)
+    }
+    best
+}
+
+pub fn Renderer2D.raycast(renderer: Renderer2D,frame: runtime.Frame,ray: Ray3D,mode: PickMode = .Mesh) -> Option<Hit3D> {
+    let link = frame.cells[renderer.cell].integers[4]
+    let best: Option<Hit3D> = .None
+    while link != 0 && link <= frame.cells.len() {
+        let obj = MeshInstance { cell: link-1 }
+        link = frame.cells[obj.cell].integers[3]
+        let hit = obj.intersect(frame,ray,mode) ?? continue
+        if best is .Some(old) && old.distance <= hit.distance { continue }
+        best = .Some(hit)
+    }
+    best
+}

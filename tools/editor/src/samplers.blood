@@ -1,7 +1,7 @@
 namespace heme.editor
 
 @derive(Copy)
-pub struct SamplerPanel { pub owner: u64 = ROOT, pub start: u64 = 0, pub pick: u64 = ROOT }
+pub struct SamplerPanel { pub owner: u64 = ROOT, pub start: u64 = 0 }
 priv const PAGE_SLOTS: u64 = 6
 
 @derive(std.Json)
@@ -10,8 +10,8 @@ pub struct SamplerEdit { pub index: u64, pub texture: u64 = ROOT, pub operation:
 pub fn sampler_data(edit: SamplerEdit) -> heme.schema.Value { heme.schema.Value.pack("heme.sampler.edit",edit) }
 
 @derive(Copy)
-priv enum SamplerTarget { Material(ResourceRef), Object(FieldRef) }
-priv fn SamplerTarget.edit(target: SamplerTarget, change: SamplerEdit) -> Msg {
+pub enum SamplerTarget { Material(ResourceRef), Object(FieldRef) }
+pub fn SamplerTarget.edit(target: SamplerTarget, change: SamplerEdit) -> Msg {
     let data = sampler_data(change)
     match target {
         .Material(reference) => .ResourceEvent { reference, name: "samplers", data },
@@ -90,8 +90,9 @@ priv fn sampler_rows(s: State, owner: u64, target: SamplerTarget, list: heme.Sam
             let name = if texture_resource(s,cell) is .Some(resource) { resource.name.clone() } else { "Empty" }
             v.row("slot-$i",ui.Box { gap: 4.0, align: .Center }) { mut v =>
                 v.text("index","[$i]",st.muted)
-                v.button_box("choose",name,.Fill,.Fixed { pt: 26.0 },if panel.pick == i { st.active } else { st.button },
-                    .SamplerPanel(SamplerPanel { owner,start,pick: if panel.pick == i { ROOT } else { i } }))
+                v.button_box("choose",name,.Fill,.Fixed { pt: 26.0 },st.button,
+                    .OpenPicker(.Sampler { target,index: i }))
+                texture_wrench(s,cell,mut v,st)
                 if inherited && own.is_none() { v.text("inherited","Default",st.muted) }
                 else {
                     if !inherited && i > defaults.slots.len() { button(mut v,"up","↑",st.button,target.edit(SamplerEdit { index: i,operation: "up" })) }
@@ -101,8 +102,8 @@ priv fn sampler_rows(s: State, owner: u64, target: SamplerTarget, list: heme.Sam
             }
         }
         v.row("controls",ui.Box { gap: 4.0,align: .Center }) { mut v =>
-            v.button_box("add","+ Sampler",.Fill,.Fixed { pt: 26.0 },if panel.pick == n { st.active } else { st.button },
-                .SamplerPanel(SamplerPanel { owner,start,pick: if panel.pick == n { ROOT } else { n } }))
+            v.button_box("add","+ Sampler",.Fill,.Fixed { pt: 26.0 },st.button,
+                .OpenPicker(.Sampler { target,index: n }))
         }
         if n > PAGE_SLOTS {
             v.row("pages",ui.Box { gap: 4.0,align: .Center }) { mut v =>
@@ -115,18 +116,6 @@ priv fn sampler_rows(s: State, owner: u64, target: SamplerTarget, list: heme.Sam
                 if end < last { button(mut v,"last","»",st.button,.SamplerPanel(SamplerPanel { owner,start: last })) }
             }
         }
-        if panel.pick <= n {
-            v.text("prompt","Texture for [${panel.pick}]",st.muted)
-            if s.textures.is_empty() { v.text("empty","Create a texture in Resources.",st.muted) }
-            else {
-                let height = std.num.min(144.0f32,s.textures.len().to_f32()*30.0)
-                v.scroll("choices",ui.Box { h: .Fixed { pt: height } }) { mut v =>
-                    for item in s.textures {
-                        v.button_box("choice-${item.texture.cell}",item.name,.Fill,.Fixed { pt: 28.0 },st.button,
-                            target.edit(SamplerEdit { index: panel.pick,texture: item.texture.cell }))
-                    }
-                }
-            }
-        }
+
     }
 }

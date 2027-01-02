@@ -18,20 +18,27 @@ for (const path of seen) {
     assert.match(html,/class="button" href="[^"]+macOS-arm64\.zip"/);
     assert.match(html,/multimedia engine/i);
     assert.doesNotMatch(html,/<video|<iframe|game engine/i);
-    assert.match(html,/<canvas[^>]*aria-label="Ion Wake"/);
+    assert.match(html,/<canvas[^>]*aria-label="Stillwater"/);
     assert.match(html,/src="\/play.js"/);
   }
-  if (path==='/demo/') {
+  assert.match(html,/toward a stable ABI/);
+  if (path==='/demo/night-ferry/') assert.match(html,/<canvas data-game="night-ferry"/);
+  if (path==='/' || path==='/demo/stillwater/') {
+    assert.match(html,/<button class="lake-fullscreen"[^>]*aria-label="Enter fullscreen"/);
+    assert.match(html,/<canvas data-game="stillwater" width="1280" height="720"/);
+    assert.ok(html.includes('href="/demo/"') && html.includes('href="/demo/night-ferry/"'));
+  }
+  if (path==='/demo/' || path==='/demo/night-ferry/' || path==='/demo/stillwater/') {
     assert.doesNotMatch(html,/<iframe|id="status"|ticks ·/);
     for (const tag of ['header','canvas','footer']) assert.ok(html.includes('<'+tag));
-    assert.ok(html.includes('/demo/?renderer=cpu'));
-    const script = await fetch(new URL('/ion-wake.js',base));
+    if (path==='/demo/') assert.ok(html.includes('/demo/?renderer=cpu'));
+    const script = await fetch(new URL(path==='/demo/' ? '/ion-wake.js' : path==='/demo/stillwater/' ? '/stillwater.js' : '/night-ferry.js',base));
     assert.equal(script.headers.get('access-control-allow-origin'),'*');
     const source = await script.text();
     assert.ok(source.includes('export function mount('));
     const wasm = source.match(/const wasm = "([^"]+)"/);
     assert.ok(wasm && WebAssembly.validate(Buffer.from(wasm[1],'base64')));
-    await checkSoftwarePlayer(source,Buffer.from(wasm[1],'base64'));
+    if (path==='/demo/') await checkSoftwarePlayer(source,Buffer.from(wasm[1],'base64'));
   }
   assert.match(html,/<h1>/,path);
   assert.match(res.headers.get('content-security-policy')||'',/frame-ancestors 'none'/);
@@ -41,6 +48,8 @@ for (const path of seen) {
     seen.add(url.pathname);
   }
 }
+assert.ok(seen.has('/demo/night-ferry/') && seen.has('/demo/stillwater/'));
+assert.equal((await fetch(new URL('/stillwater.jpg',base))).status,200);
 assert.equal([...seen].filter(p=>p.startsWith('/docs/')).length,7);
 assert.equal((await fetch(new URL('/missing-page',base))).status,404);
 assert.equal((await fetch(new URL('/ion.mp4',base),{headers:{Range:'bytes=0-31'}})).status,206);
@@ -50,7 +59,7 @@ console.log('Passed',seen.size,'routes and assets, WebAssembly validation, video
 async function checkSoftwarePlayer(source, bytes) {
   const assets = JSON.parse(source.match(/^const assets = (.*)$/m)[1]);
   const texels = JSON.parse(Buffer.from(assets['assets/scene.json'],'base64'));
-  const shader = await readFile(new URL('../examples/13. Ion Wake/Wake.cpu.js',import.meta.url),'utf8');
+  const shader = await readFile(new URL('../examples/G01. Ion Wake/Wake.cpu.js',import.meta.url),'utf8');
   assert.ok(source.includes(shader),'CPU backend bundled in the game');
   const {default:software} = await import('data:text/javascript,'+encodeURIComponent('export default '+shader));
   const pixels = new Uint32Array(800*500);

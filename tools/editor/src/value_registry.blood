@@ -18,13 +18,13 @@ pub struct ValueType {
 
 pub struct ValuePopup { pub reference: FieldRef, pub anchor: ui.Rect }
 
-pub fn Catalog.register_value(mut catalog: Catalog, value: ValueType) -> bool {
+pub fn add_control(mut catalog: Catalog, value: ValueType) -> bool {
     for existing in catalog.values { if existing.id == value.id { return false } }
     catalog.values.push(value.clone())
     true
 }
 
-pub fn Catalog.value_type(catalog: Catalog, id: str) -> Option<ValueType> {
+pub fn lookup_control(catalog: Catalog, id: str) -> Option<ValueType> {
     for value in catalog.values { if value.id == id { return .Some(value.clone()) } }
     for contract in catalog.types {
         if contract.id != id || contract.display.editor.is_empty() { continue }

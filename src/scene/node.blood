@@ -26,6 +26,7 @@ priv struct SceneProperties {
 
 priv fn describe_scene(cell: u64, _frame: heme.runtime.Frame) -> heme.schema.Description {
     let node = heme.signal_node(cell,INSTANCE,"Scene",[],[],read_instance)
+    node.actions.push(heme.schema.Action { label: "Edit Scene", command: "scene.edit", field: "Scene" })
     node.properties = heme.schema.bound_properties<SceneProperties>(read_instance,set_instance)
     append_interface(mut node,_frame)
     node.ports.push(heme.schema.Port { name: "load",label: "Load",input: true,kind: "heme.tick",type_label: "Tick",cell,color: 0xc8aa78,invoke: .Some(load_scene) })

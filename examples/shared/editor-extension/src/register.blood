@@ -10,7 +10,9 @@ pub fn register(mut catalog: heme.editor.Catalog) -> bool {
 pub fn register_controls(mut catalog: heme.editor.Catalog) -> bool {
     if !catalog.register_value(heme.editor.ValueType { id: ANGLE_TYPE, label: "Angle", draw: draw_angle, wheel: .Some(angle_wheel),
         on_event: .Some(angle_event), draw_popup: .Some(draw_angle_popup), validate: .Some(heme.dial.valid_angle) }) { return false }
-    true
+    catalog.register_panel(heme.editor.DockPanel {
+        id: DIAL_PANEL,label: "Dial Monitor",area: .Bottom,draw: draw_dial,on_event: .Some(turn_dial)
+    })
 }
 pub layer Constructors: heme.schema.Constructors needs { heme.schema.Constructors, std.Unsafe, heme.runtime.Storage } {
     fn create(kind: str, context: heme.schema.Context) -> Result<heme.schema.Blueprint, str> {

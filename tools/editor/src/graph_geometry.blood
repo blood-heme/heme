@@ -110,40 +110,56 @@ priv fn segment_distance(point: ui.canvas.Pt, a: ui.canvas.Pt, b: ui.canvas.Pt) 
     x*x + y*y
 }
 
-priv fn wire_distance(point: ui.canvas.Pt, a: ui.canvas.Pt, b: ui.canvas.Pt) -> f32 {
-    let previous = a
-    let distance = segment_distance(point,a,a)
-    for step in 1..=24 {
-        let next = curve_point(a,b,step.to_f32()/24.0)
-        distance = std.num.min(distance,segment_distance(point,previous,next))
-        previous = next
+priv fn wire_samples(a: ui.canvas.Pt,b: ui.canvas.Pt,turns: [WireTurn]) -> Vec<ui.canvas.Pt> {
+    let samples: Vec<ui.canvas.Pt> = [a]
+    if turns.is_empty() {
+        for step in 1..=24 { samples.push(curve_point(a,b,step.to_f32()/24.0)) }
+        return samples
     }
+    for turn in turns {
+        samples.push(turn.start)
+        for j in 1..=6 {
+            let t = j.to_f32()/6.0
+            let u = 1.0-t
+            samples.push(ui.canvas.Pt.new(u*u*turn.start.x+2.0*t*u*turn.corner.x+t*t*turn.end.x,
+                u*u*turn.start.y+2.0*t*u*turn.corner.y+t*t*turn.end.y))
+        }
+    }
+    samples.push(b)
+    samples
+}
+
+priv fn wire_distance(samples: [ui.canvas.Pt],point: ui.canvas.Pt) -> f32 {
+    let distance = segment_distance(point,samples[0],samples[0])
+    for i in 1..samples.len() { distance = std.num.min(distance,segment_distance(point,samples[i-1],samples[i])) }
     distance
 }
 
-pub fn hit_binding(s: State, point: ui.canvas.Pt) -> Option<FieldRef> {
-    let closest = (6.0 / s.camera.zoom) * (6.0 / s.camera.zoom)
-    let found: Option<FieldRef> = .None
-    let layout = property_layout(s)
-    for link in s.bindings.links {
-        let a = layout.point(s,link.source,false) ?? continue
-        let b = layout.point(s,link.target,true) ?? continue
-        let distance = wire_distance(point,a,b)
-        if distance <= closest { closest = distance; found = .Some(link.target) }
+priv fn nearest_wire(cache: WireCache,point: ui.canvas.Pt,zoom: f32,binding: bool) -> Option<WireSpec> {
+    let closest = (6.0/zoom)*(6.0/zoom)
+    let found: Option<WireSpec> = .None
+    for path in cache.paths {
+        if path.samples.is_empty() || path.spec.binding.is_some() != binding { continue }
+        let distance = wire_distance(path.samples,point)
+        if distance <= closest { closest = distance; found = .Some(path.spec) }
     }
     found
 }
 
-pub fn hit_edge(s: State, point: ui.canvas.Pt) -> Option<Edge> {
-    let closest = (6.0 / s.camera.zoom) * (6.0 / s.camera.zoom)
-    let found: Option<Edge> = .None
-    for edge in s.edges {
-        if implicit_link(s, edge) { continue }
-        let .Some(points) = display_edge(s, edge) else { continue }
-        let distance = wire_distance(point,points.0,points.1)
-        if distance <= closest { closest = distance; found = .Some(edge) }
-    }
-    found
+priv fn hit_wire(s: State,point: ui.canvas.Pt,binding: bool) -> Option<WireSpec> {
+    if wire_routes_current(s) { return nearest_wire(s.wires,point,s.camera.zoom,binding) }
+    nearest_wire(initial_routes(s),point,s.camera.zoom,binding)
+}
+
+pub fn hit_binding(s: State,point: ui.canvas.Pt) -> Option<FieldRef> {
+    if s.bindings.links.is_empty() { return .None }
+    let spec = hit_wire(s,point,true)?
+    spec.binding
+}
+
+pub fn hit_edge(s: State,point: ui.canvas.Pt) -> Option<Edge> {
+    let spec = hit_wire(s,point,false)?
+    spec.edge
 }
 
 pub fn fit_graph(mut s: State, width: f32, height: f32) {

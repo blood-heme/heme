@@ -50,7 +50,7 @@ priv fn prepare_shader_chips(mut s: State) {
     if !s.preview.graph.frame.recording { return }
     for i in 0..s.preview.graph.frame.shaders.assets.len() { if !s.preview.graph.frame.shaders.assets[i].code.source.is_empty() { prepare_shader(mut s,4+i) } }
 }
-priv fn shader_chip(s: State, id: u64, mut v: ui.View<Msg>) {
+pub fn shader_chip(s: State, id: u64, mut v: ui.View<Msg>) {
     if s.value_slots.lookup("heme.shader.$id") is .Some(raw) {
         v.image("shader-icon",ui.Size { w: 26.0,h: 26.0 },ui.ImageId.external(ui.ExternalSlot { raw: raw.to_u32() }))
     }
@@ -59,24 +59,15 @@ priv fn shader_chip(s: State, id: u64, mut v: ui.View<Msg>) {
 pub fn shader_selector(s: State, selected: ResourceRef, shader: heme.Shader, mut v: ui.View<Msg>, st: Styles) {
     let catalog = resource_catalog(s,heme.SHADER_VALUE) ?? return
     let current = ResourceRef { catalog,key: shader.id }
-    let expanded = s.shader_picker == .Some(selected)
     let highlight = s.transfer is .Some(drag) && drag.moved && drag.source is .Resource(source) && source.catalog == catalog
     v.col("input-${heme.SHADER_VALUE}",ui.Box { gap: 4.0 }) { mut v =>
         v.text("label","Shader",st.muted)
         v.row("selection",ui.Box { gap: 5.0,align: .Center }) { mut v =>
             shader_chip(s,shader.id,mut v)
             let name = resource_label(s,current)
-            v.button_box("picker","$name  ▾",.Fill,.Fixed { pt: 28.0 },if expanded || highlight { st.active } else { st.button },
-                .ShaderPicker(if expanded { .None } else { .Some(selected) }))
-            button(mut v,"inspect","Inspect",st.button,.SelectResource(current))
-        }
-        if expanded {
-            let items = s.catalog.resources[catalog].items
-            for item in items(s) {
-                let value = resource_value(s,ResourceRef { catalog,key: item.key }) ?? continue
-                v.button_box("option-${item.key}",item.name,.Fill,.Fixed { pt: 26.0 },if item.key == shader.id { st.active } else { st.button },
-                    .ResourceEvent { reference: selected,name: heme.SHADER_VALUE,data: value })
-            }
+            v.button_box("picker","$name  ▾",.Fill,.Fixed { pt: 28.0 },if highlight { st.active } else { st.button },
+                .OpenPicker(.Shader(selected)))
+            resource_wrench(s,heme.SHADER_VALUE,shader.id,mut v,st)
         }
     }
 }
@@ -119,7 +110,7 @@ priv fn shader_inspector(s: State, id: u64, mut v: ui.View<Msg>, st: Styles) {
         if users.is_empty() { v.text("empty","No materials yet",st.muted) }
         for item in users {
             v.button_box("material-${item.material.id}",item.name,.Fill,.Fixed { pt: 28.0 },st.button,
-                .SelectResource(ResourceRef { catalog,key: item.material.id }))
+                .EditResource(ResourceRef { catalog,key: item.material.id }))
         }
     }
 }

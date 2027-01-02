@@ -68,6 +68,7 @@ pub fn move_slot(mut s: State, endpoint: Endpoint, from: u64, to: u64) {
             for job in jobs { if job.context == input.cell && job.source == output.cell { s.preview.graph.reactions.push(job) } }
         }
     }
+    invalidate_wire_routes(mut s)
     s.project.dirty = true
     s.preview.render()
 }

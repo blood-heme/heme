@@ -1,0 +1,223 @@
+namespace lastfare
+
+pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
+    let registry = heme.schema.Registry { label: "Last Fare",category: "Arcade" }
+    let add = api.add_node
+    let _ = add(mut registry,heme.schema.NodeType { id: "lastfare.machine",label: "Fare Machine",category: "Arcade",cells: 1,
+        describe: machine,construct: .Some(make_machine) })
+    registry
+}
+
+@derive(heme.schema.Inspect)
+pub struct Machine {
+    @heme.schema.Inspect(group: "Controls")
+    pub action: f64
+    @heme.schema.Inspect(group: "Controls")
+    pub dragX: f64
+    @heme.schema.Inspect(group: "Controls")
+    pub dragY: f64
+    @heme.schema.Inspect(readonly: true,group: "Reels")
+    pub left: f64
+    @heme.schema.Inspect(readonly: true,group: "Reels")
+    pub center: f64
+    @heme.schema.Inspect(readonly: true,group: "Reels")
+    pub right: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub bank: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub goal: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub pulls: f64
+    @heme.schema.Inspect(readonly: true,group: "Reels")
+    pub holds: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub message: f64
+    @heme.schema.Inspect(readonly: true,group: "Passage")
+    pub award: f64
+    @heme.schema.Inspect(readonly: true,group: "Events")
+    pub spins: f64
+    @heme.schema.Inspect(readonly: true,group: "Events")
+    pub stops: f64
+    @heme.schema.Inspect(readonly: true,group: "Events")
+    pub wins: f64
+    @heme.schema.Inspect(readonly: true,group: "Events")
+    pub locks: f64
+    @heme.schema.Inspect(readonly: true,custom: true,slot: 7,group: "Reels")
+    pub spinTime: f64
+    @heme.schema.Inspect(readonly: true,custom: true,slot: 10,group: "Reels")
+    pub focus: f64
+    @heme.schema.Inspect(readonly: true,custom: true,slot: 14,group: "View")
+    pub yaw: f64
+    @heme.schema.Inspect(readonly: true,custom: true,slot: 15,group: "View")
+    pub pitch: f64
+}
+
+priv fn timing(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
+    if index >= 14 { return frame.sdk.num(reel_angle(frame.index(cell,10),frame.index(cell,index),index)) }
+    frame.sdk.num(std.f64.from_bits(frame.index(cell,index)))
+}
+
+priv fn machine(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
+    heme.schema.Description { cell,kind: "lastfare.machine",name: "Fare Machine",label: "Fare Machine",
+        properties: heme.schema.properties<Machine>([heme.schema.Accessor { key: "spinTime",get: .Some(timing) },heme.schema.Accessor { key: "focus",get: .Some(timing) },heme.schema.Accessor { key: "yaw",get: .Some(timing) },heme.schema.Accessor { key: "pitch",get: .Some(timing) }]),actions: [heme.schema.Action { label: "Delete",command: "node.delete" }],
+        ports: [
+            heme.schema.Port { name: "tick",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(step) },
+            heme.schema.Port { name: "spin",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(spin) },
+            heme.schema.Port { name: "left",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(left_hold) },
+            heme.schema.Port { name: "middle",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(middle_hold) },
+            heme.schema.Port { name: "right",input: true,kind: "heme.tick",type_label: "Tick",color: 0xc8aa78,cell,invoke: .Some(right_hold) }
+        ] }
+}
+
+priv fn make_machine(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
+    .Ok(heme.schema.Blueprint { node: machine(c.frame.cell_count(),c.frame),cells: [initial()] })
+}
+
+pub fn initial() -> heme.runtime.Cell {
+    let d = heme.runtime.Cell {}
+    d.numbers[4] = 1.0
+    d.numbers[5] = 2.0
+    d.numbers[7] = 22.0
+    d.numbers[8] = 8.0
+    d.integers[0] = 83923
+    d
+}
+
+// Slot zero stores the reel generator. Slots 1..3 are destinations, 4..6 starting
+// positions, 7 elapsed seconds as bits, 9 the stop mask.
+priv fn held(d: heme.runtime.Cell,i: u64) -> bool { (d.numbers[9].to_u64() & (1 << i)) != 0 }
+pub fn toggle(mut d: heme.runtime.Cell,i: u64) -> bool {
+    if i >= 3 || d.numbers[8] == 8.0 || d.numbers[10] == 1.0 || finished(d) { return false }
+    let mask = d.numbers[9].to_u64() ^ (1 << i)
+    if mask == 7 { return false }
+    d.numbers[9] = mask.to_f64()
+    d.numbers[15] += 1.0
+    true
+}
+
+priv fn finished(d: heme.runtime.Cell) -> bool { d.numbers[10] >= 4.0 && d.numbers[10] <= 6.0 }
+
+pub fn pull(mut d: heme.runtime.Cell) -> bool {
+    if d.numbers[10] == 1.0 { return false }
+    if finished(d) {
+        d.numbers[7] = if d.numbers[10] == 4.0 { d.numbers[7]+8.0 } else { 22.0 }
+        d.numbers[6] = 0.0
+        d.numbers[8] = 8.0
+        d.numbers[9] = 0.0
+        d.numbers[10] = 0.0
+        d.numbers[11] = 0.0
+        d.numbers[15] += 1.0
+        return true
+    }
+    d.numbers[8] -= 1.0
+    d.numbers[10] = 1.0
+    d.numbers[11] = 0.0
+    d.numbers[12] += 1.0
+    d.integers[11] = d.integers[10]
+    d.integers[7] = 0
+    d.integers[9] = 0
+    for i in 0..3 {
+        d.integers[0] = (d.integers[0]%2147483646+1)*48271%2147483647
+        d.integers[4+i] = d.numbers[3+i].to_u64()
+        d.integers[1+i] = if held(d,i) { d.integers[4+i] } else { d.integers[0]%5 }
+    }
+    true
+}
+
+pub fn payout(a: u64,b: u64,c: u64) -> u64 {
+    let coins: u64 = if a == b && b == c { 18 } else if a == b || a == c || b == c { 5 } else { 0 }
+    for icon in [a,b,c] { if icon == 1 { coins += 2 } }
+    coins
+}
+
+priv fn smooth(t: f64) -> f64 {
+    let x = std.num.clamp(t,0.0,1.0)
+    x*x*(3.0-2.0*x)
+}
+
+// Focus is a normalized timing signal. The scene binds it to the camera and materials.
+pub fn advance(mut d: heme.runtime.Cell,dt: f64) -> bool {
+    let action = d.numbers[0].to_u64()
+    let dragged = d.numbers[1] != 0.0 || d.numbers[2] != 0.0
+    if dragged {
+        d.integers[14] = std.num.clamp(std.f64.from_bits(d.integers[14])+d.numbers[1]*0.005,-1.22,0.32).to_bits()
+        d.integers[15] = std.num.clamp(std.f64.from_bits(d.integers[15])+d.numbers[2]*0.003,-0.29,0.23).to_bits()
+    }
+    if d.numbers[10] != 1.0 {
+        // Vary the sequence with the player's timing, independently of drawing.
+        d.integers[0] = (d.integers[0]%2147483646+1)*16807%2147483647
+        let returning = d.integers[10] != 0
+        if returning {
+            let delay = std.f64.from_bits(d.integers[12])+dt
+            d.integers[12] = delay.to_bits()
+            d.integers[10] = (1.0-smooth((delay-0.36)/1.15)).to_bits()
+        }
+        if action == 1 { return pull(mut d) }
+        if action >= 2 && action <= 4 { return toggle(mut d,action-2) || returning }
+        return returning || dragged
+    }
+    let t = std.f64.from_bits(d.integers[7])+dt
+    d.integers[7] = t.to_bits()
+    let start = std.f64.from_bits(d.integers[11])
+    d.integers[10] = (start+(1.0-start)*smooth(t/0.95)).to_bits()
+    let moving = false
+    for i in 0..3 {
+        if held(d,i) { continue }
+        let duration = 1.65+0.61*i.to_f64()
+        let target = d.integers[1+i].to_f64()
+        if t >= duration {
+            let bit: u64 = 1 << i
+            if (d.integers[9] & bit) == 0 {
+                d.integers[9] |= bit
+                d.numbers[13] += 1.0
+            }
+            let phase = (t-duration)/0.32
+            if phase < 1.0 {
+                d.numbers[3+i] = target+0.115*std.f64.sin(phase*7.5)*(1.0-phase)*(1.0-phase)
+                moving = true
+            } else { d.numbers[3+i] = target }
+        } else {
+            let u = 1.0-t/duration
+            let travel = 10.0+5.0*i.to_f64()+target-d.integers[4+i].to_f64()
+            d.numbers[3+i] = target+10.0+5.0*i.to_f64()-travel*u*u
+            moving = true
+        }
+    }
+    if moving { return true }
+    d.integers[12] = 0
+    let won = payout(d.integers[1],d.integers[2],d.integers[3])
+    d.numbers[6] += won.to_f64()
+    d.numbers[11] = won.to_f64()
+    if won > 0 { d.numbers[14] += 1.0 }
+    d.numbers[10] = if d.numbers[6] >= d.numbers[7] {
+        if d.numbers[7] == 38.0 { 5.0 } else { 4.0 }
+    } else if d.numbers[8] == 0.0 { 6.0 } else if won >= 18 { 7.0 } else if won > 0 { 3.0 } else { 2.0 }
+    true
+}
+
+priv fn step(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
+    frame.step_cell(cell,advance)
+}
+priv fn spin(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool { frame.edit_cell(cell,pull) }
+priv fn hold(mut frame: heme.runtime.Frame,cell: u64,reel: u64) -> bool {
+    let data = frame.snapshot(cell)
+    let changed = toggle(mut data,reel)
+    frame.replace_cell(cell,data)
+    changed
+}
+priv fn left_hold(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool { hold(mut frame,cell,0) }
+priv fn middle_hold(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool { hold(mut frame,cell,1) }
+priv fn right_hold(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool { hold(mut frame,cell,2) }
+
+// Keep the projection shared by the shader and hit tests. During a spin
+// the camera eases toward the front and returns to the player's viewing angle.
+pub fn angle(d: heme.runtime.Cell,slot: u64) -> f64 {
+    reel_angle(d.integers[10],d.integers[slot],slot)
+}
+
+priv fn reel_angle(zoom: u64,rotation: u64,slot: u64) -> f64 {
+    let focus = std.f64.from_bits(zoom)
+    let offset = std.f64.from_bits(rotation)
+    if slot == 14 { (0.47+offset)*(1.0-focus)+0.055*focus }
+    else { (0.173+offset)*(1.0-focus)+0.046*focus }
+}

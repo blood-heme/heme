@@ -13,7 +13,7 @@ pub fn register(api: heme.sdk.Api) -> heme.schema.Registry {
 priv fn make_lerp(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
     let data = heme.runtime.Cell {}
     data.numbers[1] = 1.0
-    .Ok(heme.schema.Blueprint { node: lerp(c.frame.cells.len(),c.frame), cells: [data] })
+    .Ok(heme.schema.Blueprint { node: lerp(c.frame.cell_count(),c.frame), cells: [data] })
 }
 
 priv fn lerp(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
@@ -26,12 +26,12 @@ priv fn mix(frame: heme.runtime.Frame,a: f64,b: f64,t: f64) -> heme.schema.Value
 }
 
 priv fn lerp_value(cell: u64,_index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
-    let n = frame.cells[cell].numbers
+    let n = frame.numbers(cell)
     mix(frame,n[0],n[1],n[2])
 }
 
 priv fn make_tween(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
-    let cell = c.frame.cells.len()
+    let cell = c.frame.cell_count()
     let data = heme.runtime.Cell {}
     data.numbers[1] = 1.0
     data.numbers[2] = 0.25
@@ -83,7 +83,7 @@ priv fn eased(t: f64,curve: f64) -> f64 {
 }
 
 priv fn tween_value(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
-    let n = frame.cells[cell].numbers
+    let n = frame.numbers(cell)
     let t = eased(n[4],n[3])
     if index == 0 { return mix(frame,n[0],n[1],t) }
     frame.sdk.num(if index == 1 { t } else if n[5] != 0.0 { 1.0 } else { 0.0 })
@@ -91,46 +91,46 @@ priv fn tween_value(cell: u64,index: u64,frame: heme.runtime.Frame) -> heme.sche
 
 priv fn activate(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.Activation {
     let _ = reset(0,cell,mut frame)
-    frame.cells[cell+1] = heme.runtime.Cell {}
+    frame.replace_cell(cell+1,heme.runtime.Cell {})
     heme.schema.Activation { drivers: [heme.runtime.Job { context: cell,invoke: step }] }
 }
 
 priv fn reset(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    frame.cells[cell].numbers[4] = 0.0
-    frame.cells[cell].numbers[5] = 0.0
+    frame.set_number(cell,4,0.0)
+    frame.set_number(cell,5,0.0)
     true
 }
 
 priv fn start(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    if frame.cells[cell].numbers[4] == 1.0 { frame.cells[cell].numbers[4] = 0.0 }
-    frame.cells[cell].numbers[5] = 1.0
-    if frame.cells[cell].numbers[2] <= 0.0 { return step(0,cell,mut frame) }
+    if frame.number(cell,4) == 1.0 { frame.set_number(cell,4,0.0) }
+    frame.set_number(cell,5,1.0)
+    if frame.number(cell,2) <= 0.0 { return step(0,cell,mut frame) }
     true
 }
 
 priv fn reverse(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    if frame.cells[cell].numbers[4] == 0.0 { return reset(0,cell,mut frame) }
-    frame.cells[cell].numbers[5] = -1.0
-    if frame.cells[cell].numbers[2] <= 0.0 { return step(0,cell,mut frame) }
+    if frame.number(cell,4) == 0.0 { return reset(0,cell,mut frame) }
+    frame.set_number(cell,5,-1.0)
+    if frame.number(cell,2) <= 0.0 { return step(0,cell,mut frame) }
     true
 }
 
 // Store the linear phase. Reversing traverses the same curve from the current point.
 priv fn step(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    let direction = frame.cells[cell].numbers[5]
+    let direction = frame.number(cell,5)
     if direction == 0.0 { return false }
-    let seconds = frame.cells[cell].numbers[2]
-    let amount = if seconds > 0.0 { frame.delta/seconds } else { 1.0 }
-    let t = std.num.clamp(frame.cells[cell].numbers[4]+direction*amount,0.0,1.0)
-    frame.cells[cell].numbers[4] = t
+    let seconds = frame.number(cell,2)
+    let amount = if seconds > 0.0 { frame.seconds()/seconds } else { 1.0 }
+    let t = std.num.clamp(frame.number(cell,4)+direction*amount,0.0,1.0)
+    frame.set_number(cell,4,t)
     if (direction > 0.0 && t == 1.0) || (direction < 0.0 && t == 0.0) {
-        frame.cells[cell].numbers[5] = 0.0
-        let output = frame.cells[cell+1]
+        frame.set_number(cell,5,0.0)
+        let output = frame.snapshot(cell+1)
         output.numbers[0] = seconds
-        output.numbers[1] = frame.delta
+        output.numbers[1] = frame.seconds()
         output.integers[0] += 1
         output.revision += 1
-        frame.cells[cell+1] = output
+        frame.replace_cell(cell+1,output)
     }
     true
 }

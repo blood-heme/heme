@@ -11,6 +11,7 @@ target/
 node_modules/
 .cache/
 /website/public/ion-wake.js
+/website/public/stillwater.js
 *.hemod
 *.hemod.zip
 *.zip.sha256
@@ -50,3 +51,4 @@ __pycache__/
 # Local recovery archives and scratch files
 /backups/
 *.tmp
+/website/public/night-ferry.js

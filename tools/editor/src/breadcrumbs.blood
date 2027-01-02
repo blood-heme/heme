@@ -1,0 +1,30 @@
+namespace heme.editor
+
+pub struct Breadcrumb {
+    pub key: str
+    pub label: str
+    pub action: Option<Msg> = .None
+}
+
+// Keep the immediate parent reachable even when only one link fits.
+pub fn breadcrumbs(mut v: ui.View<Msg>, path: Vec<Breadcrumb>, width: f32, st: Styles) {
+    if path.is_empty() { return }
+    let end = if width < 128.0 && path.len() > 1 && path[path.len()-1].action.is_none() { path.len()-1 } else { path.len() }
+    let count = std.num.min(end,std.num.max(1u64,(width/64.0).to_u64()))
+    let start = end-count
+    let cap = (width-12.0*(count-1).to_f32())/count.to_f32()
+    let link = v.style(ui.Style { font: ui.Font.sized(12.0,ui.FACE_MEDIUM),color: .Some(ink(0xb7b7c2)),hover_bg: .Some(ink(0x34343b)),radius: 4.0,pad: ui.Insets.xy(3.0,1.0) })
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("breadcrumbs",ui.Box { w: .Fill,h: .Fixed { pt: 22.0 },align: .Center,gap: 2.0,style: clip }) { mut v =>
+        for i in start..end {
+            let item = path[i]
+            if i != start { v.text("separator-$i","›",st.muted) }
+            let shortened = compact_inspection(item.label,std.num.max(1.0f32,(cap-10.0)/7.0).to_u64())
+            if item.action is .Some(msg) {
+                let title = if i == start && (start > 0 || count == 1) { "‹ $shortened" } else { shortened.clone() }
+                v.button_box(item.key,title,.Hug,.Fixed { pt: 21.0 },link,msg.clone())
+                v.describe_click_label(item.label)
+            } else { v.text(item.key,shortened,st.text) }
+        }
+    }
+}

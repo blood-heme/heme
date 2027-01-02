@@ -1,0 +1,47 @@
+namespace heme.editor
+
+@derive(Copy, Eq, std.Json)
+pub enum DockArea { Left, Center, Right, Bottom }
+
+// A panel owns the view inside a tab. The dock owns placement and sizing.
+// IDs are stable across module reloads and independent of the displayed label.
+pub struct DockPanel {
+    pub id: str
+    pub label: str
+    pub area: DockArea
+    pub draw: fn(State,mut ui.View<Msg>,Styles,f32,f32)
+    pub initially_open: Option<fn(State) -> bool> = .None
+    pub on_event: Option<fn(State,str) -> Vec<ToolEdit>> = .None
+}
+
+// Preserve the v2 CatalogAccess prefix. Native panel registration uses its own
+// negotiated capability and never depends on the host's catalog storage.
+@repr(C)
+pub struct PanelAccess {
+    pub add: fn(mut Catalog,DockPanel) -> bool
+}
+
+pub fn Catalog.register_panel(mut catalog: Catalog,panel: DockPanel) -> bool {
+    let api = catalog.panel_access ?? return add_panel(mut catalog,panel)
+    let add = api.add
+    add(mut catalog,panel)
+}
+
+pub fn add_panel(mut catalog: Catalog,panel: DockPanel) -> bool {
+    if panel.id.trim().is_empty() || panel.label.trim().is_empty() || (catalog.panels.any { p => p.id == panel.id }) { return false }
+    catalog.panels.push(panel.clone())
+    true
+}
+
+// Resolve by ID so an event queued before a module was removed is harmless.
+// Reuse the same binding, visibility, read-only and undo rules as viewport edits.
+pub fn panel_event(mut s: State,id: str,action: str) {
+    if s.tooling.captured || s.monitor.selected.is_some() { return }
+    for panel in s.catalog.panels {
+        if panel.id != id { continue }
+        let perform = panel.on_event ?? return
+        let edits = perform(s,action).clone()
+        if !edits.is_empty() { apply_tool_reply(mut s,ToolReply { edits }) }
+        return
+    }
+}

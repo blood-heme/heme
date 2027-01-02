@@ -207,7 +207,16 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
       if (stop) return stop;
       const delta = last ? Math.min((now-last)/1000,0.25) : 1/60;
       last = now;
-      if (!paused) return delta;
+      if (!paused) {
+        const stage=stages.get(active);
+        if (stage?.draw?.pickScale) {
+          // Keep the edge and its pixel together if more input arrives during mapAsync.
+          const edge=stage.buttons[0];
+          const [x,y]=edge ?? stage.input;
+          stage.sample={edge,x,y,hit:await stage.draw.pick(x,y)};
+        } else if (stage) stage.sample=null;
+        return delta;
+      }
     } while (true);
   }
   function toggleFull(s) {
@@ -224,18 +233,25 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
     if (s.canvas !== surface) s.canvas.remove();
     else surface.width = surface.width;
   }
-  function configure(i,w,h,full) {
+  function configure(i,w,h,full,scale,tracking) {
     const s = stages.get(i);
     if (!w || !h) { close(i); return 0; }
-    if (!s || s.canvas.width !== w || s.canvas.height !== h || s.failed) {
+    if (!s || s.width !== w || s.height !== h || s.failed) {
       close(i);
-      return open(i,w,h,full,s?.failed);
+      return open(i,w,h,full,s?.failed,scale,tracking);
     }
+    if (s.scale!==scale || s.tracking!==tracking) configureDisplay(s,scale,tracking);
     if (s.full !== full && s.input[4] < 0 && !!full !== (document.fullscreenElement === s.canvas)) toggleFull(s);
     s.full = full;
     return Number(!!s.draw);
   }
-  async function open(i,w,h,full,cpu) {
+  function configureDisplay(s,scale,tracking) {
+    s.scale=scale; s.tracking=tracking;
+    s.metrics=tracking ? [0,0,0,s.width,s.height] : null;
+    s.draw?.configure?.(scale,s.metrics);
+    s.started=0; s.frames=0;
+  }
+  async function open(i,w,h,full,cpu,scale,tracking) {
     primary ??= i;
     const canvas = i === primary ? surface : document.createElement('canvas');
     if (canvas !== surface) {
@@ -249,14 +265,15 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
     canvas.width = w;
     canvas.height = h;
 
-    const s = {canvas, held:new Map(), keys:[], buttons:[], input:[0,0,0,-1,-1], full:0};
+    const s = {canvas, width:w, height:h, held:new Map(), keys:[], buttons:[], input:[0,0,0,-1,-1], full:0};
     if (!stages.size) active = i;
     stages.set(i,s);
     if (!cpu && options.renderer !== 'cpu') {
       try {
-        s.draw = await webGPU(canvas,engine.heme_draw_capacity(),atlas,() => { s.failed = true; });
+        s.draw = await webGPU(canvas,engine.heme_draw_capacity(),atlas,() => { s.failed = true; },
+          'opaque',canvas === surface ? options : {});
       } catch (error) { console.warn(error); s.failed = true; }
-      if (s.failed) { close(i); return open(i,w,h,full,true); }
+      if (s.failed) { close(i); return open(i,w,h,full,true,scale,tracking); }
     }
     canvas.dataset.renderer = s.draw ? 'WebGPU' : 'CPU';
     if (!s.draw) {
@@ -267,6 +284,7 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
       const softwareRenderer = options.softwareRenderer ?? mountGame.softwareRenderer;
       if (softwareRenderer) s.draw = softwareRenderer(s.ctx,atlas);
     }
+    configureDisplay(s,scale,tracking);
     s.events = new AbortController();
     const listen = (type,fn) => canvas.addEventListener(type,fn,{signal:s.events.signal});
     listen('dblclick', () => toggleFull(s));
@@ -301,9 +319,18 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
     const s = stages.get(i);
     if (!s) return -1;
     if (field === 4) { const value = s.input[4]; s.input[4] = -1; return value; }
+    if (field>=0x50000000 && field<0x50000005) return s.metrics?.[field-0x50000000] ?? 0;
     if (active !== i) return -1;
+    if (field === 0x40000000) return Number(!!s.sample?.hit);
+    if (field > 0x40000000) return s.sample?.hit?.[field-0x40000001] ?? 0;
     if (field >= 5) return Number(field === 5 ? s.held.size > 0 : [...s.held.values()].includes(field-5));
     if (field === 3) return s.keys.shift() ?? -1;
+    if (s.sample) {
+      if (field===0) return s.sample.x;
+      if (field===1) return s.sample.y;
+      if (s.sample.edge && s.buttons[0]===s.sample.edge) s.input[2]=s.buttons.shift()[2];
+      return s.input[2];
+    }
     if (s.buttons.length) {
       const edge = s.buttons[0];
       if (field === 2) s.input[2] = s.buttons.shift()[2];
@@ -320,6 +347,15 @@ async function startPlayer(surface, bytes, assets, options, allocations, signal,
     } else if (count === s.canvas.width*s.canvas.height) {
       const pixels = new Uint8ClampedArray(engine.memory.buffer,ptr,count*4);
       s.ctx.putImageData(new ImageData(pixels,s.canvas.width),0,0);
+    }
+    if (s.ctx && s.metrics) {
+      const now=performance.now();
+      if (!s.started) s.started=now;
+      else if (++s.frames && now-s.started>=1000) {
+        s.metrics[1]=(now-s.started)/s.frames;
+        s.metrics[0]=1000/s.metrics[1];
+        s.started=now; s.frames=0;
+      }
     }
   }
   function sound(i,hz,gain,ptr,length) {

@@ -82,6 +82,7 @@ pub fn attach_object(source: u64, destination: u64, mut frame: runtime.Frame) {
 }
 
 pub fn draw_objects(head: u64, mut frame: runtime.Frame, mut samplers: SamplerPass) {
+    let picking = frame.edit_picking || head != 0 && frame.cells.any { d => d.integers[15] == POINTER3_TAG && d.integers[11] == 0 && d.integers[1] == frame.cells[head-1].integers[1]+1 }
     let link = head
     while link != 0 {
         let cell = link-1
@@ -100,7 +101,9 @@ pub fn draw_objects(head: u64, mut frame: runtime.Frame, mut samplers: SamplerPa
             frame.commands.push(std.f64.sin(angle).to_f32().to_bits())
             frame.commands.push(std.f64.cos(angle).to_f32().to_bits())
         }
-        frame.commands.push(shader)
+        // The low byte selects the surface shader. Pickable mesh records also
+        // carry their one-based frame cell in the remaining 24 bits.
+        frame.commands.push(if picking && raw.integers[0] == 10 && cell < 0xffffff { shader | ((cell+1).to_u32()<<8) } else { shader })
         frame.commands.push(if obj.integers[0] == 9 { obj.integers[2].to_u32() } else { surface.tint })
         frame.commands.push(obj.integers[0].to_u32())
         frame.commands.push(surface.strength | (surface.levels << 8))

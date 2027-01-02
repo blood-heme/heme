@@ -89,6 +89,7 @@ pub fn scene_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Sty
             v.button_box("value", "$label  ▾", .Fill, .Fixed { pt: 26.0 }, style, .OpenValuePopup { reference, anchor: ui.Rect.zero() })
             v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
         }
+        if current != s.project.active && s.project.library.find(current).is_some() { edit_wrench(mut v,st,"Scene",.ProjectRequest(.LoadScene(current))) }
         binding_handle(s, reference, mut v, st)
     }
     let cell = s.nodes[find_node(s.nodes,reference.node)].cell
@@ -110,27 +111,16 @@ pub fn instance_surface(s: State,cell: u64) -> Option<EmbeddedSurface> {
 }
 
 pub fn scene_menu(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
-    let popup = s.value_popup ?? return
     let current = (read_field(s,reference) ?? return).decode<u64>() ?? return
-    let height = std.num.min(280.0f32, 52.0+28.0*(s.project.library.entries.len()+1).to_f32())
-    let top = std.num.clamp(popup.anchor.y+30.0, 8.0f32, v.height()-height-8.0)
-    let left = v.width()-panel_sizes(s, v.width(), v.height()).inspector+4.0
-    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
-    v.rect("dismiss-scene", ui.Box { w: .Fill, h: .Fill, style: backdrop })
-    v.on_click(.CloseValuePopup)
-    let overlay = v.style(ui.Style { overlay: true })
-    v.col("scene-position", ui.Box { pad: ui.Insets { left, top, right: 12.0 }, style: overlay }) { mut v =>
-        v.scroll("menu", ui.Box { h: .Fixed { pt: height }, style: st.panel }) { mut v =>
-            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
-            let items = scene_items(s)
-            items.push(ResourceItem { key: 0,name: "None" })
-            for item in items {
-                if item.key == s.project.active { continue }
-                button(mut v,"scene-${item.key}",item.name,if current == item.key { st.active } else { st.button },
-                    .EditorEvent { reference,name: "select",data: heme.schema.Value.pack(heme.scene.VALUE,item.key) })
-            }
-        }
+    let items = scene_items(s)
+    items.push(ResourceItem { key: 0,name: "None" })
+    let rows: Vec<PickerRow> = []
+    for item in items {
+        if item.key == s.project.active { continue }
+        rows.push(PickerRow { label: item.name.clone(),selected: item.key == current,
+            action: .EditorEvent { reference,name: "select",data: heme.schema.Value.pack(heme.scene.VALUE,item.key) } })
     }
+    picker_window(s,"Scene",rows,mut v,st)
 }
 
 priv fn delete_scene(mut s: State, id: u64) -> bool {

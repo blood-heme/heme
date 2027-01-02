@@ -114,7 +114,7 @@ test "Resources exposes shared data and drags typed references while Window full
             let scene = ui.Scene.open<Msg>(2048, 1240.0, 780.0)
             let shell = ui.Window.headless(.Dark)
             let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
-            let sidebar = ui.key("shell").child("editor").child("workspace").child("viewport").child("resources").child("row-0").child("resource-0-${resource.key}")
+            let sidebar = dock_area_id(3).child("resources").child("row-0").child("resource-0-${resource.key}")
             assert scene.control(sidebar).is_some()
             resource_event(mut s, resource, "rename", text_value("Atlas"))
             assert resource_label(s, resource) == "Atlas"
@@ -167,8 +167,8 @@ test "dock resources create assign shade and reopen with shared material identit
         let scene = ui.Scene.open<Msg>(2048, 640.0, 480.0)
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
-        let dock = ui.key("shell").child("editor").child("workspace").child("viewport").child("new-resources")
-        let controls = ui.key("shell").child("editor").child("workspace").child("viewport").child("resource-tools")
+        let dock = dock_area_id(3).child("new-resources")
+        let controls = dock_area_id(3).child("resource-tools")
         route_test_input(mut scene,mut s,.Activate { id: controls.child("new") })
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
         assert scene.control(dock.child("new-1")).is_some()
@@ -209,7 +209,7 @@ test "built-in shaders create materials and drag assignment retains sampler slot
             let scene = ui.Scene.open<Msg>(2048,1240.0,780.0)
             let shell = ui.Window.headless(.Dark)
             let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state, mut v => draw(0,state,mut v) }
-            let panel = ui.key("shell").child("editor").child("workspace").child("inspector-scroll")
+            let panel = dock_area_id(1).child("inspector-scroll")
             let rect = shown_rect(scene,panel.child("resource-${selected.catalog}-${selected.key}").child("input-${heme.SHADER_VALUE}"))
             assert rect.w > 0.0
             s.drop_pending = .Some(FieldDrop { source: .Resource(ResourceRef { catalog,key: 2 }),point: ui.canvas.Pt.new(rect.x+2.0,rect.y+2.0) })
@@ -302,7 +302,7 @@ test "resource tiles reflow with zoom and preserve selection across filters and 
             select_resource(mut s,resource)
             let scene = ui.Scene.open<Msg>(2048,1640.0,780.0)
             let shell = ui.Window.headless(.Dark)
-            let viewport = ui.key("shell").child("editor").child("workspace").child("viewport")
+            let viewport = dock_area_id(3)
             let grid = viewport.child("resources")
             let tools = viewport.child("resource-tools")
             let id = grid.child("row-0").child("resource-0-${resource.key}")
@@ -365,5 +365,33 @@ test "custom shader thumbnails render independently and reuse the inspector prev
         assert s.shader_previews.len() == 1
         assert s.shader_previews[0].commands[21] == 0.25f32.to_bits()
         assert s.value_slots.lookup("heme.shader.5") != .Some(s.shader_previews[0].slot.raw.to_u64())
+    }
+}
+
+test "resource shortcuts follow references without edits and collapse cycles back to the node" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let cmds = ui.Cmds.new<Msg>()
+        let .Some(materials) = resource_catalog(s,heme.MATERIAL_VALUE) else { assert false; return }
+        let .Some(shaders) = resource_catalog(s,heme.SHADER_VALUE) else { assert false; return }
+        create_resource(mut s,materials)
+        let .Some(material) = s.resource_selection else { assert false; return }
+        let shader = ResourceRef { catalog: shaders,key: 0 }
+        select_node(mut s,3)
+        s.project.dirty = false
+        update(mut s,.EditResource(material),mut cmds)
+        update(mut s,.EditResource(shader),mut cmds)
+        assert s.resource_origin == .Some(3) && s.resource_selection == .Some(shader)
+        assert s.resource_trail == [material]
+        update(mut s,.EditResource(material),mut cmds)
+        assert s.resource_selection == .Some(material) && s.resource_trail.is_empty()
+        update(mut s,.EditResource(ResourceRef { catalog: shaders,key: ROOT }),mut cmds)
+        assert s.resource_selection == .Some(material)
+        update(mut s,.Select(3),mut cmds)
+        assert s.resource_selection.is_none() && s.resource_origin.is_none()
+        assert !s.project.dirty && s.undo.is_empty()
+        update(mut s,.SelectResource(material),mut cmds)
+        update(mut s,.EditResource(shader),mut cmds)
+        assert s.resource_origin.is_none() && s.resource_trail == [material]
     }
 }

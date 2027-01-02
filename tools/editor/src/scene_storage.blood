@@ -84,7 +84,7 @@ pub fn switch_scene(mut s: State, id: u64) {
     s.undo.clear(); s.redo.clear(); s.history_group = ""
     s.preview.playing = id != 0
     s.preview.graph.running = id != 0
-    if id == 0 { s.monitor.activity = false; s.resource_tab = true; s.graph_view = false }
+    if id == 0 { show_panel(mut s,"resources",true) }
     s.report(.Notice,if id == 0 { "Scene unloaded" } else { "Loaded ${scene_name(s,id)}" })
 }
 

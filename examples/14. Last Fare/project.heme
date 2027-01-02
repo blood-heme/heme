@@ -1,1 +1,0 @@
-{"name":"Last Fare","alternate":true,"modules":[{"id":1,"path":"game/build/module/lastfare.hemod","key":"lastfare","label":"Last Fare","category":"Arcade","module_version":"0.1.0","types":["lastfare.machine"],"targets":["macos-arm64","wasm32"]}],"disabled_modules":[],"library":{"format":1,"startup":1,"entries":[{"id":1,"name":"Night Ferry","alternate":true}]}}

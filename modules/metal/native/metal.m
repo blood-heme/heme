@@ -8,9 +8,14 @@ static NSString *const shader =
 #include "sprites.inc"
 ;
 
+typedef struct { float values[10]; } HemeNavigation;
+
 @implementation HemeMetal {
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _pipeline, _mesh, _customMesh;
+    id<MTLRenderPipelineState> _pipeline, _mesh, _customMesh, _pickMesh, _customPick;
+    id<MTLTexture> _points, _details;
+    id<MTLCommandBuffer> _picked;
+    double _pickScale, _pickScaleY;
     id<MTLDepthStencilState> _depthTest;
     id<MTLTexture> _depth;
     id<MTLBuffer> _texels;
@@ -20,6 +25,7 @@ static NSString *const shader =
     NSDictionary *_sources;
     id<MTLRenderPipelineState> _custom;
 }
+- (HemeNavigation *)navigation { return NULL; }
 - (instancetype)init {
     self = [super init];
     if (!self || !(_device = MTLCreateSystemDefaultDevice())) return nil;
@@ -37,6 +43,7 @@ static NSString *const shader =
 }
 #include "custom.inc"
 - (id<MTLRenderPipelineState>)pipeline:(NSString *)source custom:(BOOL)custom {
+    if (self.navigation) source = [@"#define HEME_PREVIEW 1\n" stringByAppendingString:source];
     NSError *error = nil;
     id<MTLLibrary> lib = [_device newLibraryWithSource:source options:nil error:&error];
     if (!lib) { NSLog(@"HEME shader: %@", error); return nil; }
@@ -61,8 +68,27 @@ static NSString *const shader =
     if (!mesh) { NSLog(@"HEME mesh pipeline: %@",error); return nil; }
     if (custom) _customMesh = mesh;
     else _mesh = mesh;
+    desc.fragmentFunction = [lib newFunctionWithName:@"pickFS"];
+    desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA32Float;
+    desc.colorAttachments[2].pixelFormat = MTLPixelFormatRGBA16Uint;
+    id<MTLRenderPipelineState> pick = [_device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!pick) { NSLog(@"HEME picking: %@",error); return nil; }
+    if (custom) _customPick = pick; else _pickMesh = pick;
     return result;
 }
+- (BOOL)pickX:(double)x y:(double)y result:(float *)out {
+    if (!_picked || !isfinite(x) || !isfinite(y) || x<0 || y<0 ||
+        x*_pickScale>=_points.width || y*_pickScaleY>=_points.height) return NO;
+    [_picked waitUntilCompleted];
+    if (_picked.status != MTLCommandBufferStatusCompleted) return NO;
+    MTLRegion pixel = MTLRegionMake2D(x*_pickScale,y*_pickScaleY,1,1);
+    uint16_t detail[4];
+    [_points getBytes:out bytesPerRow:16 fromRegion:pixel mipmapLevel:0];
+    [_details getBytes:detail bytesPerRow:8 fromRegion:pixel mipmapLevel:0];
+    for (int i=0;i<4;i++) out[4+i]=detail[i]/65535.f;
+    return YES;
+}
+
 - (BOOL)upload:(const uint32_t *)pixels count:(NSUInteger)count {
     if (!count) { _texels = nil; _source = nil; return YES; }
     NSUInteger bytes = count * sizeof(uint32_t);
@@ -88,7 +114,7 @@ static NSString *const shader =
             uint32_t offset=words[i++], size=words[i++], w=words[i], h=words[i+1];
             if (!w || !h || w>16384 || h>16384 || (uint64_t)w*h>16777216 || size<4 || size>n-2-i || offset+(uint64_t)w*h>_texels.length/4) return NO;
             id<MTLTexture> image=[self texture:w height:h];
-            if (![self encode:words+i length:size target:image buffer:cb]) return NO;
+            if (![self encode:words+i length:size target:image buffer:cb offscreen:YES]) return NO;
             id<MTLComputeCommandEncoder> store=[cb computeCommandEncoder];
             [store setComputePipelineState:_store];
             [store setTexture:image atIndex:0];
@@ -100,20 +126,32 @@ static NSString *const shader =
         }
         n=start;
     }
-    if (![self encode:words length:n target:target buffer:cb]) return NO;
+    _picked = nil;
+    if (![self encode:words length:n target:target buffer:cb offscreen:NO]) return NO;
+    if (drawable && self.completed) {
+        void (^done)(double) = self.completed;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> command) {
+            if (command.status == MTLCommandBufferStatusCompleted)
+                done(MAX(0,command.GPUEndTime-command.GPUStartTime)*1000);
+        }];
+    }
     if (drawable) [cb presentDrawable:drawable];
     [cb commit];
     if (drawable) return YES;
     [cb waitUntilCompleted];
+    if (self.completed && cb.status == MTLCommandBufferStatusCompleted)
+        self.completed(MAX(0,cb.GPUEndTime-cb.GPUStartTime)*1000);
     return cb.status == MTLCommandBufferStatusCompleted;
 }
 
 - (BOOL)encode:(const uint32_t *)words length:(NSUInteger)n
-        target:(id<MTLTexture>)target buffer:(id<MTLCommandBuffer>)cb {
-    if (!target || n < 4 || words[0] != target.width || words[1] != target.height) return NO;
+        target:(id<MTLTexture>)target buffer:(id<MTLCommandBuffer>)cb offscreen:(BOOL)offscreen {
+    const HemeNavigation *nav = self.navigation;
+    if (!target || n < 4 || !words[0] || !words[1]) return NO;
     NSUInteger used = 4 + (NSUInteger)words[3]*12;
     if (used > n) return NO;
     NSUInteger length = used, maskEnd = 0;
+    BOOL picking = NO;
     NSUInteger objects = 0, scene = words[3], factor = 1;
     NSMutableDictionary *sources = nil;
     for (NSUInteger i = 4; i < used; i += 12) {
@@ -145,6 +183,7 @@ static NSString *const shader =
         }
         if (s[10] >= 4) {
             if (s[10] > 11 || i != 4+objects*12) return NO;
+            if (s[10]!=9 && s[10]!=10 && (s[8]>>8)) picking=YES;
             objects++;
             continue;
         }
@@ -213,6 +252,25 @@ static NSString *const shader =
                 _depth = [_device newTextureWithDescriptor:d];
             }
             if (!_depth || !_depthTest) return NO;
+            if (picking) {
+                if (_points.width!=output.width || _points.height!=output.height || !_details) {
+                    MTLTextureDescriptor *p=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+                        width:output.width height:output.height mipmapped:NO];
+                    p.usage=MTLTextureUsageRenderTarget;
+                    p.storageMode=MTLStorageModeShared;
+                    _points=[_device newTextureWithDescriptor:p];
+                    p.pixelFormat=MTLPixelFormatRGBA16Uint;
+                    _details=[_device newTextureWithDescriptor:p];
+                }
+                if (!_points || !_details) return NO;
+                _picked=cb; _pickScale=(double)output.width/words[0]; _pickScaleY=(double)output.height/words[1];
+                for (int k=1;k<=2;k++) {
+                    pass.colorAttachments[k].texture=k==1 ? _points : _details;
+                    pass.colorAttachments[k].loadAction=MTLLoadActionClear;
+                    pass.colorAttachments[k].storeAction=MTLStoreActionStore;
+                    pass.colorAttachments[k].clearColor=MTLClearColorMake(0,0,0,0);
+                }
+            }
             pass.depthAttachment.texture = _depth;
             pass.depthAttachment.loadAction = MTLLoadActionClear;
             pass.depthAttachment.clearDepth = 1;
@@ -223,7 +281,11 @@ static NSString *const shader =
             if (!meshPass && !step && withMeshes && objects == scene) break;
             id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
             if (!enc) return NO;
-            [enc setRenderPipelineState:meshPass ? (sources ? _customMesh : _mesh) : pipeline];
+            [enc setRenderPipelineState:meshPass ? (picking ? (sources ? _customPick : _pickMesh) : (sources ? _customMesh : _mesh)) : pipeline];
+            if (nav) {
+                static const HemeNavigation identity = {0};
+                [enc setVertexBytes:(offscreen || step ? &identity : nav) length:sizeof(*nav) atIndex:1];
+            }
             float multiplier = scale;
             [enc setFragmentBytes:&multiplier length:4 atIndex:2];
             [enc setFragmentTexture:previous atIndex:0];
@@ -250,6 +312,8 @@ static NSString *const shader =
             }
             [enc endEncoding];
             pass.depthAttachment.texture = nil;
+            pass.colorAttachments[1].texture = nil;
+            pass.colorAttachments[2].texture = nil;
             pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
         }
         previous = output;
@@ -261,21 +325,78 @@ static NSString *const shader =
 // The preview keeps its texture alive until Blood UI has retained it.
 @interface HemePreviewMetal : HemeMetal
 @property(nonatomic, strong) id<MTLTexture> output;
+@property(nonatomic) double width, height, gpu, previous, elapsed, fps;
+@property(nonatomic) NSUInteger frames;
 @end
-@implementation HemePreviewMetal
+@implementation HemePreviewMetal {
+    HemeNavigation _navigation;
+}
+- (HemeNavigation *)navigation { return &_navigation; }
 @end
+
+// Stage pan (pixels), zoom, pivot, then cosine/sine pairs for yaw and pitch.
+// A zero zoom bypasses navigation entirely, including for post and texture passes.
+void heme_metal_navigation(uint64_t handle, const float *values, uint64_t count) {
+    HemePreviewMetal *renderer = (__bridge HemePreviewMetal *)(void *)(uintptr_t)handle;
+    HemeNavigation *nav = renderer.navigation;
+    if (!nav) return;
+    *nav = (HemeNavigation){0};
+    if (count != 10 || !values || values[2] <= 0) return;
+    for (int i=0;i<10;i++) if (!isfinite(values[i])) return;
+    memcpy(nav->values, values, sizeof(nav->values));
+}
 
 uint64_t heme_metal_open(void) {
     return (uintptr_t)(__bridge_retained void *)[HemePreviewMetal new];
 }
+uint64_t heme_metal_pick(uint64_t handle,double x,double y,float *out,uint64_t count) {
+    HemeMetal *renderer=(__bridge HemeMetal *)(void *)(uintptr_t)handle;
+    return count==8 && [renderer pickX:x y:y result:out];
+}
 void heme_metal_close(uint64_t handle) {
     (void)CFBridgingRelease((void *)(uintptr_t)handle);
+}
+// Sample the last completed offscreen frame and configure the next one.
+void heme_metal_preview(uint64_t handle, double width, double height, double *samples, uint64_t count) {
+    HemePreviewMetal *r = (__bridge HemePreviewMetal *)(void *)(uintptr_t)handle;
+    r.width = width;
+    r.height = height;
+    if (count != 5) {
+        r.completed = nil;
+        r.previous = r.frames = r.elapsed = r.fps = r.gpu = 0;
+        return;
+    }
+    if (!r.completed) {
+        __weak HemePreviewMetal *weak = r;
+        r.completed = ^(double ms) { weak.gpu = ms; };
+    }
+    double now = CACurrentMediaTime(), dt = r.previous ? now-r.previous : 0;
+    r.previous = now;
+    if (dt > 0) {
+        r.elapsed += dt;
+        r.frames++;
+        if (r.elapsed >= 0.5) {
+            r.fps = r.frames/r.elapsed;
+            r.elapsed = r.frames = 0;
+        }
+    }
+    samples[0] = r.fps;
+    samples[1] = dt*1000;
+    samples[2] = r.gpu;
+    samples[3] = r.output.width;
+    samples[4] = r.output.height;
 }
 uint64_t heme_metal_render(uint64_t handle, const uint32_t *words, uint64_t n, const uint32_t *pixels, uint64_t count) {
     @autoreleasepool {
         HemePreviewMetal *renderer = (__bridge HemePreviewMetal *)(void *)(uintptr_t)handle;
         if (n < 4 || ![renderer upload:pixels count:count]) return 0;
-        id<MTLTexture> target = [renderer texture:words[0] height:words[1]];
+        NSUInteger w = words[0], h = words[1];
+        if (w && h && renderer.width > 0 && renderer.height > 0) {
+            double ratio = MIN(16384.0/MAX(w,h),MIN(renderer.width/w,renderer.height/h));
+            w = MAX(1,round(w*ratio));
+            h = MAX(1,round(h*ratio));
+        }
+        id<MTLTexture> target = [renderer texture:w height:h];
         if (![renderer draw:words length:n target:target drawable:nil]) return 0;
         renderer.output = [target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB];
         return (uintptr_t)(__bridge void *)renderer.output;

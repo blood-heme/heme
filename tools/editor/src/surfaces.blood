@@ -1,6 +1,7 @@
 namespace heme.editor
 
 pub struct EmbeddedSurface {
+    pub window: u64 = ROOT
     pub owner: Option<u64> = .None
     pub name: str
     pub slot: ui.ExternalSlot
@@ -8,8 +9,8 @@ pub struct EmbeddedSurface {
 }
 
 // Render snapshots so an extra surface never advances the scene clock.
-priv fn collect_surfaces(nodes: [heme.schema.Description], source: heme.runtime.Frame, skip: u64,
-    prefix: str, owner: Option<u64>, recording: bool, mut atlas: Vec<u32>, mut output: Vec<(str,heme.types.Texture,heme.runtime.Frame,Option<u64>)>) {
+priv fn collect_surfaces(s: State,nodes: [heme.schema.Description], source: heme.runtime.Frame, skip: u64,
+    prefix: str, owner: Option<u64>, recording: bool, edit: bool, mut atlas: Vec<u32>, mut output: Vec<(str,heme.types.Texture,heme.runtime.Frame,Option<u64>)>) {
     for node in nodes {
         if node.cell == skip || node.cell == ROOT { continue }
         let access = node.window ?? continue
@@ -17,6 +18,8 @@ priv fn collect_surfaces(nodes: [heme.schema.Description], source: heme.runtime.
         if window.cell != node.cell { continue }
         let size = window.size(source)
         let frame = source.clone()
+        frame.edit_picking = edit
+        frame.stage_view = stage_override(s,owner,node.cell,size,source)
         frame.target_window = node.cell
         frame.recording = recording
         // Child frames return their atlas to the root after each step.
@@ -43,7 +46,7 @@ pub fn prepare_surfaces(mut s: State) {
     if s.project.active != 0 {
         if (s.nodes.any { n => n.cell != s.preview.window.cell && n.window.is_some() && n.renderer.is_none() }) {
             let nodes = [node_description(n,root) for n in s.nodes if n.cell != ROOT && !n.unavailable]
-            collect_surfaces(nodes,root,s.preview.window.cell,"",.None,root.recording,mut atlas,mut output)
+            collect_surfaces(s,nodes,root,s.preview.window.cell,"",.None,root.recording,s.edit_viewport,mut atlas,mut output)
         }
         let recording = root.recording
         atlas = std.mem.take(mut s.preview.graph.frame.texels)
@@ -51,7 +54,7 @@ pub fn prepare_surfaces(mut s: State) {
             let item = s.children.list[i]
             if !item.loaded { continue }
             let title = scene_name(s,item.id)
-            collect_surfaces(item.surfaces,item.graph.frame,ROOT,"$title #${i+1} · ",.Some(i),recording,mut atlas,mut output)
+            collect_surfaces(s,item.surfaces,item.graph.frame,ROOT,"$title #${i+1} · ",.Some(i),recording,s.edit_viewport,mut atlas,mut output)
         }
         s.preview.graph.frame.texels = move atlas
     }
@@ -63,7 +66,7 @@ pub fn prepare_surfaces(mut s: State) {
     for entry in output {
         let slot = s.external_slot("window-${s.surfaces.len()}")
         let size = entry.1
-        s.surfaces.push(EmbeddedSurface { name: entry.0.clone(),slot,size,owner: entry.3 })
+        s.surfaces.push(EmbeddedSurface { window: entry.2.target_window,name: entry.0.clone(),slot,size,owner: entry.3 })
         if entry.2.recording {
             s.shader_previews.push(ShaderPreview { slot,commands: entry.2.commands.clone() })
         } else {

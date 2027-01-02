@@ -64,7 +64,7 @@ priv fn material_event(mut s: State, id: u64, name: str, data: heme.schema.Value
             if data.type_id != heme.SHADER_VALUE { return }
             let shader = data.decode<heme.Shader>() ?? return
             s.parameter_picker = .None
-            s.shader_picker = .None
+            s.picker_target = .None
             if material.set_shader(mut s.preview.graph.frame,shader) { s.preview.render() }
             return
         }

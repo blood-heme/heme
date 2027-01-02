@@ -2,7 +2,13 @@ namespace heme.sdk
 
 // Function addresses only. The editor supplies this table at registration and
 // every host-created Frame carries it by value. No lookup by symbol or type ID.
+@repr(C)
 pub struct Api {
+    pub scene: SceneAccess
+    pub slots: Slots
+    pub elapsed: fn(heme.runtime.Frame) -> f64
+    pub audio: AudioAccess
+    pub picking: fn() -> Picking
     pub rectangles: fn() -> Rectangles
     pub include: fn(mut heme.schema.Registry,heme.schema.Registry,u64)
     pub add_node: fn(mut heme.schema.Registry,heme.schema.NodeType) -> bool
@@ -22,6 +28,8 @@ pub struct Api {
 }
 
 pub struct Rectangles {
+    pub world: fn(u64,heme.runtime.Frame) -> heme.types.Vector3
+    pub attach_position: fn(mut heme.runtime.Frame,u64,u64,u64) -> bool
     pub construct: fn(heme.schema.Context) -> Result<heme.schema.Blueprint,str>
     pub describe: fn(u64,heme.runtime.Frame) -> heme.schema.Description
     pub skin: fn(mut heme.schema.Description,str,u64)
@@ -29,11 +37,13 @@ pub struct Rectangles {
 }
 
 pub fn rectangle_api() -> Rectangles {
-    Rectangles { construct: heme.make_slice,describe: heme.slice_description,skin: heme.skin_fields,
+    Rectangles { world: sprite_world,attach_position,construct: heme.make_slice,describe: heme.slice_description,skin: heme.skin_fields,
         adapter: heme.schema.Adapter { policy: .Some(heme.schema.Association { connect: heme.attach_sprite,disconnect: heme.detach_sprite }),copy: heme.scene.mirror_sprite } }
 }
 
 pub struct Scripts {
+    pub create: fn(heme.schema.Context,str,fn(u64,heme.runtime.Frame) -> heme.schema.Description,Option<fn(u64,mut heme.runtime.Frame) -> heme.schema.Activation>) -> heme.schema.Blueprint
+    pub library: fn(heme.runtime.Frame) -> Vec<(u64,str,str)>
     pub asset: fn(u64,heme.runtime.Frame) -> Option<heme.script.Asset>
     pub prepare: fn(u64,mut heme.runtime.Frame)
     pub read: fn(u64,u64,heme.runtime.Frame) -> heme.schema.Value
@@ -56,6 +66,9 @@ pub fn Api.num(api: Api,value: f64) -> heme.schema.Value { let pack = api.number
 
 pub fn host() -> Api {
     Api {
+        scene: SceneAccess { preferred: heme.schema.Context.preferred },
+        audio: AudioAccess { enqueue },slots: slots(),elapsed: frame_delta,
+        picking: picking_api,
         rectangles: rectangle_api,
         include: include_asset,
         add_node: heme.schema.Registry.register,
@@ -77,6 +90,7 @@ pub fn host() -> Api {
 
 pub fn script_api() -> Scripts {
     Scripts {
+        create: script_create,library: script_names,
         asset: heme.script.asset,
         prepare: heme.script.prepare,
         read: heme.script.read,
@@ -102,3 +116,12 @@ priv fn get_number(cell: heme.runtime.Cell) -> Option<f64> { .Some(std.json.deco
 priv fn get_bool(cell: heme.runtime.Cell) -> Option<bool> { .Some(std.json.decode<bool>(heme.script.payload(cell)) ?? return .None) }
 priv fn put_number(mut cell: heme.runtime.Cell,n: f64) { let _ = heme.script.store(mut cell,std.json.encode(n)) }
 priv fn put_bool(mut cell: heme.runtime.Cell,b: bool) { let _ = heme.script.store(mut cell,std.json.encode(b)) }
+
+// Registry helpers must run on the side that owns the registry.
+pub fn Api.local(api: Api) -> Api {
+    let copy = api.clone()
+    copy.include = include_asset
+    copy.add_node = heme.schema.Registry.register
+    copy.add_type = heme.schema.Registry.register_type
+    copy
+}

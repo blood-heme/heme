@@ -1,0 +1,27 @@
+namespace heme.sdk
+
+pub struct Picking {
+    pub ray: fn(heme.View3D,u64,u64,f64,f64) -> heme.Ray3D
+    pub view: fn(u64,u64,u64,heme.runtime.Frame) -> heme.View3D
+    pub cast: fn(heme.Renderer2D,heme.runtime.Frame,heme.Ray3D,heme.PickMode) -> Option<heme.Hit3D>
+    pub intersect: fn(heme.MeshInstance,heme.runtime.Frame,heme.Ray3D,heme.PickMode) -> Option<heme.Hit3D>
+    pub collider: fn(heme.MeshInstance,mut heme.runtime.Frame,heme.Collider3D)
+    pub set_id: fn(heme.MeshInstance,mut heme.runtime.Frame,f64)
+    pub id: fn(heme.MeshInstance,heme.runtime.Frame) -> f64
+    pub construct: fn(heme.schema.Context) -> Result<heme.schema.Blueprint,str>
+    pub attach: fn(heme.PointerEvents3D,heme.Renderer2D,mut heme.runtime.Frame,heme.PickMode)
+    pub feed: fn(heme.PointerEvents3D,mut heme.runtime.Frame,f64,f64,f64,Option<heme.Hit3D>) -> heme.PointerEvent3D
+    pub publish: fn(heme.PointerEvents3D,mut heme.runtime.Frame) -> bool
+    pub hit: fn(heme.PointerEvents3D,heme.runtime.Frame) -> Option<heme.Hit3D>
+    pub events: fn(heme.PointerEvents3D,heme.runtime.Frame) -> heme.PointerEvent3D
+    pub decode: fn(heme.runtime.Frame,[f32],heme.types.Vector3) -> Option<heme.Hit3D>
+}
+
+pub fn Api.pick(api: Api) -> Picking { let get = api.picking; get() }
+pub fn picking_api() -> Picking {
+    Picking { ray: heme.View3D.pointer_ray,view: heme.renderer_view,cast: heme.Renderer2D.raycast,
+        intersect: heme.MeshInstance.intersect,collider: heme.MeshInstance.set_collider,set_id: heme.MeshInstance.set_pick_id,
+        id: heme.MeshInstance.pick_id,construct: heme.make_pointer,attach: heme.PointerEvents3D.attach,
+        feed: heme.PointerEvents3D.feed,publish: heme.PointerEvents3D.publish,hit: heme.PointerEvents3D.hit,
+        events: heme.PointerEvents3D.events,decode: heme.gpu_hit }
+}

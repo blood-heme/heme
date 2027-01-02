@@ -101,3 +101,5 @@ void heme_editor_gestures_tone(uint64_t index, double frequency, double level) {
 void heme_editor_gestures_effect(const float *pcm,uint64_t length) {
     heme_effect(pcm,length);
 }
+
+double heme_editor_gestures_density(void) { return MAX(1, NSApp.mainWindow.backingScaleFactor); }

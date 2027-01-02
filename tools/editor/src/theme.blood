@@ -42,6 +42,15 @@ pub fn styles(mut v: ui.View<Msg>) -> Styles {
     }
 }
 
+// Keep the editor's normal field metrics so connecting a wire never shifts a row.
+pub fn read_only_style(mut v: ui.View<Msg>, st: Styles, linked: bool = false) -> ui.StyleId {
+    let style = v.lookup_style(st.field)
+    style.bg = .Some(ink(0x303036))
+    style.border = .Some(ink(0x0d0d10))
+    style.color = .Some(ink(if linked { 0xa8dbd4 } else { 0xdcdce2 }))
+    v.style(style)
+}
+
 pub fn heading(mut v: ui.View<Msg>, key: str, label: str) {
     let style = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(ui.Theme.dark().text) })
     v.text(key, label, style)

@@ -1,1 +1,25 @@
-{"library":{"format":1,"startup":1,"entries":[{"id":1,"name":"Main","alternate":true}]},"name":"Blood Script","modules":[],"disabled_modules":[],"alternate":true}
+{
+  "library": {
+    "format": 1,
+    "startup": 1,
+    "entries": [
+      {
+        "id": 1,
+        "name": "Main",
+        "alternate": true
+      }
+    ]
+  },
+  "name": "Blood Script",
+  "modules": [
+    {
+      "id": 1,
+      "key": "heme.inline_blood",
+      "module_version": "0.1.0",
+      "label": "Blood Script",
+      "path": "../../contrib/blood-script/build/module/heme.inline_blood.hemod"
+    }
+  ],
+  "disabled_modules": [],
+  "alternate": true
+}

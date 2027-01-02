@@ -1,0 +1,117 @@
+namespace heme.editor
+
+test "free navigation zooms around the cursor without changing the scene" {
+    provide { std.Unsafe,Storage,SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let window = s.preview.window.cell
+        let undo = s.undo.len()
+        let dirty = s.project.dirty
+        viewport_mode(mut s,true)
+        let scene = ui.Scene.open<Msg>(1024,1240.0,780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+        let rect = preview_bounds(s,scene,0)
+        let x = rect.x+rect.w*0.25
+        let y = rect.y+rect.h*0.5
+        assert zoom_view(mut s,scene,x,y,2.0)
+        let c = edit_camera(s,.None,window)
+        assert c.choice is .Virtual && c.zoom == 2.0
+        assert std.f64.abs(c.x-160.0) < 0.01
+        assert navigate_view(mut s,scene,.Down { x,y },0)
+        assert navigate_view(mut s,scene,.Up { x,y },0)
+        assert s.navigation.pending.is_some()
+        s.navigation.pending = .None
+        assert navigate_view(mut s,scene,.Down { x,y },1u32 << ui.engine.BUTTON_SHIFT)
+        assert navigate_view(mut s,scene,.Up { x: x+50.0,y: y+25.0 },0)
+        assert s.navigation.pending.is_none()
+        sync_view(mut s)
+        let r = s.preview.graph.frame.stage_view.rotation()
+        let p = heme.types.Vector3 { x: 54.0,y: 93.0,z: 20.0 }
+        let q = r.orbit(r.orbit(p,640.0,400.0,false),640.0,400.0,true)
+        assert std.f64.abs(p.x-q.x)+std.f64.abs(p.y-q.y)+std.f64.abs(p.z-q.z) < 0.00001
+        viewport_mode(mut s,false)
+        assert s.preview.graph.frame.stage_view == heme.StageView {}
+        assert s.project.dirty == dirty && s.undo.len() == undo
+        viewport_mode(mut s,true)
+        assert s.preview.graph.frame.stage_view.zoom == 2.0
+    }
+}
+
+test "Edit can preview an unconnected camera while Interact keeps the authored renderer" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs } {
+        provide { BuiltinConstructors,BuiltinValueEffects,NoFilePicker } {
+            let s = State.new()
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+            let renderer = s.nodes[find_node(s.nodes,s.selected)].cell
+            add_node(mut s,heme.CAMERA_NODE)
+            let id = s.selected
+            let cell = s.nodes[find_node(s.nodes,id)].cell
+            add_node(mut s,heme.CAMERA_NODE)
+            let original = s.preview.graph.frame.cells[renderer].integers[5]
+            s.preview.graph.frame.cells[cell].numbers[0] = 47.0
+            viewport_mode(mut s,true)
+            let window = s.preview.window.cell
+            s.navigation.picker = .Some(edit_camera(s,.None,window))
+            select_camera(mut s,.Node(id))
+            sync_view(mut s)
+            let .Some(view) = s.preview.graph.frame.stage_view.camera else { assert false; return }
+            assert view.x == 47.0
+            s.navigation.picker = .Some(edit_camera(s,.None,window))
+            select_camera(mut s,.Virtual)
+            s.preview.graph.frame.cells[cell].numbers[0] = 82.0
+            sync_view(mut s)
+            assert s.preview.graph.frame.stage_view.camera == .Some(view)
+            viewport_mode(mut s,false)
+            assert s.preview.graph.frame.stage_view.camera.is_none()
+            assert s.preview.graph.frame.cells[renderer].integers[5] == original
+        }
+    }
+}
+
+test "window preview sizing preserves aspect and distinguishes fixed from responsive" {
+    provide { std.Unsafe,Storage,SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let w = s.preview.window
+        let frame = s.preview.graph.frame
+        let size = w.size(frame)
+        assert preview_scale(w,frame,size,1600.0,800.0) == 1.0
+        assert preview_scale(w,frame,size,320.0,800.0) == 0.5
+        w.set_fullscreen(mut frame,true)
+        assert preview_scale(w,frame,size,1600.0,800.0) == 2.0
+        w.set_fullscreen(mut frame,false)
+        assert w.set_resolution(mut frame,.Display)
+        assert preview_scale(w,frame,size,1600.0,800.0) == 2.0
+        assert w.set_resolution(mut frame,.Scaled,0.5)
+        assert preview_scale(w,frame,size,1280.0,900.0) == 2.0
+    }
+}
+
+test "left drag looks in place and preserves forward travel through release" {
+    provide { std.Unsafe,Storage,SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        viewport_mode(mut s,true)
+        let window = s.preview.window.cell
+        s.navigation.picker = .Some(edit_camera(s,.None,window))
+        select_camera(mut s,.Virtual)
+        let scene = ui.Scene.open<Msg>(1024,1240.0,780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
+        let rect = preview_bounds(s,scene,0)
+        let x = rect.x+rect.w*0.5
+        let y = rect.y+rect.h*0.5
+        assert navigate_view(mut s,scene,.Down { x,y },0)
+        assert navigate_view(mut s,scene,.Move { x: x+80.0,y },0)
+        let a = edit_ray(s,.None,window,ROOT,640,400,320.0,200.0,s.preview.graph.frame)
+        assert std.f64.abs(a.origin.x-320.0) < 0.001 && a.direction.x > 0.3
+        travel_view(mut s,0.0,0.0,-1.0,0.05)
+        assert navigate_view(mut s,scene,.Up { x: x+100.0,y },0)
+        let b = edit_ray(s,.None,window,ROOT,640,400,320.0,200.0,s.preview.graph.frame)
+        assert std.f64.abs(b.origin.x-a.origin.x-18.0*a.direction.x) < 0.001
+        assert std.f64.abs(b.origin.z-a.origin.z-18.0*a.direction.z) < 0.001
+        travel_view(mut s,0.0,0.0,1.0,0.05)
+        let back = edit_ray(s,.None,window,ROOT,640,400,320.0,200.0,s.preview.graph.frame)
+        assert back.origin.z > b.origin.z && back.origin.x < b.origin.x
+        assert s.navigation.pending.is_none()
+    }
+}

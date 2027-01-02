@@ -15,6 +15,7 @@ pub fn toggle_property(mut s: State, reference: FieldRef) {
         s.project.exposed.push(saved)
     }
     s.binding_menu = .None
+    invalidate_wire_routes(mut s)
     s.project.dirty = true
 }
 

@@ -2,10 +2,7 @@ namespace heme.editor
 
 pub fn bound_input(s: State, reference: FieldRef, key: str, label: str, height: f32, mut v: ui.View<Msg>, st: Styles) -> bool {
     let .Some(source) = binding_source(s, reference) else { return false }
-    let style = v.lookup_style(st.field)
-    style.bg = .Some(ink(0x19272e))
-    style.color = .Some(ink(0x91aaa9))
-    let base = v.style(style)
+    let base = read_only_style(mut v,st,true)
     let linked_style = drop_style(s, reference, mut v, base)
     let name = if inactive_binding(s, reference) is .Some(link) { inactive_binding_label(s, link) } else { field_name(s, source) }
     v.text_field(key, label, ui.TextField { read_only: true, value: name },

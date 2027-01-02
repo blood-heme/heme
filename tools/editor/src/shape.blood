@@ -37,28 +37,15 @@ pub fn choice_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: St
 }
 
 pub fn choice_menu(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
-    let popup = s.value_popup ?? return
     let value = read_field(s, reference) ?? return
     let pairs = if value.type_id == TEXT_VALUE { text_options(s,reference) } else { [] }
     let options = if value.type_id == TEXT_VALUE { [pair.1.clone() for pair in pairs] }
         else { choices(s,reference) }
-    if options.is_empty() { options.push("No options available") }
-    let height = std.num.min(240.0f32, 16.0+28.0*(options.len()).to_f32())
-    let top = std.num.clamp(popup.anchor.y+30.0, 8.0f32, v.height()-height-8.0)
-    let left = v.width()-panel_sizes(s, v.width(), v.height()).inspector+4.0
-    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
-    v.rect("dismiss-shape", ui.Box { w: .Fill, h: .Fill, style: backdrop })
-    v.on_click(.CloseValuePopup)
-    let overlay = v.style(ui.Style { overlay: true })
-    v.col("shape-position", ui.Box { pad: ui.Insets { left, top, right: 12.0 }, style: overlay }) { mut v =>
-        v.scroll("menu", ui.Box { h: .Fixed { pt: height }, style: st.panel }) { mut v =>
-            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
-            for i in 0..options.len() {
-                let label = options[i].clone()
-                if value.type_id == TEXT_VALUE && pairs.is_empty() { v.text("empty",label,st.muted); continue }
-                v.button_box("item-$i", label, .Fill, .Fixed { pt: 28.0 }, st.button,
-                    .EditorEvent { reference, name: "select", data: if value.type_id == TEXT_VALUE { text_value(pairs[i].0) } else if value.type_id == NUMBER_VALUE { number_value(i.to_f64()) } else { heme.schema.Value.pack(value.type_id,i) } })
-            }
-        }
+    let rows: Vec<PickerRow> = []
+    for i in 0..options.len() {
+        let data = if value.type_id == TEXT_VALUE { text_value(pairs[i].0) } else if value.type_id == NUMBER_VALUE { number_value(i.to_f64()) } else { heme.schema.Value.pack(value.type_id,i) }
+        let selected = if value.type_id == TEXT_VALUE { value.text() == .Some(pairs[i].0.clone()) } else if value.type_id == NUMBER_VALUE { value.number() == .Some(i.to_f64()) } else { value.decode<u64>() == .Some(i) }
+        rows.push(PickerRow { label: options[i].clone(),selected,action: .EditorEvent { reference,name: "select",data } })
     }
+    picker_window(s,field_name(s,reference),rows,mut v,st)
 }

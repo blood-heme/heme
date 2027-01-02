@@ -16,6 +16,7 @@ pub fn smoke_blood_scripts(path: str,globals: GlobalModules) -> u8 needs { std.s
     enable_scripts(mut s,key)
     if inline {
         if s.catalog.node("project.offset").is_none() || s.catalog.node("project.wave").is_none() { return 8 }
+        if !(s.inline_module is .Some(provider) && provider.controls.is_some()) { return 25 }
         if s.catalog.value_type("project.direction").is_none() { return 9 }
         if heme.schema.resolve_conversion("project.direction",heme.schema.VECTOR3_VALUE,s.catalog.types,false).is_none() { return 10 }
         if !s.project.inactive_edges.is_empty() || !s.project.inactive_bindings.is_empty() { return 11 }

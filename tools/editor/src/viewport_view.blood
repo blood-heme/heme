@@ -21,9 +21,7 @@ pub fn tool_surface(s: State,mut v: ui.View<Msg>,size: ui.Size,st: Styles) {
 }
 
 pub fn tool_rect(s: State,scene: ui.Scene<Msg>) -> ui.Rect {
-    let base = ui.key("shell").child("editor").child("workspace").child("viewport")
-    let row = if s.surfaces.is_empty() { base } else { base.child("windows").child("row-0") }
-    dock_rect(scene,row.child("preview").child("stage").child("surface"))
+    if show_primary(s) { preview_bounds(s,scene,0) } else { ui.Rect.zero() }
 }
 
 pub fn present_tool(mut s: State,scene: ui.Scene<Msg>,mut window: ui.Window,mut owner: str) needs { ui.WindowHost, ui.MacUnsafeHost } {

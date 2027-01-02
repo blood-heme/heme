@@ -26,6 +26,8 @@ priv fn activate_provider(mut catalog: Catalog, provider: Provider) {
 }
 
 pub fn Catalog.install(mut catalog: Catalog, provider: Provider, active: bool = true) -> bool {
+    if catalog.access.is_none() { catalog.access = .Some(catalog_access()) }
+    if catalog.panel_access.is_none() { catalog.panel_access = .Some(PanelAccess { add: add_panel }) }
     if provider.key.is_empty() || (catalog.providers.any { p => p.key == provider.key }) { return false }
     if (provider.registry.types.any { node => catalog.node(node.id).is_some() || (catalog.providers.any { p => p.registry.contains(node.id) }) }) { return false }
     catalog.providers.push(provider.clone())
@@ -34,6 +36,7 @@ pub fn Catalog.install(mut catalog: Catalog, provider: Provider, active: bool = 
 }
 
 pub fn configure_modules(mut s: State, disabled: Vec<str>, refresh: bool = false) {
+    if s.access.is_none() { s.access = .Some(state_access()) }
     if !refresh && disabled == s.project.disabled_modules { return }
     close_tool(mut s)
     let providers = s.catalog.providers.clone()
@@ -45,6 +48,7 @@ pub fn configure_modules(mut s: State, disabled: Vec<str>, refresh: bool = false
     if compiler_kind(catalog).is_empty() { s.inline_module = .None }
     if s.inline_module is .Some(provider) { activate_inline(mut catalog,provider) }
     s.catalog = move catalog
+    sync_docks(mut s)
     s.project.disabled_modules = disabled.clone()
 }
 

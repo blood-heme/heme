@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef uint32_t (*HemeModuleEntry)(uint64_t, uint64_t, uint64_t);
+#include "heme_v1.h"
 
 // The editor loads on its UI thread. Pin one image per distinct library so
 // runtime and UI registrations share a handle, even after a project reload.
@@ -59,17 +59,29 @@ static void *open_image(const uint8_t *bytes, uint64_t length, char *error, size
 }
 
 uint64_t heme_modules_open(const uint8_t *bytes, uint64_t length, uint64_t abi,
-                          uint64_t size, uint8_t *error, uint64_t capacity) {
+                          uint64_t size, uint64_t minimum, const uint64_t *caps, uint64_t words, uint8_t *error, uint64_t capacity) {
     void *image = open_image(bytes, length, (char *)error, capacity);
     if (!image) return 0;
-    HemeModuleEntry entry = (HemeModuleEntry)dlsym(image, "heme_module_entry");
+    HemeModuleEntryV1 entry = (HemeModuleEntryV1)dlsym(image, "heme_module_v1");
     if (!entry) {
-        snprintf((char *)error, capacity, "Missing heme_module_entry.");
+        snprintf((char *)error, capacity, "Missing heme_module_v1. Rebuild this pre-v1 module.");
         return 0;
     }
+    if (!minimum || minimum > size || size > UINT32_MAX || words % 4 ||
+        words > (SIZE_MAX - sizeof(HemeRequestV1)) / sizeof(uint64_t)) return 0;
+    size_t request_bytes = sizeof(HemeRequestV1) + words * sizeof(uint64_t);
+    HemeRequestV1 *request = malloc(request_bytes);
     void *table = calloc(1, size);
-    if (!table || !entry((uintptr_t)table, size, abi)) {
-        snprintf((char *)error, capacity, "Incompatible HEME module ABI.");
+    if (!request || !table) { free(request); free(table); return 0; }
+    request->output = (uintptr_t)table;
+    request->capacity = size;
+    if (words) memcpy(request->capabilities, caps, words * sizeof(uint64_t));
+    uint32_t used = entry((uintptr_t)request, request_bytes, abi);
+    free(request);
+    // Treat the payload as opaque. Blood can place optional fields first.
+    // The consumer specifies the smallest complete prefix it can safely read.
+    if (used < minimum || used > size) {
+        snprintf((char *)error, capacity, "Unsupported HEME interface or incompatible capability.");
         free(table);
         return 0;
     }

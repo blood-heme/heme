@@ -83,7 +83,7 @@ pub fn enable_scripts(mut s: State,key: str) needs { std.sys.Fs,std.sys.Env,heme
         if resource.kind == heme.script.LIBRARY { resource.data = heme.schema.Value.pack(heme.script.LIBRARY,scripts) }
     }
     let provider = Provider { key: key.clone(),name: "Blood",path,category: "Project",registry: move registry }
-    if heme.modules.load_table(module.image,MODULE_UI_ABI,std.mem.size_of<ModuleUI>()) is .Ok(table) {
+    if module.editor_compatible && load_controls(module.image) is .Ok(table) {
         provider.controls = .Some(std.ffi.Ptr.from_raw<ModuleUI>(table).read())
         heme.modules.Native.release(table)
     }

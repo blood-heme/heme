@@ -14,10 +14,8 @@ priv fn resource_toolbar(s: State, width: f32, mut v: ui.View<Msg>, st: Styles) 
     compact.pad = ui.Insets.xy(3.0,3.0)
     let control = if width < 235.0 { v.style(compact) } else { st.button }
     v.row("resource-tools",ui.Box { h: .Fixed { pt: 38.0 },pad: ui.Insets.xy(8.0,5.0),gap: 4.0,align: .Center,style: st.bar }) { mut v =>
-        if !wide_actions(s,width) {
-            button(mut v,"new",if width < 210.0 { "New" } else { "+ New" },if s.resource_new && width >= 235.0 { st.active } else { control },.ResourceNew(!s.resource_new))
-            v.describe_click_label("Create resource")
-        }
+        button(mut v,"new",if width < 210.0 { "New" } else { "+ New" },if s.resource_new && width >= 235.0 { st.active } else { control },.ResourceNew(!s.resource_new))
+        v.describe_click_label("Create resource")
         if width >= 270.0+s.catalog.resources.len().to_f32()*95.0 {
             button(mut v,"all","All",if s.resource_filter.is_none() { st.active } else { st.button },.ResourceFilter(.None))
             for i in 0..s.catalog.resources.len() {
@@ -33,7 +31,7 @@ priv fn resource_toolbar(s: State, width: f32, mut v: ui.View<Msg>, st: Styles) 
             if width >= 390.0 {
                 ui.kit.slider(mut v,"size","Tile size",s.resource_zoom,ui.kit.SliderSpec { min: 50.0,max: 200.0,step: 5.0,width: 88.0 },.Dark) { n => .ResourceZoom(n) }
             }
-            v.button_box("scale","${s.resource_zoom.to_u32()}%",.Fixed { pt: if width < 235.0 { 46.0 } else { 52.0 } },.Fixed { pt: 24.0 },control,.ResourceZoom(100.0))
+            if width >= 190.0 { v.button_box("scale","${s.resource_zoom.to_u32()}%",.Fixed { pt: if width < 235.0 { 46.0 } else { 52.0 } },.Fixed { pt: 24.0 },control,.ResourceZoom(100.0)) }
             button(mut v,"larger","+",control,.ResourceZoom(s.resource_zoom+10.0))
         }
         button(mut v,"mode",if s.resource_list { "Tiles" } else { "List" },control,.ResourceList(!s.resource_list))
@@ -41,7 +39,7 @@ priv fn resource_toolbar(s: State, width: f32, mut v: ui.View<Msg>, st: Styles) 
 }
 
 pub fn resources_view(s: State, mut v: ui.View<Msg>, st: Styles) {
-    let width = panel_sizes(s,v.width(),v.height()).center
+    let width = panel_width(s,"resources",v.width(),v.height())
     resource_toolbar(s,width,mut v,st)
     let entries: Vec<Entry> = []
     for i in 0..s.catalog.resources.len() {
@@ -55,7 +53,7 @@ pub fn resources_view(s: State, mut v: ui.View<Msg>, st: Styles) {
     let tile_width = (width-16.0)/cols.to_f32()-8.0
     let size = std.num.min(tile_width-10.0,s.resource_zoom*0.86)
     let panel = v.style(ui.Style { bg: .Some(ui.Theme.dark().surface),clip_children: true })
-    if !wide_actions(s,width) && s.resource_new {
+    if s.resource_new {
         v.scroll("new-resources",ui.Box { h: .Fill,pad: ui.Insets.all(8.0),gap: 6.0,style: panel }) { mut v =>
             for i in 0..s.catalog.resources.len() {
                 let descriptor = s.catalog.resources[i]

@@ -1,8 +1,7 @@
 namespace heme.editor
 
 pub fn validate_project(data: ProjectData) -> Option<str> {
-    if data.version != PROJECT_VERSION { return .Some("Unsupported project version ${data.version}.") }
-    if data.runtime != PROJECT_RUNTIME { return .Some("Unsupported project runtime ${data.runtime}.") }
+    if heme.scene.version_error(data.version,data.runtime) is .Some(error) { return .Some(error.clone()) }
     for cell in data.cells { if cell.integers.len() != 16 || cell.numbers.len() != 16 || cell.bytes.len() != 256 { return .Some("Invalid project cell layout.") } }
     for list in data.samplers { for id in list { if id > data.cells.len() { return .Some("Invalid sampler texture.") } } }
     let ids = Set.new<u64>()
@@ -41,7 +40,9 @@ pub fn restore_project(mut s: State, saved_data: ProjectData, retired: bool = fa
         stale = true
     }
     configure_modules(mut s,data.disabled_modules,stale)
+    s.wires = WireCache {}
     s.hover_probe = .None
+    s.navigation = Navigation {}
     s.project.watches = data.watches.clone()
     s.project.exposed = data.exposed.clone()
     s.project.name = data.name.clone()
@@ -51,7 +52,7 @@ pub fn restore_project(mut s: State, saved_data: ProjectData, retired: bool = fa
     s.project.inactive_bindings.clear()
     s.project.inactive_edges.clear()
     s.preview.graph.frame.cells = [restore_cell(cell) for cell in data.cells]
-    s.shader_picker = .None
+    s.picker_target = .None
     s.sampler_panel = SamplerPanel {}
     s.preview.graph.frame.samplers = data.samplers.clone()
     s.shader_previews.clear()

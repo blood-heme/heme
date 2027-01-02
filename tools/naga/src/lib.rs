@@ -9,7 +9,7 @@ use std::ffi::CString;
 fn compile(source: &str) -> Result<Value, String> {
     // Validate the host intrinsic with WGSL's normal overload and type rules.
     // The actual implementation needs the draw's sampler table and atlas.
-    let prelude = "fn sampleSlot(slot: u32, coord: vec2f) -> vec4f { return vec4f(0.0); } fn objectUV() -> vec2f { return vec2f(0.0); }";
+    let prelude = "fn sampleSlot(slot: u32, coord: vec2f) -> vec4f { return vec4f(0.0); } fn objectUV() -> vec2f { return vec2f(0.0); } fn sampleSize(slot: u32) -> vec2f { return vec2f(1.0); }";
     let combined = format!("{source}\n{prelude}");
     let module =
         naga::front::wgsl::parse_str(&combined).map_err(|e| e.emit_to_string(&combined))?;
@@ -27,7 +27,7 @@ fn compile(source: &str) -> Result<Value, String> {
         module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name))
             .map(|(_, f)| (name, args, f))
     }).collect();
-    if module.functions.len() != 3 + stages.len()
+    if module.functions.len() != 4 + stages.len()
         || !module.entry_points.is_empty()
         || !module.global_variables.is_empty()
         || !module.constants.is_empty()
@@ -114,6 +114,9 @@ fn compile(source: &str) -> Result<Value, String> {
     let start = metal.find("metal::float2 objectUV(").ok_or("Missing Metal objectUV")?;
     let end = metal[start..].find("\n}").ok_or("Incomplete Metal objectUV")? + start + 2;
     metal.replace_range(start..end, "");
+    let start = metal.find("metal::float2 sampleSize(").ok_or("Missing Metal sampleSize")?;
+    let end = metal[start..].find("\n}").ok_or("Incomplete Metal sampleSize")? + start + 2;
+    metal.replace_range(start..end, "");
     // Pass the draw context explicitly on Metal. Avoid shadowing a user input.
     let mut context = String::from("hemeSamples");
     while metal.contains(&context) {
@@ -122,6 +125,7 @@ fn compile(source: &str) -> Result<Value, String> {
     let metal = metal
         .replacen("shade(", &format!("shade(::HemeSamples {context}, "), 1)
         .replace("sampleSlot(", &format!("{context}.read("))
+        .replace("sampleSize(", &format!("{context}.size("))
         .replace("objectUV()", &format!("{context}.objectCoord"));
     Ok(json!({"inputs":inputs,"metal":metal,"web":web,"source":source}))
 }
@@ -182,6 +186,14 @@ fn object_coordinates() {
     let code = compile("fn shade(c: vec4f, uv: vec2f) -> vec4f { return vec4f(objectUV(),uv); }").unwrap();
     assert!(code["metal"].as_str().unwrap().contains(".objectCoord"));
     assert!(!code["web"].as_str().unwrap().contains("fn objectUV"));
+}
+
+#[test]
+fn sampler_dimensions() {
+    let code = compile("fn shade(c: vec4f, uv: vec2f) -> vec4f { return sampleSlot(0u,uv+1.0/sampleSize(0u)); }").unwrap();
+    assert!(code["metal"].as_str().unwrap().contains(".size("));
+    assert!(!code["web"].as_str().unwrap().contains("fn sampleSize"));
+    assert!(compile(code["web"].as_str().unwrap()).is_ok());
 }
 
 #[test]

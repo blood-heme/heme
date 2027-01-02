@@ -21,6 +21,7 @@ pub fn remove_node(mut s: State) {
     s.live_bindings = [b.clone() for b in s.live_bindings if !removed.contains(b.source.node) && !removed.contains(b.target.node)]
     s.parameter_links = [link.clone() for link in s.parameter_links if !removed.contains(link.source.node)]
     resolve_parameters(mut s)
+    s.wires = WireCache {}
     s.hover_probe = .None
     s.project.watches = [w.clone() for w in s.project.watches if !removed.contains(w.owner())]
     let cells = [n.cell for n in s.nodes if removed.contains(n.id)]

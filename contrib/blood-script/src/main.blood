@@ -17,13 +17,18 @@ priv fn settings(path: str,ready: bool,busy: bool,mut v: ui.View<heme.editor.Msg
     }
 }
 
-@export("heme_module_entry")
+priv fn bind_native(mut sink: heme.modules.Registration) {
+    let local = register(sink.api.local())
+    sink.submit(local)
+}
+
+@export("heme_module_v1")
 pub fn entry(address: u64,size: u64,abi: u64) -> u32 {
     provide { std.Unsafe } {
         if abi == heme.editor.MODULE_UI_ABI {
             return heme.editor.publish_module_ui(address,size,abi,heme.editor.ModuleUI { register: controls,global_settings: .Some(settings) })
         }
-        heme.modules.publish(address,size,abi,heme.modules.Exports { register })
+        heme.modules.publish_with(address,size,abi,[heme.modules.scripts_capability()],heme.modules.Exports { bind: bind_native })
     }
 }
 

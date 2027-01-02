@@ -1,0 +1,114 @@
+namespace heme.editor
+
+// A stage may be presented by another renderer than the one initially
+// assigned to the window. Resolve the same destination as draw_attached.
+priv fn presents(frame: heme.runtime.Frame,pass: u64,window: u64) -> bool {
+    let renderer = heme.Renderer2D.from_cell(pass,frame)
+    let source = renderer.rendered.cell
+    if (frame.presentations.any { pair => pair.0 == source }) {
+        return frame.presentations.contains((source,window))
+    }
+    renderer.window(frame).cell == window
+}
+
+pub fn edit_pass(s: State,owner: Option<u64>,window: u64) -> u64 {
+    let result = ROOT
+    if owner is .Some(index) {
+        let item = s.children.list[index]
+        for node in item.surfaces {
+            let access = node.renderer ?? continue
+            if node.preview.is_none() || node.cell >= item.graph.frame.cells.len() { continue }
+            if access(node.cell,item.graph.frame) == node.cell && presents(item.graph.frame,node.cell,window) { result = node.cell }
+        }
+    } else {
+        for pass in s.preview.passes {
+            let cell = pass.context
+            if cell >= s.preview.graph.frame.cells.len() { continue }
+            let id = find_cell(s.nodes,cell)
+            if id == ROOT { continue }
+            let access = s.nodes[find_node(s.nodes,id)].renderer ?? continue
+            if access(cell,s.preview.graph.frame) == cell && presents(s.preview.graph.frame,cell,window) { result = cell }
+        }
+    }
+    result
+}
+
+priv fn edit_cell(mut frame: heme.runtime.Frame,pass: u64,size: heme.types.Texture,x: f64,y: f64,ray: heme.Ray3D,sample: [f32]) -> u64 {
+    let renderer = heme.Renderer2D.from_cell(pass,frame)
+    let layer = renderer.pick_layer(mut frame,size.width.to_u64(),size.height.to_u64(),x,y)
+    if layer != ROOT { return layer }
+    // A GPU miss is authoritative. An undeformed CPU mesh could otherwise
+    // capture a click on the background next to its displaced silhouette.
+    let hit = if sample.is_empty() { renderer.raycast(frame,ray,.Mesh) } else { heme.gpu_hit(frame,sample,ray.origin) }
+    if hit is .Some(h) && frame.cells[h.object.cell].integers[1] == pass { return h.object.cell }
+    ROOT
+}
+
+priv fn edit_target(mut s: State,owner: Option<u64>,window: u64,x: f64,y: f64,sample: [f32]) -> u64 {
+    if window == ROOT {
+        if owner.is_some() || s.preview.studio.is_empty() { return ROOT }
+        let frame = studio_frame(s.preview)
+        let pass = frame.target_window+1
+        let ray = edit_ray(s,owner,window,pass,640,400,x,y,frame)
+        return edit_cell(mut frame,pass,heme.types.Texture { width: 640,height: 400 },x,y,ray,sample)
+    }
+    let pass = edit_pass(s,owner,window)
+    if pass == ROOT { return ROOT }
+    let stage = heme.Window.from_cell(window)
+    if owner is .Some(i) {
+        let size = stage.size(s.children.list[i].graph.frame)
+        let ray = edit_ray(s,owner,window,pass,size.width.to_u64(),size.height.to_u64(),x,y,s.children.list[i].graph.frame)
+        // prepare_surfaces borrows the root atlas for each child. Replay
+        // against that same atlas without cloning it or advancing the scene.
+        let borrow_atlas = s.children.list[i].graph.frame.texels.is_empty()
+        if borrow_atlas { s.children.list[i].graph.frame.texels = std.mem.take(mut s.preview.graph.frame.texels) }
+        let cell = edit_cell(mut s.children.list[i].graph.frame,pass,size,x,y,ray,sample)
+        if borrow_atlas { s.preview.graph.frame.texels = std.mem.take(mut s.children.list[i].graph.frame.texels) }
+        return cell
+    }
+    let size = stage.size(s.preview.graph.frame)
+    let ray = edit_ray(s,owner,window,pass,size.width.to_u64(),size.height.to_u64(),x,y,s.preview.graph.frame)
+    edit_cell(mut s.preview.graph.frame,pass,size,x,y,ray,sample)
+}
+
+pub fn edit_pick(mut s: State,owner: Option<u64>,window: u64,x: f64,y: f64,sample: [f32]) {
+    if owner is .Some(i) {
+        if i >= s.children.list.len() || !s.children.list[i].loaded || window >= s.children.list[i].graph.frame.cells.len() { return }
+    } else if window != ROOT && window >= s.preview.graph.frame.cells.len() { return }
+    let cell = edit_target(mut s,owner,window,x,y,sample)
+    if cell == ROOT { return }
+    let layout = s.docks.clone()
+    if owner is .Some(i) {
+        let item = s.children.list[i]
+        let key = for node in item.program.nodes {
+            if node.cell == cell && !node.editor_only { break LiveNode { index: i+1,scene: item.id,ticket: item.ticket,node: node.id } }
+        } else { return }
+        let parent = owner
+        let root = ROOT
+        while parent is .Some(index) {
+            s.monitor.folded = [id for id in s.monitor.folded if id != index+1]
+            root = s.children.list[index].owner
+            parent = s.children.list[index].parent
+        }
+        let id = find_cell(s.nodes,root)
+        if id != ROOT {
+            let scope = s.nodes[find_node(s.nodes,id)].graph
+            open_graph(mut s,scope,700.0,400.0)
+        }
+        let commands = ui.Cmds.new<Msg>()
+        update(mut s,.LiveSelect(key),mut commands)
+    } else {
+        let id = find_cell(s.nodes,cell)
+        if id == ROOT { return }
+        let scope = s.nodes[find_node(s.nodes,id)].graph
+        open_graph(mut s,scope,700.0,400.0)
+        select_node(mut s,id)
+    }
+    // Graph navigation and live selection normally switch tabs. Picking
+    // keeps the viewport open, including when its dock is maximized.
+    s.docks = move layout
+    if s.docks.maximized != "" { return }
+    let viewport = panel_area(s,"viewport")
+    if panel_area(s,"scene") != viewport { show_panel(mut s,"scene",true) }
+    if panel_area(s,"inspector") != viewport { show_panel(mut s,"inspector",true) }
+}

@@ -1,0 +1,139 @@
+namespace heme.editor
+
+// Geometry lives in graph coordinates, so zooming and panning never reroute a wire.
+pub fn wire_obstacles(s: State,layout: PropertyLayout) -> Vec<ui.Rect> {
+    let cards: Vec<ui.Rect> = []
+    for i in 0..s.nodes.len() {
+        let node = s.nodes[i]
+        if graph_visible(s,node) {
+            cards.push(ui.Rect { x: node.x,y: node.y,w: card_width(node),h: card_rows_height(s,node,layout.rows[i].len()) })
+        }
+    }
+    for input in [true,false] {
+        if boundary_rect(s,input) is .Some(rect) { cards.push(rect) }
+    }
+    cards
+}
+
+priv fn expand_card(r: ui.Rect,gap: f32) -> ui.Rect {
+    ui.Rect { x: r.x-gap,y: r.y-gap,w: r.w+2.0*gap,h: r.h+2.0*gap }
+}
+
+// Separating axes for a segment and a rectangle. Travel along the margin is legal.
+priv fn crosses_card(a: ui.canvas.Pt,b: ui.canvas.Pt,r: ui.Rect) -> bool {
+    if std.num.max(a.x,b.x) <= r.x || std.num.min(a.x,b.x) >= r.x+r.w ||
+        std.num.max(a.y,b.y) <= r.y || std.num.min(a.y,b.y) >= r.y+r.h { return false }
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    let cross = dx*(r.y-a.y)-dy*(r.x-a.x)
+    let x = -dy*r.w
+    let y = dx*r.h
+    cross+std.num.min(x,0.0f32)+std.num.min(y,0.0f32) < 0.0 &&
+        cross+std.num.max(x,0.0f32)+std.num.max(y,0.0f32) > 0.0
+}
+
+priv fn clear_segment(cards: [ui.Rect],a: ui.canvas.Pt,b: ui.canvas.Pt) -> bool {
+    for r in cards { if crosses_card(a,b,r) { return false } }
+    true
+}
+
+priv fn direct_wire(cards: [ui.Rect],a: ui.canvas.Pt,b: ui.canvas.Pt) -> bool {
+    if b.x < a.x+32.0 { return false }
+    for card in cards {
+        if contains(card,a) || contains(card,b) { continue }
+        let r = expand_card(card,6.0)
+        if r.x >= b.x || r.x+r.w <= a.x || r.y >= std.num.max(a.y,b.y) || r.y+r.h <= std.num.min(a.y,b.y) { continue }
+        let prev = a
+        for j in 1..=24 {
+            let next = curve_point(a,b,j.to_f32()/24.0)
+            if crosses_card(prev,next,r) { return false }
+            prev = next
+        }
+    }
+    true
+}
+
+priv fn wire_length(a: ui.canvas.Pt,b: ui.canvas.Pt) -> f32 {
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    std.f32.sqrt(dx*dx+dy*dy)
+}
+
+// A* on visible corners. Only test candidate segments as their origin is
+// reached. Socket leads keep a backward link outside its own two cards.
+priv fn detour(cards: [ui.Rect],a: ui.canvas.Pt,b: ui.canvas.Pt,gap: f32) -> Vec<ui.canvas.Pt> {
+    let start = ui.canvas.Pt.new(a.x+12.0+gap+0.5,a.y)
+    let goal = ui.canvas.Pt.new(b.x-12.0-gap-0.5,b.y)
+    let blocks: Vec<ui.Rect> = []
+    let points: Vec<ui.canvas.Pt> = [start,goal]
+    for card in cards {
+        let r = expand_card(card,gap)
+        if contains(r,start) || contains(r,goal) { return [] }
+        blocks.push(r)
+        let c = expand_card(r,0.25)
+        points.push(ui.canvas.Pt.new(c.x,c.y))
+        points.push(ui.canvas.Pt.new(c.x+c.w,c.y))
+        points.push(ui.canvas.Pt.new(c.x+c.w,c.y+c.h))
+        points.push(ui.canvas.Pt.new(c.x,c.y+c.h))
+    }
+    let cost = Vec.filled(points.len(),1.0e30f32)
+    let score = cost.clone()
+    let previous = Vec.filled(points.len(),ROOT)
+    let done = Vec.filled(points.len(),false)
+    cost[0] = 0.0
+    score[0] = 0.0
+    loop {
+        let best = ROOT
+        let low = 1.0e30f32
+        for i in 0..points.len() {
+            if !done[i] && score[i] < low { low = score[i]; best = i }
+        }
+        if best == ROOT { return [] }
+        let p = points[best]
+        if clear_segment(blocks,p,goal) {
+            let path: Vec<ui.canvas.Pt> = [b,goal]
+            while best != ROOT {
+                path.push(points[best])
+                best = previous[best]
+            }
+            path.push(a)
+            return [path[path.len()-1-j] for j in 0..path.len()]
+        }
+        done[best] = true
+        for i in 2..points.len() {
+            if done[i] { continue }
+            let q = points[i]
+            let next = cost[best]+wire_length(p,q)+4.0
+            if next >= cost[i] || !clear_segment(blocks,p,q) { continue }
+            previous[i] = best
+            cost[i] = next
+            score[i] = next+wire_length(q,goal)
+        }
+    }
+}
+
+@derive(Copy)
+pub struct WireTurn { pub start: ui.canvas.Pt, pub corner: ui.canvas.Pt, pub end: ui.canvas.Pt }
+
+priv fn toward(a: ui.canvas.Pt,b: ui.canvas.Pt,radius: f32) -> ui.canvas.Pt {
+    let t = std.num.min(0.45f32,radius/std.num.max(0.001f32,wire_length(a,b)))
+    ui.canvas.Pt.new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)
+}
+
+// Empty means use the original cubic. Try a narrower margin in tight layouts.
+pub fn wire_turns(cards: [ui.Rect],a: ui.canvas.Pt,b: ui.canvas.Pt,implicit: bool = false) -> Vec<WireTurn> {
+    if direct_wire(cards,a,b) { return [] }
+    // Separate the dashed group mappings from data wires at shared corners.
+    let margin = if implicit { 18.0f32 } else { 10.0f32 }
+    for gap in [margin,4.0f32,1.0f32] {
+        let path = detour(cards,a,b,gap)
+        if path.is_empty() { continue }
+        let turns: Vec<WireTurn> = []
+        for i in 1..path.len()-1 {
+            let corner = path[i]
+            turns.push(WireTurn { start: toward(corner,path[i-1],gap),corner,end: toward(corner,path[i+1],gap) })
+        }
+        return turns
+    }
+    []
+}

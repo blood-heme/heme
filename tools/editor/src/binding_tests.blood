@@ -78,7 +78,7 @@ test "Scene drags and command graph drags assign a target without selecting the 
         let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
-        let source = shown_rect(scene, ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-3"))
+        let source = shown_rect(scene, dock_area_id(0).child("scene").child("nodes").child("node-3"))
         let target = FieldRef { node: destination, part: .Member { property: 0, member: 2 } }
         let rect = shown_rect(scene, field_id(s, target))
         let point = ui.canvas.Pt.new(rect.x+rect.w/2.0, rect.y+rect.h/2.0)
@@ -123,7 +123,7 @@ test "field handle drags link values and the source chooser dismisses without ch
         let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
-        let property = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-3").child("property-0")
+        let property = dock_area_id(1).child("inspector-scroll").child("properties-3").child("property-0")
         let source_rect = shown_rect(scene, property.child("members").child("row-0").child("member-0").child("input").child("binding"))
         let source = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
         let target = FieldRef { node: 3, part: .Member { property: 0, member: 1 } }

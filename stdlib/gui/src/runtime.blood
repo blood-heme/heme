@@ -19,29 +19,24 @@ pub fn Control.surface(c: Control) -> heme.NineSlice2D { heme.NineSlice2D { cell
 pub fn Control.renderable(c: Control) -> heme.Renderable { c.surface().renderable() }
 pub fn Control.set_parent(c: Control,mut frame: heme.runtime.Frame,parent: Option<Control>) -> bool {
     if parent is .Some(p) {
-        if p.cell >= frame.cells.len() || frame.cells.len()-p.cell < 4 || frame.cells[p.cell+2].integers[15] != TAG { return false }
-        let value = heme.types.Position { target: .Some(heme.types.PositionTarget { cell: p.cell+1 }) }
-        let anchor = heme.types.PositionTarget { cell: c.cell+3 }
-        if !anchor.accepts(frame,value) { return false }
-        let pos = c.surface().sprite().position(frame)
-        pos.target = .Some(anchor)
-        if !c.surface().sprite().position_target(frame).accepts(frame,pos) { return false }
-        let _ = anchor.set(mut frame,value)
-        let _ = c.surface().sprite().set_position(mut frame,pos)
-        frame.cells[c.cell+2].integers[3] = p.cell+1
+        if p.cell >= frame.cell_count() || frame.cell_count()-p.cell < 4 || frame.index(p.cell+2,15) != TAG { return false }
+        let api = frame.sdk.rectangles
+        let attach_position = api().attach_position
+        if !attach_position(mut frame,c.cell,p.cell+1,c.cell+3) { return false }
+        frame.set_index(c.cell+2,3,p.cell+1)
     } else {
-        frame.cells[c.cell+2].integers[3] = 0
-        frame.cells[c.cell+3] = heme.runtime.Cell {}
-        frame.cells[c.cell+1].integers[0] = 0
+        frame.set_index(c.cell+2,3,0)
+        frame.replace_cell(c.cell+3,heme.runtime.Cell {})
+        frame.set_index(c.cell+1,0,0)
     }
     true
 }
 
 pub fn Control.place(c: Control,mut frame: heme.runtime.Frame,x: f64,y: f64,anchor_x: f64 = 0.0,anchor_y: f64 = 0.0) {
-    frame.cells[c.cell+1].numbers[0] = x
-    frame.cells[c.cell+1].numbers[1] = y
-    frame.cells[c.cell+2].numbers[0] = anchor_x
-    frame.cells[c.cell+2].numbers[1] = anchor_y
+    frame.set_number(c.cell+1,0,x)
+    frame.set_number(c.cell+1,1,y)
+    frame.set_number(c.cell+2,0,anchor_x)
+    frame.set_number(c.cell+2,1,anchor_y)
     layout(c.cell,mut frame)
 }
 
@@ -50,10 +45,10 @@ pub fn Control.set_enabled(c: Control,mut frame: heme.runtime.Frame,enabled: boo
 pub fn Control.set_background(c: Control,mut frame: heme.runtime.Frame,draw: bool) { set_flag(c.cell,2,mut frame,draw) }
 pub fn Control.visible(c: Control,frame: heme.runtime.Frame) -> bool { inherited(c.cell,0,frame) }
 pub fn Control.enabled(c: Control,frame: heme.runtime.Frame) -> bool { inherited(c.cell,1,frame) }
-pub fn Control.hovered(c: Control,frame: heme.runtime.Frame) -> bool { frame.cells[c.cell+2].integers[5] != 0 }
-pub fn Button.held(b: Button,frame: heme.runtime.Frame) -> bool { frame.cells[b.control.cell+2].integers[6] != 0 }
-pub fn Button.focused(b: Button,frame: heme.runtime.Frame) -> bool { frame.cells[b.control.cell+2].integers[7] != 0 }
-pub fn Button.clicked(b: Button,frame: heme.runtime.Frame) -> bool { frame.cells[b.control.cell+2].integers[8] != 0 }
+pub fn Control.hovered(c: Control,frame: heme.runtime.Frame) -> bool { frame.index(c.cell+2,5) != 0 }
+pub fn Button.held(b: Button,frame: heme.runtime.Frame) -> bool { frame.index(b.control.cell+2,6) != 0 }
+pub fn Button.focused(b: Button,frame: heme.runtime.Frame) -> bool { frame.index(b.control.cell+2,7) != 0 }
+pub fn Button.clicked(b: Button,frame: heme.runtime.Frame) -> bool { frame.index(b.control.cell+2,8) != 0 }
 pub fn Button.click(b: Button) -> heme.Output<heme.nodes.timer.Tick> { heme.Output { cell: b.control.cell+8 } }
 pub fn Button.pressed(b: Button) -> heme.Output<heme.nodes.timer.Tick> { heme.Output { cell: b.control.cell+9 } }
 pub fn Button.released(b: Button) -> heme.Output<heme.nodes.timer.Tick> { heme.Output { cell: b.control.cell+10 } }
@@ -67,7 +62,7 @@ priv fn skin_index(state: State) -> u64 {
 
 pub fn Button.set_skin(b: Button,mut frame: heme.runtime.Frame,state: State,texture: Option<heme.Texture2D>,material: heme.MaterialUse) -> bool {
     let owner = b.control.cell+skin_index(state)
-    if texture is .Some(image) && image.cell >= frame.cells.len() { return false }
+    if texture is .Some(image) && image.cell >= frame.cell_count() { return false }
     let target = heme.NineSlice2D { cell: owner }
     if !target.renderable().set_material_use(mut frame,material) { return false }
     target.set_texture(mut frame,texture)
@@ -80,9 +75,9 @@ pub fn Button.skin(b: Button,frame: heme.runtime.Frame,state: State) -> (Option<
 
 priv fn inherited(cell: u64,index: u64,frame: heme.runtime.Frame) -> bool {
     let cursor = cell
-    for _ in 0..frame.cells.len() {
-        if cursor >= frame.cells.len() || frame.cells.len()-cursor < 4 { return false }
-        let flags = frame.cells[cursor+2].integers
+    for _ in 0..frame.cell_count() {
+        if cursor >= frame.cell_count() || frame.cell_count()-cursor < 4 { return false }
+        let flags = frame.indices(cursor+2)
         if flags[15] != TAG || flags[index] == 0 { return false }
         if flags[3] == 0 { return true }
         cursor = flags[3]-1
@@ -91,91 +86,94 @@ priv fn inherited(cell: u64,index: u64,frame: heme.runtime.Frame) -> bool {
 }
 
 priv fn layout(cell: u64,mut frame: heme.runtime.Frame) {
-    let config = frame.cells[cell+2]
-    let parent = config.integers[3]
-    if parent != 0 && parent <= frame.cells.len() {
-        let data = frame.cells[parent-1]
-        for i in 0..2 { frame.cells[cell+3].numbers[i] = (config.numbers[i]-data.numbers[5+i])*data.numbers[7+i]*data.numbers[4] }
+    let config = frame.indices(cell+2)
+    let parent = config[3]
+    if parent != 0 && parent <= frame.cell_count() {
+        let data = frame.numbers(parent-1)
+        for i in 0..2 { frame.set_number(cell+3,i,(frame.number(cell+2,i)-data[5+i])*data[7+i]*data[4]) }
     }
-    if config.integers[4] != 0 {
-        let renderer = frame.cells[cell].integers[1]
-        if renderer < frame.cells.len() {
-            let pass = frame.cells[renderer]
-            let target = if pass.integers[heme.ASSET_SLOT] != 0 { pass.integers[heme.ASSET_SLOT]-1 } else { pass.integers[1] }
-            if target < frame.cells.len() {
-                for i in 0..2 { frame.cells[cell].numbers[7+i] = frame.cells[target].integers[i].to_f64() }
+    if config[4] != 0 {
+        let renderer = frame.index(cell,1)
+        if renderer < frame.cell_count() {
+            let pass = frame.indices(renderer)
+            let target = if pass[heme.ASSET_SLOT] != 0 { pass[heme.ASSET_SLOT]-1 } else { pass[1] }
+            if target < frame.cell_count() {
+                for i in 0..2 { frame.set_number(cell,7+i,frame.index(target,i).to_f64()) }
             }
         }
     }
-    frame.cells[cell].integers[11] = if config.integers[2] != 0 && inherited(cell,0,frame) { 0 } else { 1 }
+    frame.set_index(cell,11,if config[2] != 0 && inherited(cell,0,frame) { 0 } else { 1 })
 }
 
 priv fn inside(cell: u64,x: f64,y: f64,frame: heme.runtime.Frame) -> bool {
-    let d = frame.cells[cell]
-    let p = heme.Sprite2D { cell }.position(frame).world(frame)
-    let w = d.numbers[7]*d.numbers[4]
-    let h = d.numbers[8]*d.numbers[4]
-    let left = p.x-d.numbers[5]*w
-    let top = p.y-d.numbers[6]*h
+    let d = frame.numbers(cell)
+    let api = frame.sdk.rectangles
+    let world = api().world
+    let p = world(cell,frame)
+    let w = d[7]*d[4]
+    let h = d[8]*d[4]
+    let left = p.x-d[5]*w
+    let top = p.y-d[6]*h
     x >= left && y >= top && x < left+w && y < top+h
 }
 
 priv fn hit(cell: u64,x: f64,y: f64,frame: heme.runtime.Frame) -> bool {
     if !inside(cell,x,y,frame) { return false }
-    let next = frame.cells[cell].integers[3]
-    for _ in 0..frame.cells.len() {
-        if next >= frame.cells.len() { break }
-        if frame.cells[next].integers[14] == heme.POINTER_TAG && next+2 < frame.cells.len() &&
-            frame.cells[next+2].integers[9] == 3 && inherited(next,0,frame) && inherited(next,1,frame) && inside(next,x,y,frame) { return false }
-        next = frame.cells[next].integers[3]
+    let next = frame.index(cell,3)
+    for _ in 0..frame.cell_count() {
+        if next >= frame.cell_count() { break }
+        if frame.index(next,14) == heme.POINTER_TAG && next+2 < frame.cell_count() &&
+            frame.index(next+2,9) == 3 && inherited(next,0,frame) && inherited(next,1,frame) && inside(next,x,y,frame) { return false }
+        next = frame.index(next,3)
     }
     true
 }
 
 priv fn tick(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    if cell >= frame.cells.len() || frame.cells.len()-cell < 4 { return false }
+    if cell >= frame.cell_count() || frame.cell_count()-cell < 4 { return false }
     layout(cell,mut frame)
-    let d = frame.cells[cell]
-    let flags = frame.cells[cell+2].integers
+    let events = frame.index(cell,12)
+    let point = frame.index(cell,13)
+    let flags = frame.indices(cell+2)
     let active = inherited(cell,0,frame) && inherited(cell,1,frame)
-    let over = active && hit(cell,d.numbers[14],d.numbers[15],frame)
-    frame.cells[cell+2].integers[5] = if over { 1 } else { 0 }
-    frame.cells[cell].integers[12] &= 1
-    if flags[9] != 3 || frame.cells.len()-cell < 13 { return false }
-    let press = (d.integers[12]&2) != 0
-    let held = (d.integers[12]&1) != 0
-    let started = active && press && hit(cell,std.f32.from_bits((d.integers[13]&0xffffffff).to_u32()).to_f64(),std.f32.from_bits((d.integers[13]>>32).to_u32()).to_f64(),frame)
+    let over = active && hit(cell,frame.number(cell,14),frame.number(cell,15),frame)
+    frame.set_index(cell+2,5,if over { 1 } else { 0 })
+    frame.set_index(cell,12,events & 1)
+    if flags[9] != 3 || frame.cell_count()-cell < 13 { return false }
+    let press = (events&2) != 0
+    let held = (events&1) != 0
+    let started = active && press && hit(cell,std.f32.from_bits((point&0xffffffff).to_u32()).to_f64(),std.f32.from_bits((point>>32).to_u32()).to_f64(),frame)
     let focus = active && (if press { started } else { flags[7] != 0 })
     let release = active && !held && (flags[6] != 0 || started)
-    let click = (release && over) || (focus && (d.integers[12]&4) != 0)
+    let click = (release && over) || (focus && (events&4) != 0)
     let down = active && held && (flags[6] != 0 || started)
-    frame.cells[cell+2].integers[6] = if down { 1 } else { 0 }
-    frame.cells[cell+2].integers[7] = if focus { 1 } else { 0 }
-    frame.cells[cell+2].integers[8] = if click { 1 } else { 0 }
+    frame.set_index(cell+2,6,if down { 1 } else { 0 })
+    frame.set_index(cell+2,7,if focus { 1 } else { 0 })
+    frame.set_index(cell+2,8,if click { 1 } else { 0 })
     let state = if !active { State.Disabled } else if down { State.Pressed } else if over { State.Hovered } else if focus { State.Focused } else { State.Normal }
     let style = skin_index(state)
-    frame.cells[cell].integers[10] = if style == 0 { 0 } else { cell+style+1 }
+    frame.set_index(cell,10,if style == 0 { 0 } else { cell+style+1 })
     let events = [click,started,release,over && flags[5] == 0,focus && flags[7] == 0]
     for i in 0..events.len() {
         if !events[i] { continue }
         let at = cell+8+i
-        frame.cells[at].numbers[0] += frame.delta
-        frame.cells[at].numbers[1] = frame.delta
-        frame.cells[at].integers[0] += 1
-        frame.cells[at].revision += 1
+        frame.set_number(at,0,frame.number(at,0) + frame.seconds())
+        frame.set_number(at,1,frame.seconds())
+        frame.set_index(at,0,frame.index(at,0) + 1)
+        frame.touch(at)
     }
     false
 }
 
 priv fn set_flag(cell: u64,i: u64,mut frame: heme.runtime.Frame,value: bool) {
-    frame.cells[cell+2].integers[i] = if value { 1 } else { 0 }
-    frame.cells[cell+2].revision += 1
+    frame.set_index(cell+2,i,if value { 1 } else { 0 })
+    frame.touch(cell+2)
     layout(cell,mut frame)
 }
 
 priv fn read_flag(cell: u64,i: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
     let pack = frame.sdk.boolean
-    pack(frame.cells[cell+2].integers[i] != 0).clone()
+    pack(frame.index(cell+2,i) != 0).clone()
 }
 priv fn write_flag(cell: u64,i: u64,mut frame: heme.runtime.Frame,v: heme.schema.Value) -> bool {
     if i > 4 { return false }
@@ -183,11 +181,11 @@ priv fn write_flag(cell: u64,i: u64,mut frame: heme.runtime.Frame,v: heme.schema
     true
 }
 priv fn read_anchor(cell: u64,i: u64,frame: heme.runtime.Frame) -> heme.schema.Value {
-    frame.sdk.num(frame.cells[cell+2].numbers[i])
+    frame.sdk.num(frame.number(cell+2,i))
 }
 priv fn write_anchor(cell: u64,i: u64,mut frame: heme.runtime.Frame,v: heme.schema.Value) -> bool {
     let number = frame.sdk.as_number
-    frame.cells[cell+2].numbers[i] = number(v) ?? return false
+    frame.set_number(cell+2,i,number(v) ?? return false)
     layout(cell,mut frame)
     true
 }
@@ -200,13 +198,13 @@ priv fn detach(_parent: u64,child: u64,mut frame: heme.runtime.Frame) {
 }
 
 priv fn activate(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.Activation {
-    frame.cells[cell].integers[3] = heme.schema.ROOT
-    frame.cells[cell].integers[10] = 0
-    frame.cells[cell].integers[12] = 0
-    frame.cells[cell].integers[13] = 0
-    frame.cells[cell].numbers[14] = -1.0
-    frame.cells[cell].numbers[15] = -1.0
-    for i in 5..9 { frame.cells[cell+2].integers[i] = 0 }
+    frame.set_index(cell,3,heme.schema.ROOT)
+    frame.set_index(cell,10,0)
+    frame.set_index(cell,12,0)
+    frame.set_index(cell,13,0)
+    frame.set_number(cell,14,-1.0)
+    frame.set_number(cell,15,-1.0)
+    for i in 5..9 { frame.set_index(cell+2,i,0) }
     layout(cell,mut frame)
     heme.schema.Activation { drivers: [heme.runtime.Job { context: cell,invoke: tick }] }
 }
@@ -321,12 +319,13 @@ priv fn make(kind: u64,c: heme.schema.Context) -> Result<heme.schema.Blueprint,s
     let api = get()
     let construct = api.construct
     let result = construct(c).clone()?
-    let cell = c.frame.cells.len()
+    let cell = c.frame.cell_count()
     init(kind,mut result.cells)
     result.node = describe(kind,cell,c.frame)
     result.drivers.push(heme.runtime.Job { context: cell,invoke: tick })
     if kind != 0 {
-        let parent = c.preferred("layout")
+        let preferred = c.frame.sdk.scene.preferred
+        let parent = preferred(c,"layout")
         if parent != heme.schema.ROOT { result.links.push(heme.schema.Link { source: parent,output: "layout",target: cell,input: "parent" }) }
     }
     .Ok(move result)

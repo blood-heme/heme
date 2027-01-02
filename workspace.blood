@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "modules/*", "stdlib/*", "contrib/*", "contrib/blood-script/runtime", "tools/*", "examples/shared/*", "examples/01. Display Sprite", "examples/14. Last Fare/game"]
+    members: [".", "modules/*", "stdlib/*", "contrib/*", "contrib/blood-script/runtime", "tools/*", "examples/shared/*", "examples/01. Display Sprite", "examples/G02. Last Fare/game"]
     toolchain: "0.0.30"
 }

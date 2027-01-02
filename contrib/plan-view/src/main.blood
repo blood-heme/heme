@@ -7,9 +7,12 @@ priv fn controls(mut catalog: heme.editor.Catalog) -> bool {
     catalog.register_tool(heme.editor.ViewportTool { id: "example.plan",label: "Plan",layer: .Provider,supports,draw,input })
 }
 priv fn supports(s: heme.editor.State,n: heme.editor.Node) -> bool {
-    heme.editor.tool_field(s,n,"transform.position3d").is_some()
+    let access = s.access ?? return false
+    let field = access.field
+    field(s,n,"transform.position3d",true).is_some()
 }
 priv fn draw(s: heme.editor.State,v: heme.editor.Viewport,mut view: ui.View<heme.editor.Msg>,_st: heme.editor.Styles) {
+    let access = s.access ?? return
     let g = heme.editor.Gizmo {}
     let w = v.size.w
     let h = v.size.h
@@ -19,13 +22,13 @@ priv fn draw(s: heme.editor.State,v: heme.editor.Viewport,mut view: ui.View<heme
         g.line("",ui.canvas.Pt.new(x,0.0),ui.canvas.Pt.new(x,h),if i == 8 { 0x457ed0 } else { 0x253349 },1.0)
         g.line("",ui.canvas.Pt.new(0.0,y),ui.canvas.Pt.new(w,y),if i == 8 { 0xcf626b } else { 0x253349 },1.0)
     }
-    for n in s.nodes {
-        if n.unavailable { continue }
-        let ref = heme.editor.tool_field(s,n,"transform.position3d",false) ?? continue
-        let current = heme.editor.read_field(s,ref) ?? continue
+    let fields = access.fields
+    let read = access.read
+    for item in fields(s,"transform.position3d") {
+        let current = read(s,item.0) ?? continue
         let p = current.vector3() ?? continue
         let point = ui.canvas.Pt.new(p.x.to_f32()*w/v.pixels.width.to_f32(),h*(0.5-p.z.to_f32()/v.pixels.height.to_f32()))
-        g.ring("",point,if n.id == s.selected { 9.0 } else { 5.0 },if n.id == s.selected { 0xffcf66 } else { 0x89b6cb })
+        g.ring("",point,if item.1 { 9.0 } else { 5.0 },if item.1 { 0xffcf66 } else { 0x89b6cb })
     }
     let bg = view.style(ui.Style { bg: .Some(heme.editor.ink(0x101825)),clip_children: true })
     view.col("plan",ui.Box { w: .Fixed { pt: w },h: .Fixed { pt: h },style: bg }) { mut panel =>
@@ -33,12 +36,15 @@ priv fn draw(s: heme.editor.State,v: heme.editor.Viewport,mut view: ui.View<heme
     }
 }
 priv fn input(s: heme.editor.State,v: heme.editor.Viewport,event: ui.Input) -> heme.editor.ToolReply {
+    let access = s.access ?? return heme.editor.ToolReply {}
     let r = heme.editor.ToolReply {}
+    let captured = access.captured
     if event is .Down { .. } { r.capture = true }
-    else if !s.tooling.captured || (!(event is .Move { .. }) && !(event is .Up { .. })) { return r }
-    let n = s.nodes[heme.editor.find_node(s.nodes,s.selected)]
-    let field = heme.editor.tool_field(s,n,"transform.position3d") ?? return r
-    let current = heme.editor.read_field(s,field) ?? return r
+    else if !captured(s) || (!(event is .Move { .. }) && !(event is .Up { .. })) { return r }
+    let selected = access.selected
+    let read = access.read
+    let field = selected(s,"transform.position3d") ?? return r
+    let current = read(s,field) ?? return r
     let p = current.vector3() ?? return r
     let x = (v.x/v.size.w).to_f64()*v.pixels.width.to_f64()
     let z = (0.5-(v.y/v.size.h).to_f64())*v.pixels.height.to_f64()
@@ -46,13 +52,18 @@ priv fn input(s: heme.editor.State,v: heme.editor.Viewport,event: ui.Input) -> h
     r
 }
 
-@export("heme_module_entry")
+priv fn bind_native(mut sink: heme.modules.Registration) {
+    let local = register(sink.api.local())
+    sink.submit(local)
+}
+
+@export("heme_module_v1")
 pub fn entry(address: u64,size: u64,abi: u64) -> u32 {
     provide { std.Unsafe } {
         if abi == heme.editor.MODULE_UI_ABI {
             return heme.editor.publish_module_ui(address,size,abi,heme.editor.ModuleUI { register: controls })
         }
-        heme.modules.publish(address,size,abi,heme.modules.Exports { register })
+        heme.modules.publish(address,size,abi,heme.modules.Exports { bind: bind_native })
     }
 }
 

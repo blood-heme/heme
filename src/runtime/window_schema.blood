@@ -15,6 +15,22 @@ priv struct WindowProperties {
     pub size: types.Vector2
     @schema.Inspect(label: "Fullscreen")
     pub fullscreen: bool
+    @schema.Inspect(label: "Resolution",group: "Rendering",slot: 4,custom: true,choices: "Fixed|Display|Scaled")
+    pub resolution: Resolution
+    @schema.Inspect(label: "Render scale",group: "Rendering",slot: 1,minimum: "0.01",step: "0.1")
+    pub render_scale: f64
+    @schema.Inspect(label: "Track performance",group: "Performance",slot: 5)
+    pub tracking: bool
+    @schema.Inspect(label: "FPS",group: "Performance",slot: 8,readonly: true)
+    pub fps: f64
+    @schema.Inspect(label: "Frame ms",group: "Performance",slot: 9,readonly: true)
+    pub frame_ms: f64
+    @schema.Inspect(label: "GPU ms",group: "Performance",slot: 10,readonly: true)
+    pub gpu_ms: f64
+    @schema.Inspect(label: "Render width",group: "Performance",slot: 11,readonly: true)
+    pub render_width: f64
+    @schema.Inspect(label: "Render height",group: "Performance",slot: 12,readonly: true)
+    pub render_height: f64
 }
 
 pub const WINDOW_NODE: str = "heme.window"
@@ -27,6 +43,9 @@ pub fn window_description(cell: u64, _frame: runtime.Frame) -> schema.Descriptio
         properties: schema.properties<WindowProperties>([
             schema.Accessor { key: "size",get: .Some(read_window_size),set: .Some(write_window_size),
                 members: schema.ValueType.contract<WindowSize>().components(read_window_dimension,write_window_dimension) },
+            schema.Accessor { key: "resolution",get: .Some(read_policy),set: .Some(write_policy) },
+            schema.Accessor { key: "render_scale",get: .Some(read_scale),set: .Some(write_scale) },
+            schema.Accessor { key: "tracking",set: .Some(write_tracking) },
             schema.Accessor { key: "fullscreen",get: .Some(read_window_fullscreen),set: .Some(write_window_fullscreen) }]),
         ports: [schema.Port { name: "present", surface: true, input: true, kind: "heme.frame", type_label: "Frame", color: 0x88bfb8, cell, invoke: .Some(Window.from_cell(cell).present.invoke) }] }
 }

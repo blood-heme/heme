@@ -1,13 +1,13 @@
 # HEME
 
-Visit [HEME](https://heme.jameslandrum.com/), read the [engine guides](https://heme.jameslandrum.com/docs/) or [play Ion Wake](https://heme.jameslandrum.com/demo/). The [website folder](website/README.md) contains the site and deployment instructions.
+Visit [HEME](https://heme.jameslandrum.com/), explore [Stillwater](https://heme.jameslandrum.com/demo/stillwater/), read the [engine guides](https://heme.jameslandrum.com/docs/) or [play Ion Wake](https://heme.jameslandrum.com/demo/). The [website folder](website/README.md) contains the site and deployment instructions.
 
 A library-first multimedia engine in Blood. Applications create nodes, connect
 outputs to inputs, and call `heme.run()`. HEME owns timer scheduling, event
 delivery, rendering, and the platform loop. An optional Blood UI editor lives
 under `tools/editor`.
 
-See the [architecture notes](docs/ARCHITECTURE.md), [changelog](CHANGELOG) and [release process](RELEASING).
+Browse the [example guide](examples/README.md). See the [architecture notes](docs/ARCHITECTURE.md), [changelog](CHANGELOG) and [release process](RELEASING).
 
 ## Install with Homebrew
 
@@ -43,6 +43,8 @@ to build the app without launching it. The app can also be opened from Finder.
 for custom inspector controls. Run `./heme module contrib/remap` and add the
 archive from its `build/module` folder in **File → Settings** under Modules on
 the Project or Global tab. Version and distribute that archive independently.
+Native API 7 uses [borrowed handles](modules/native-modules/README.md#borrowed-handles)
+for host state. Rebuild older native archives using the new entry adapter.
 
 Use [Lua](#lua-scripts) for everyday gameplay scripting. For occasional
 project-local native experiments, [Blood Script](#optional-inline-blood)
@@ -102,19 +104,32 @@ For static hosting without compilation, run `./heme editor --web` and serve
 The editor uses compact monospace controls and a dark pixel-style palette.
 File/Edit/View use the native macOS menu bar; Node → Add groups registered types
 by their node-declared category.
-Toggle Scene beside the project title and Inspector beside Step. Both sidebar
-controls are also in the View menu. The Graph tab at the bottom
-opens or closes the bottom graph panel independently. View offers matching checked
-menu items. Settings is a centered modal; it blocks background input and
-closes with Done or Escape.
+### Arrange the workspace
 
-Scene lists the active graph on the left. Graph and Resources share the
-resizable dock below the preview. Click the active tab to collapse it.
-Select a resource to preview and edit it on the right. Pinch over the tile
-grid or use the zoom buttons to resize tiles. Click the percentage to reset
-to 100%. Wider docks also show a zoom slider and type filters. Choose **List**
-for compact rows with details or **Tiles** to return to previews. In a narrow
-dock, use **New** to choose the type of resource to create.
+Drag a tab to the left, right, center or bottom area. Drop it on a tab
+strip to reorder, or in the middle of a panel to group tabs. To split a
+pane, drag near an edge inside it until half the pane lights up. Drag
+Resources to the lower edge of Scene and Graph to the right edge of
+Viewport to see all four at once. You can split again where space allows.
+Drag a divider to resize. Moving the last tab out removes the split.
+Vacant areas show a **+** target during a drag.
+Double-click a tab to maximize it and double-click again to restore the
+workspace. **View** shows or hides panels and includes **Reset Layout**.
+
+The editor remembers splits, tab order, active tabs and divider positions across
+projects in `~/Library/Application Support/HEME/layout.json`. Maximization
+lasts only for the session. Removing a module leaves its tab position
+available for when the module returns. The [Dial Monitor example](examples/shared/editor-extension/src/dial_panel.blood)
+uses the same [panel registration API](modules/native-modules/README.md#editor-panels)
+as Scene, Inspector, Viewport, Graph, Resources and Activity.
+
+Graph and Resources can be visible at the same time. Pinch over the graph to
+zoom its camera or over the resource grid to resize tiles. Zoom and Fit
+controls travel with their panel. Click the percentage to reset to 100%.
+Click an ancestor in the breadcrumb path to return to a containing graph or resource.
+Wider resource panels also show a zoom slider and type filters. Choose
+**List** for compact rows or **Tiles** for previews. Use **New** to choose
+a resource type. Select a resource to preview and edit it in Inspector.
 
 - **+ Scene** creates a scene resource. Select it to rename, load, unload or choose the startup scene.
 - **+ Texture** creates a white 1 × 1 texture. Choose Replace to load a PNG.
@@ -227,7 +242,6 @@ a previous Base Color texture or override load that assignment at index 0.
 Mesh UVs use spherical and toroidal wrapping, per-face cube projection,
 and wrapped pyramid sides with a planar base. Sampling uses nearest neighbors.
 
-Drag panel dividers to resize Scene, the inspector, and the bottom dock.
 `Node → Add` creates windows, renderers, sprites, primitives, mesh instances, cameras, lights, timers, and groups.
 
 Use **Node → Add → 3D → Primitive** and select Sphere, Cube, Octagonal Pyramid,
@@ -253,10 +267,62 @@ one free runtime cell per legacy primitive.
 
 The Renderer node keeps its existing `heme.renderer2d` project ID and Blood
 `Renderer2D` handle. Each tick clears the window once, draws the 3D scene,
-then draws sprites over it in their array order. 3D uses
-distance-field ray marching and shades the nearest surface per pixel. Opacity
-mixes that surface with the background. There is no transparent object sorting,
-mesh import, or shadow pass yet.
+then draws sprites over it in their array order. Metal and WebGPU rasterize depth-tested
+triangles. The CPU renderer ray marches the base primitive surfaces.
+There is no transparent object sorting, mesh import, or shadow pass yet.
+
+### 3D picking and pointer events
+
+Add **Pointer Events 3D** and connect its **pointer** output to the
+Renderer’s **pointers** array. Set **Pick ID** on each interactive Mesh
+Instance. The ID is an application value, so several meshes can share
+one action. **Object** identifies the individual mesh as its one-based
+runtime cell. Zero means no hit. A visible mesh with Pick ID zero still
+occludes meshes behind it.
+
+The **GPU** mode reads a pixel from the previous mesh pass on Metal or
+WebGPU. It follows vertex deformation, projection, depth and fragment
+discard. It samples before sprites and post-processing. Without the GPU
+buffer, picking uses undeformed geometry. For explicit CPU queries use
+**Mesh** for triangles, **Bounds** for oriented boxes, or **Collider**
+for linked **Collider 3D** boxes. Collider center and half extents are
+in local space before the instance scale and rotation. A zero half extent
+disables that collider.
+
+Connect the entered, exited, pressed, released, clicked or dragged Tick
+ports to actions. Bind **Hover**, **Enter**, **Exit**, **Press**, **Release**, **Click** or
+**Drag** as numeric signals. **Click** requires a press and release on
+the same mesh. Moving five stage pixels captures a drag and suppresses
+the click even if the pointer moves back. **Drag X/Y** are deltas.
+**Clicked ID** pulses for one step, while **Clicks** counts clicks.
+World coordinates, normal, UV and distance describe the current hit.
+
+Use **Pointer Ray** with stage X/Y and the renderer’s active camera to
+drive the origin and direction of **Raycast 3D**. Connect both nodes to
+the same renderer and send a Tick to **cast**. The nearest CPU hit is
+available until the next cast. An arbitrary world-space ray can also
+drive the cast directly.
+
+```blood
+let ray = heme.renderer_view(renderer.cell,w,h,frame).pointer_ray(w,h,x,y)
+let nearest = renderer.raycast(frame,ray,.Mesh)
+let pixel = pointer.hit(frame)
+let events = pointer.events(frame)
+```
+
+In a session, create the input with `heme.PointerEvents3D.new(renderer)`
+and assign actions with `mesh.set_pick_id(mut frame,id)`. A custom host can
+decode a pixel with `heme.gpu_hit`, call `pointer.feed` for each input
+transition and `pointer.publish` once per step. The session driver handles
+publication for registered pointers. The Metal host exposes `pickX:y:result:`
+and WebGPU exposes `await draw.pick(x,y)`. Both return world XYZ, the signed
+one-based cell (sign encodes normal Z), normal XY mapped to [0,1], then UV.
+
+A hemod can call the same functions via `frame.sdk.pick()`. For example,
+`let read = frame.sdk.pick().events` followed by `let event = read(pointer,frame)`
+returns a typed event with zero-based cell references and `heme.schema.ROOT`
+for a missing object. The [SDK table](src/picking_sdk.blood) includes
+ray construction, queries, collider setup, GPU decoding and pointer input.
 
 ### Render Settings
 
@@ -289,7 +355,9 @@ can crop a shared texture independently.
 Window nodes expose a bindable Boolean Fullscreen property. Native application
 windows enter or leave macOS fullscreen as it changes; green-button/Escape exits
 update the engine state. In the editor, embedded fullscreen fits the preview
-area without changing the editor window. Double-click a game canvas to request fullscreen in the browser.
+area without changing the editor window. Display and Scaled resolution also
+fit the available viewport, preserving aspect ratio. Fixed stays at authored
+size unless it needs to shrink or Fullscreen is enabled. Double-click a game canvas to request fullscreen in the browser.
 
 Inspector inputs use typed descriptors for numbers, vectors, positions, and colors.
 Size groups Width/Height on one row. Position groups X/Y with a Target selector.
@@ -375,7 +443,12 @@ members, while deleting a composite deletes its contents.
 
 ## Project folders and scenes
 
-Choose **File → Save** and give the new project folder a name. Open the
+Choose **File → Save** and give the new project folder a name. Saving
+a legacy folder upgrades it to format 2. Use **Save As** to keep the original
+for older editors. Both the editor and exporter reject projects written by
+a newer editor release.
+
+Open the
 folder or its `project.heme` manifest. Opening a legacy single-file project
 still works. Its first save prompts for a new folder and keeps the old file.
 
@@ -490,6 +563,9 @@ resource in **Text → Font**. New imports embed the original binary font in
 the shared project library and exported players. Check your font's embedding
 rights before distribution. Older baked atlases still work. Import the original
 file again and select the new resource to enable Unicode for those labels.
+
+Try [Type Specimen](<examples/13. Type Specimen>) for an embedded TrueType font,
+multiline Unicode text and interactive resizing.
 
 Core Text on macOS and FontFace with Canvas on the web shape Unicode strings.
 The engine caches alpha masks for complete lines by font, pixel size and text.
@@ -669,7 +745,7 @@ module versions on both tabs. Give each module a semantic `version` in
 
 Runtime-only modules can omit
 the optional UI registration and use the generic inspector. Modules must use Blood
-0.0.30 and the same HEME revision as the editor. Loaded libraries remain resident
+0.0.30 and compatible [native capabilities](modules/native-modules/README.md). Loaded libraries remain resident
 until the editor exits; unloading and hot replacement are not implemented.
 
 The portable WebAssembly entry exposes runtime schemas and behavior through a
@@ -955,7 +1031,23 @@ the queue automatically.
 
 The **Edit / Interact** switch above the workspace controls input independently
 of playback. Interact is the default and forwards input to the running scene.
-In Edit, select an authored node to see its handles together. Drag the white
+
+In **Edit**, click an object to select it and reveal its inspector. Each
+window has a searchable camera picker. **Scene Camera** follows the renderer.
+Pick an authored camera to look through it, or choose **Free Camera** to
+navigate independently. The free view starts from the current projection
+and remembers its position when you switch cameras. Interact always returns
+to the running scene. These choices stay out of the project and undo history.
+
+- In Free Camera, click and drag to look around. A click without movement
+  selects an object. Right-drag also looks around. Middle-drag pans.
+- Use **W/S** to move forward/back, **A/D** to strafe and **Q/E** to descend
+  or ascend. You can move while dragging or after releasing the mouse.
+  Looking or flying from an orthographic view switches the free camera
+  to perspective. Scroll or pinch to zoom around the pointer.
+- Choose **View → Viewport → Reset Edit View** to restore all stage views.
+
+Select an authored node to see its handles together. Drag the white
 center to move freely or an arrow to constrain movement. Red is X, green is Y,
 and blue is depth. The mint square scales uniformly. On sprites, corner grips
 also scale around the origin. The gold pivot handle changes the origin while
@@ -1089,8 +1181,9 @@ outside `~/.blood/toolchains/v0.0.30`. Native compilation still uses the host Cl
 macOS SDK. The cache lives in `~/Library/Caches/HEME/Blood`. Players ship
 without the compiler or the native editor cache.
 
-After enabling the module globally, test the example from the checkout.
-The CLI uses local sources for compilation.
+Examples 08 and 09 reference the optional module in this checkout. Build it
+with `./heme module contrib/blood-script` before testing. The CLI uses local
+sources for compilation.
 
 ```sh
 ./heme scripts 'examples/09. Inline Modules'
@@ -1392,7 +1485,7 @@ discards excess spawns at 65,536 live particles to bound allocations.
 
 ## Ion Wake
 
-Open [Ion Wake](<examples/13. Ion Wake/README.md>) in Interact mode and click
+Open [Ion Wake](<examples/G01. Ion Wake/README.md>) in Interact mode and click
 to launch. Move with WASD, aim with the mouse and hold left click to fire.
 Five gun kills charge a screen-clearing pulse on Space.
 This example combines Lua gameplay, a WGSL ripple shader, and Text nodes for
@@ -1400,9 +1493,9 @@ the HUD. It requires Metal or WebGPU.
 
 ## Last Fare
 
-[Last Fare](<examples/14. Last Fare/README.md>) is a three-crossing slot game
+[Last Fare](<examples/G02. Last Fare/README.md>) is a three-crossing slot game
 with a project-local Blood gameplay module. Build the module first with
-`./heme module "examples/14. Last Fare/game"`. The game uses the Audio module,
+`./heme module "examples/G02. Last Fare/game"`. The game uses the Audio module,
 a texture atlas and a WGSL vertex stage on Metal and WebGPU. Press Space to
 spin and 1–3 to hold up to two reels.
 

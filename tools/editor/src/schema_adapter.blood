@@ -4,7 +4,7 @@ pub fn node_from_schema(id: u64, description: heme.schema.Description, describe:
     let ports: Vec<Port> = []
     for port in description.ports {
         ports.push(Port { label: port.label.clone(),name: port.name.clone(), input: port.input, kind: port.kind.clone(), type_label: port.type_label.clone(), color: port.color,
-            cell: port.cell, surface: port.surface, many: port.many, exclusive: port.exclusive, invoke: port.invoke,
+            cell: port.cell, expose_unconnected: port.expose_unconnected, surface: port.surface, many: port.many, exclusive: port.exclusive, invoke: port.invoke,
             association: if port.association is .Some(policy) { .Some(Association { connect: policy.connect, disconnect: policy.disconnect }) } else { .None } })
     }
     Node { id, cell: description.cell, kind: description.kind.clone(), type_label: description.label.clone(), name: description.name.clone(),

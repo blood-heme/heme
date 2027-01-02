@@ -1,0 +1,79 @@
+namespace heme.editor
+
+// Splits are stored parent before child. Descending a branch needs one pass.
+pub fn first_leaf(s: State,area: u64) -> u64 {
+    let leaf = area
+    for split in s.docks.splits {
+        if split.parent == leaf { leaf = split.first }
+    }
+    leaf
+}
+
+pub fn valid_leaf(s: State,area: u64) -> bool {
+    let found = area < 4
+    for split in s.docks.splits {
+        if split.parent == area { return false }
+        if split.first == area || split.second == area { found = true }
+    }
+    found
+}
+
+priv fn unused_dock_id(s: State,start: u64) -> u64 {
+    let id = start
+    while (s.docks.splits.any { split => split.first == id || split.second == id }) { id += 1 }
+    id
+}
+
+pub fn split_panel(mut s: State,id: str,target: u64,edge: DockEdge) {
+    let leaf = first_leaf(s,target)
+    if !valid_leaf(s,leaf) || panel_index(s,id) == ROOT { return }
+    s.docks.maximized = ""
+    sync_docks(mut s)
+    // Do not create an empty sibling when splitting off the sole tab.
+    if edge == .Center || !(s.docks.tabs.any { tab => tab.area == leaf && tab.id != id }) {
+        move_panel(mut s,id,leaf,"")
+        return
+    }
+    let first = unused_dock_id(s,4)
+    let second = unused_dock_id(s,first+1)
+    let leading = edge == .Left || edge == .Top
+    let old = if leading { second } else { first }
+    let destination = if leading { first } else { second }
+    s.docks.splits.push(DockSplit { parent: leaf,first,second,vertical: edge == .Top || edge == .Bottom })
+    for tab in mut s.docks.tabs {
+        if tab.area == leaf { tab.area = old }
+    }
+    move_panel(mut s,id,destination,"")
+    if active_panel(s,old) == ROOT {
+        let available = area_tabs(s,old)
+        if !available.is_empty() {
+            let next = s.catalog.panels[available[0]].id.clone()
+            show_panel(mut s,next,true)
+        }
+    }
+}
+
+priv fn occupied_dock(s: State,area: u64) -> bool {
+    // Saved places for unloaded providers and hidden tabs must survive.
+    (s.docks.tabs.any { tab => tab.area == area }) || (s.docks.splits.any { split => split.parent == area })
+}
+
+pub fn prune_splits(mut s: State) {
+    // Work up from the leaves. Promote the surviving sibling in place,
+    // keeping its internal split direction, fraction and tab order.
+    let i = s.docks.splits.len()
+    while i > 0 {
+        i -= 1
+        let split = s.docks.splits[i]
+        let first = occupied_dock(s,split.first)
+        if first && occupied_dock(s,split.second) { continue }
+        let survivor = if first { split.first } else { split.second }
+        let _ = s.docks.splits.try_remove(i)
+        for tab in mut s.docks.tabs {
+            if tab.area == survivor { tab.area = split.parent }
+        }
+        for child in mut s.docks.splits {
+            if child.parent == survivor { child.parent = split.parent }
+        }
+    }
+}

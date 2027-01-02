@@ -51,7 +51,8 @@ pub fn parameter_control(s: State, selected: ResourceRef, target: ParameterTarge
     let bound = !label.is_empty()
     v.row("component-$key",ui.Box { gap: 4.0,align: .Center }) { mut v =>
         if width > 1 { v.text("axis",axis,st.muted) }
-        let spec = ui.FieldSpec { w: .Fill,h: .Fixed { pt: 26.0 },style: st.field }
+        let style = if bound { read_only_style(mut v,st,true) } else { st.field }
+        let spec = ui.FieldSpec { w: .Fill,h: .Fixed { pt: 26.0 },style }
         if bound {
             v.text_field("bound",target.name,ui.TextField { read_only: true,value: label.clone() },spec) { move _text => .Noop }
             v.on_input { move event =>
@@ -73,19 +74,20 @@ pub fn parameter_control(s: State, selected: ResourceRef, target: ParameterTarge
         v.on_click(.ParameterPicker(if expanded { .None } else { .Some(target.clone()) }))
         v.describe_click_label("Link ${target.name} $axis")
     }
-    if expanded {
-        v.col("sources-$key",ui.Box { gap: 3.0 }) { mut v =>
-            if bound { button(mut v,"unlink","Unlink",st.button,.LinkParameter { target: target.clone(),source: .None }) }
-            let index = 0u64
-            for node in s.nodes {
-                for field in node_fields(node) {
-                    if ((read_field(s,field) ?? continue).for_type(NUMBER_VALUE,s.catalog.types) ?? continue).number().is_none() { continue }
-                    index += 1
-                    v.button_box("source-$index",field_name(s,field),.Fill,.Fixed { pt: 26.0 },st.button,
-                        .LinkParameter { target: target.clone(),source: .Some(field) })
-                }
-            }
-            if index == 0 { v.text("empty","No numeric fields",st.muted) }
+}
+
+pub fn parameter_window(s: State,target: ParameterTarget,mut v: ui.View<Msg>,st: Styles) {
+    let rows: Vec<PickerRow> = []
+    for link in s.parameter_links {
+        if link.target == target {
+            rows.push(PickerRow { label: "Unlink",action: .LinkParameter { target: target.clone(),source: .None } })
         }
     }
+    for node in s.nodes {
+        for field in node_fields(node) {
+            if ((read_field(s,field) ?? continue).for_type(NUMBER_VALUE,s.catalog.types) ?? continue).number().is_none() { continue }
+            rows.push(PickerRow { label: field_name(s,field),action: .LinkParameter { target: target.clone(),source: .Some(field) } })
+        }
+    }
+    picker_window(s,"Link ${target.name}",rows,mut v,st)
 }

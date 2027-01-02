@@ -55,7 +55,7 @@ priv fn illuminate(lights: [runtime.Cell], n: types.Vector3, x: f64, y: f64, z: 
     color
 }
 
-pub fn software_objects(view: View3D, head: u64, width: u64, height: u64, clear: u32, mut frame: runtime.Frame) {
+pub fn software_objects(view: View3D,stage: StageView, head: u64, width: u64, height: u64, clear: u32, mut frame: runtime.Frame) {
     if width*height > frame.pixels.len() { return }
     let lights: Vec<runtime.Cell> = []
     let solids: Vec<(u64,runtime.Cell)> = []
@@ -68,6 +68,8 @@ pub fn software_objects(view: View3D, head: u64, width: u64, height: u64, clear:
     }
     if solids.is_empty() { return }
     let depth: Vec<f64> = Vec.filled(width*height,-1.0e30)
+    let orbit = stage.yaw != 0.0 || stage.pitch != 0.0
+    let rotation = stage.rotation()
     for solid in solids {
         let obj = solid.1
         let size = obj.numbers[3]
@@ -80,14 +82,16 @@ pub fn software_objects(view: View3D, head: u64, width: u64, height: u64, clear:
         let half_w = width.to_f64()*0.5
         let half_h = height.to_f64()*0.5
         let perspective = view.focal > 0.0
-        let cx = half_w+(obj.numbers[0]-view.x)*view.zoom
-        let cy = half_h+(obj.numbers[1]-view.y)*view.zoom
+        let original = types.Vector3 { x: obj.numbers[0],y: obj.numbers[1],z: obj.numbers[2] }
+        let center = if orbit { rotation.orbit(original,width.to_f64(),height.to_f64(),false) } else { original }
+        let cx = half_w+(center.x-view.x)*view.zoom
+        let cy = half_h+(center.y-view.y)*view.zoom
         let radius = size*1.4*view.zoom
         let left = if perspective { 0u64 } else { std.num.clamp(cx-radius,0.0,width.to_f64()).to_u64() }
         let right = if perspective { width } else { std.num.clamp(cx+radius+1.0,0.0,width.to_f64()).to_u64() }
         let top = if perspective { 0u64 } else { std.num.clamp(cy-radius,0.0,height.to_f64()).to_u64() }
         let bottom = if perspective { height } else { std.num.clamp(cy+radius+1.0,0.0,height.to_f64()).to_u64() }
-        let start = std.num.min(1.4,(view.z-obj.numbers[2])/size)
+        let start = std.num.min(1.4,(view.z-center.z)/size)
         if start < -1.4 { continue }
         for row in top..bottom {
             let py = row.to_f64()+0.5-half_h
@@ -99,20 +103,22 @@ pub fn software_objects(view: View3D, head: u64, width: u64, height: u64, clear:
                 let z = start
                 let step = 1.0/std.f64.sqrt(1.0+dx*dx+dy*dy)
                 for _step in 0..72 {
-                    let world = obj.numbers[2]+z*size
+                    let world = center.z+z*size
                     if z < -1.4 || world <= depth[index] { break }
                     let wx = view.x+(if perspective { dx*(view.z-world) } else { px/view.zoom })
                     let wy = view.y+(if perspective { dy*(view.z-world) } else { py/view.zoom })
-                    let x = (wx-obj.numbers[0])/size
-                    let y = (wy-obj.numbers[1])/size
-                    let d = f.distance(x,y,z)
+                    let x = (wx-center.x)/size
+                    let y = (wy-center.y)/size
+                    let q = types.Vector3 { x,y,z }
+                    if orbit { q = rotation.rotate(q,true) }
+                    let d = f.distance(q.x,q.y,q.z)
                     if d < 0.001 {
                         depth[index] = world
-                        let light = illuminate(lights, f.normal(x,y,z), wx, wy, world)
+                        let light = illuminate(lights, f.normal(q.x,q.y,q.z), original.x+q.x*size, original.y+q.y*size, original.z+q.z*size)
                         if texture is .Some(image) {
-                            let h = y*f.cp-z*f.sp
-                            let w = y*f.sp+z*f.cp
-                            let uv = mesh_uv(f.kind,x*f.cy-w*f.sy,h,x*f.sy+w*f.cy)
+                            let h = q.y*f.cp-q.z*f.sp
+                            let w = q.y*f.sp+q.z*f.cp
+                            let uv = mesh_uv(f.kind,q.x*f.cy-w*f.sy,h,q.x*f.sy+w*f.cy)
                             light = sample_color(frame.cells[image],frame.texels,uv,light)
                         }
                         let color = surface.shade(light)

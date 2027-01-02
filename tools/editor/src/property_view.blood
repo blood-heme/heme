@@ -1,5 +1,11 @@
 namespace heme.editor
 
+// The same style bundle reaches registered controls and automatic member editors.
+priv fn input_styles(mut v: ui.View<Msg>, st: Styles, field: heme.schema.Field) -> Styles {
+    if !field.read_only { return st }
+    Styles { field: read_only_style(mut v,st), ..st }
+}
+
 pub fn property_editor(s: State, node: Node, index: u64, mut v: ui.View<Msg>, st: Styles, width_hint: f32 = 0.0) {
     let property = node.properties[index]
     let whole = FieldRef { node: node.id, part: .Value(index) }
@@ -22,8 +28,11 @@ pub fn property_editor(s: State, node: Node, index: u64, mut v: ui.View<Msg>, st
             binding_handle(s,whole,mut v,st)
             inspection_view(s,inspect_probe(s,.Field(whole)),mut v,st)
         }
-        else if descriptor is .Some(info) { let draw = info.draw; draw(s, whole, mut v, st) }
-        else if !compound { draw_builtin_leaf(s, whole, mut v, st) }
+        else if !compound {
+            let control = input_styles(mut v,st,property.input.field)
+            if descriptor is .Some(info) { let draw = info.draw; draw(s, whole, mut v, control) }
+            else { draw_builtin_leaf(s, whole, mut v, control) }
+        }
         if property.input.inline_members || compound { draw_members(s, node, index, mut v, st, width_hint) }
     }
 }
@@ -38,7 +47,7 @@ priv fn draw_members(s: State, node: Node, index: u64, mut v: ui.View<Msg>, st: 
                     let field = input.members[member]
                     let span = std.num.min(columns, field.span)
                     let reference = FieldRef { node: node.id, part: .Member { property: index, member } }
-                    let available = if width_hint > 0.0 { width_hint } else { panel_sizes(s, v.width(), v.height()).inspector-18.0 }
+                    let available = if width_hint > 0.0 { width_hint } else { panel_width(s,"inspector",v.width(),v.height())-18.0 }
                     let width = (available-6.0*(columns-1).to_f32())*span.to_f32()/columns.to_f32()+6.0*(span-1).to_f32()
                     v.col("member-$member", ui.Box { w: .Fixed { pt: width }, gap: 3.0 }) { mut v =>
                         v.row("heading", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
@@ -48,8 +57,9 @@ priv fn draw_members(s: State, node: Node, index: u64, mut v: ui.View<Msg>, st: 
                             v.text("type", s.catalog.type_label(field.type_id), st.muted)
                         }
                         if !field.display.description.is_empty() { v.text("description",field.display.description,st.muted) }
-                        if field_editor(s,reference,field.type_id) is .Some(info) { let draw = info.draw; draw(s, reference, mut v, st) }
-                        else { draw_builtin_leaf(s, reference, mut v, st) }
+                        let control = input_styles(mut v,st,field)
+                        if field_editor(s,reference,field.type_id) is .Some(info) { let draw = info.draw; draw(s, reference, mut v, control) }
+                        else { draw_builtin_leaf(s, reference, mut v, control) }
                     }
 
                 }

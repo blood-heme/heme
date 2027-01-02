@@ -1,0 +1,99 @@
+namespace heme.editor
+
+// Hit-test the presented tab labels and split panes, including module UI.
+pub fn target_pane(scene: ui.Scene<Msg>,s: State,point: ui.canvas.Pt,mut drag: DockDrag) {
+    drag.area = ROOT
+    drag.edge = .Center
+    drag.zone = ui.Rect.zero()
+    drag.before = ""
+    for panel in s.catalog.panels {
+        let area = panel_area(s,panel.id)
+        let root = pane_id(s,area)
+        let rect = presented_rect(scene,root) ?? continue
+        if !contains(rect,point) { continue }
+        drag.area = area
+        let strip = root.child("tabs")
+        if point.y < rect.y+GRAPH_TAB_HEIGHT {
+            for i in area_tabs(s,area) {
+                let id = s.catalog.panels[i].id
+                let tab = presented_rect(scene,strip.child("tab-$id")) ?? continue
+                if point.x < tab.x+tab.w*0.5 { drag.before = id.clone(); break }
+            }
+            return
+        }
+        if area == panel_area(s,drag.id) && area_tabs(s,area).len() == 1 { return }
+        let x = (point.x-rect.x)/rect.w
+        let y = (point.y-rect.y-GRAPH_TAB_HEIGHT)/std.num.max(1.0f32,rect.h-GRAPH_TAB_HEIGHT)
+        let side = if rect.w >= 326.0 { std.num.min(x,1.0-x) } else { 1.0f32 }
+        let end = if rect.h >= 234.0 { std.num.min(y,1.0-y) } else { 1.0f32 }
+        if side < 0.25 && side < end {
+            drag.edge = if x < 0.5 { .Left } else { .Right }
+            drag.zone = ui.Rect { x: if x < 0.5 { rect.x } else { rect.x+rect.w*0.5 },w: rect.w*0.5,..rect }
+        } else if end < 0.25 {
+            drag.edge = if y < 0.5 { .Top } else { .Bottom }
+            drag.zone = ui.Rect { y: if y < 0.5 { rect.y } else { rect.y+rect.h*0.5 },h: rect.h*0.5,..rect }
+        }
+        return
+    }
+}
+
+pub fn toggle_panel(mut s: State,id: str) {
+    let visible = !panel_visible(s,id)
+    show_panel(mut s,id,visible)
+    if id == "resources" { s.resource_new = false }
+    if id == "inspector" && !visible {
+        s.picker_target = .None; s.parameter_picker = .None
+        s.value_popup = .None; s.binding_menu = .None
+        s.target_menu = .None; s.show_color = false
+    }
+}
+
+// Drop on a tab strip to insert, or anywhere in a pane to append.
+// Vacant areas retain an edge target even while their divider is hidden.
+priv fn locate_dock(s: State,point: ui.canvas.Pt,width: f32,height: f32) -> u64 {
+    let sizes = panel_sizes(s,width,height)
+    let x = point.x-4.0
+    let y = point.y-38.0
+    if x < 0.0 || y < 0.0 || x > width-8.0 || y > sizes.body { return ROOT }
+    let bottom = if sizes.graph > 0.0 { sizes.preview } else { sizes.body-54.0 }
+    let area = if x < std.num.max(sizes.scene,40.0f32) { 0u64 }
+        else if x >= width-8.0-std.num.max(sizes.inspector,40.0f32) { 1u64 }
+        else if y >= std.num.max(40.0f32,bottom) { 3u64 } else { 2u64 }
+    area
+}
+
+pub fn dock_input(mut s: State,id: str,move event: ui.InputEvent,width: f32,height: f32) {
+    let point = ui.canvas.Pt.new(event.rect.x+event.x,event.rect.y+event.y)
+    match event.kind {
+        .Down { button: .Left,clicks } => {
+            if clicks >= 2 {
+                s.dock_drag = .None
+                if s.docks.maximized == id { s.docks.maximized = "" }
+                else { show_panel(mut s,id,true); s.docks.maximized = id.clone() }
+                sync_docks(mut s)
+            } else { s.dock_drag = .Some(DockDrag { id: id.clone(),origin: point,pointer: point }) }
+        },
+        .Move | .Up { button: .Left } => {
+            let .Some(drag) = s.dock_drag.clone() else { return }
+            if s.docks.maximized == "" && (std.f32.abs(point.x-drag.origin.x) > 4.0 || std.f32.abs(point.y-drag.origin.y) > 4.0) {
+                drag.moving = true
+                drag.pointer = point
+                let outer = locate_dock(s,point,width,height)
+                if drag.area == ROOT || (outer != ROOT && active_panel(s,outer) == ROOT && drag.area != outer) {
+                    drag.area = first_leaf(s,outer)
+                    drag.edge = .Center
+                    drag.before = ""
+                }
+            }
+            if event.kind is .Move { s.dock_drag = .Some(move drag); return }
+            s.dock_drag = .None
+            if drag.moving {
+                if drag.edge == .Center { move_panel(mut s,drag.id,drag.area,drag.before) }
+                else { split_panel(mut s,drag.id,drag.area,drag.edge) }
+            }
+            else if s.docks.maximized == "" { show_panel(mut s,drag.id,true) }
+        },
+        .Cancel => { s.dock_drag = .None },
+        _ => ()
+    }
+}

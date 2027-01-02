@@ -1,46 +1,100 @@
 namespace heme.editor
 
-pub fn dock_tab(mut v: ui.View<Msg>, key: str, label: str, active: bool, width: f32, move msg: Msg) {
+// Let Blood measure the actual label. Only constrain it when the strip is crowded.
+priv fn tab_face(mut v: ui.View<Msg>, key: str, label: str, active: bool, cap: f32, insert: bool) {
     let theme = ui.Theme.dark()
-    let tab = v.style(ui.Style { bg: .Some(if active { theme.surface } else { ink(0x101013) }),hover_bg: .Some(ink(0x242429)) })
-    let text = v.style(ui.Style { font: ui.Font.sized(13.0,ui.FACE_MEDIUM),color: .Some(if active { theme.text } else { theme.muted }) })
-    let stripe = v.style(ui.Style { bg: .Some(if active { ink(0xf34b50) } else { ink(0x101013) }) })
-    v.col(key,ui.Box { w: .Fixed { pt: width },h: .Fixed { pt: 36.0 },style: tab }) { mut v =>
-        v.rect("indicator",ui.Box { w: .Fill,h: .Fixed { pt: 2.0 },style: stripe })
-        v.row("body",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { mut v =>
+    let background = v.style(ui.Style { bg: .Some(if active { ink(0x252529) } else { ink(0x141417) }),hover_bg: .Some(ink(0x303036)),clip_children: true })
+    let text = v.style(ui.Style { font: ui.Font.sized(12.0,ui.FACE_MEDIUM),color: .Some(if active { theme.text } else { theme.muted }) })
+    let stripe = v.style(ui.Style { bg: .Some(if insert { ink(0xffc479) } else if active { ink(0xef5358) } else { ink(0x141417) }) })
+    v.col(key,ui.Box { w: .Hug,min_w: std.num.min(50.0f32,cap),max_w: cap,h: .Fixed { pt: GRAPH_TAB_HEIGHT },style: background }) { mut v =>
+        v.rect("line",ui.Box { w: .Fill,h: .Fixed { pt: 2.0 },style: stripe })
+        v.row("title",ui.Box { w: .Hug,h: .Fill,pad: ui.Insets.xy(9.0,0.0),align: .Center,justify: .Center }) { mut v =>
             v.text("label",label,text)
         }
     }
+}
+
+pub fn dock_tab(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
+    tab_face(mut v,key,label,active,200.0,false)
     v.on_click(move msg)
     v.describe_click_label(label)
 }
 
-pub fn dock_tabs(s: State, width: f32, mut v: ui.View<Msg>, st: Styles) {
-    v.row("graph-tabs",ui.Box { h: .Fixed { pt: GRAPH_TAB_HEIGHT },align: .Center,style: st.base }) { mut v =>
-        dock_tab(mut v,"toggle","Graph",s.graph_view,78.0,.ToggleGraph)
-        dock_tab(mut v,"resources","Resources",s.resource_tab,102.0,.ResourceTab(!s.resource_tab))
-        dock_tab(mut v,"activity","Activity",s.monitor.activity,84.0,.ActivityTab)
-        v.spacer("space",.Fill,.Fixed { pt: 1.0 })
-        if s.resource_tab && wide_actions(s,width) {
-            for i in 0..s.catalog.resources.len() {
-                let descriptor = s.catalog.resources[i]
-                if descriptor.id == heme.script.LIBRARY {
-                    for j in 0..s.catalog.nodes.len() {
-                        let lang = s.catalog.nodes[j].script ?? continue
-                        let msg = Msg.ResourceEvent { reference: ResourceRef { catalog: i,key: j },name: "create",data: text_value("") }
-                        action_button(mut v,"script-$j","+ ${lang.label}",.Secondary,move msg)
+pub fn dock_view(s: State,area: u64,width: f32,height: f32,mut v: ui.View<Msg>,st: Styles) {
+    let tabs = area_tabs(s,area)
+    let current = active_panel(s,area)
+    let target = s.dock_drag is .Some(d) && d.moving && d.area == area
+    let frame = v.style(ui.Style { clip_children: true, bg: .Some(ink(0x101013)), border_w: if target { 2.0 } else { 0.0 },border: .Some(ink(0xf87171)) })
+    v.col("area-$area",ui.Box { w: .Fixed { pt: width },h: .Fixed { pt: height },style: frame,gap: 0.0 }) { mut v =>
+        v.row("tabs",ui.Box { h: .Fixed { pt: GRAPH_TAB_HEIGHT },align: .Center,style: st.base }) { mut v =>
+            let cap = width/std.num.max(1u64,tabs.len()).to_f32()
+            for i in tabs {
+                let panel = s.catalog.panels[i]
+                let id = panel.id.clone()
+                let active = current == i
+                let insert = s.dock_drag is .Some(drag) && drag.moving && drag.area == area && drag.before == id
+                tab_face(mut v,"tab-$id",panel.label,active,cap,insert)
+                let w = v.width()
+                let h = v.height()
+                v.on_click(.TogglePanel(id.clone()))
+                v.describe_click_label(panel.label)
+                v.on_input { move event =>
+                    match event.kind {
+                        .Down { button: .Left,.. } => .Send(.DockInput { id: id.clone(),event: move event,width: w,height: h }),
+                        .Move | .Up { button: .Left } | .Cancel => .Send(.DockInput { id: id.clone(),event: move event,width: w,height: h }),
+                        _ => .Pass
                     }
-                } else if descriptor.create.is_some() {
-                    action_button(mut v,"create-$i","+ ${descriptor.label}",.Secondary,.CreateResource(i))
-                    v.spacer("gap-$i",.Fixed { pt: 5.0 },.Fixed { pt: 1.0 })
                 }
             }
+            v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+        }
+        if current != ROOT {
+            let draw_panel = s.catalog.panels[current].draw
+            draw_panel(s,mut v,st,width,height-GRAPH_TAB_HEIGHT)
         }
     }
 }
 
-pub fn wide_actions(s: State, width: f32) -> bool {
-    let count = s.catalog.resources.len()
-    for node in s.catalog.nodes { if node.script.is_some() { count += 1 } }
-    width >= 274.0+count.to_f32()*100.0
+// Keep empty destinations visible during drag without moving the source tab.
+pub fn dock_overlay(s: State,drag: DockDrag,mut v: ui.View<Msg>,st: Styles) {
+    let i = panel_index(s,drag.id)
+    if i == ROOT { return }
+    let width = v.width()
+    let height = v.height()
+    let sizes = panel_sizes(s,width,height)
+    let middle = 4.0+(if sizes.scene > 0.0 { sizes.scene+6.0 } else { 0.0 })
+    let overlay = v.style(ui.Style { overlay: true,blocks_input: false })
+    for area in 0..4 {
+        if active_panel(s,area) != ROOT { continue }
+        let x = match area { 0 => 4.0f32, 1 => width-44.0, _ => middle }
+        let y = if area == 3 { 38.0+sizes.body-54.0 } else { 38.0f32 }
+        let w = if area < 2 { 40.0f32 } else { sizes.center }
+        let h = if area < 2 { sizes.body } else if area == 3 { 54.0f32 } else { 40.0f32 }
+        let bg = v.style(ui.Style { bg: .Some(if drag.area == area { ink(0x733037) } else { ink(0x303038) }),radius: 5.0 })
+        v.col("drop-$area",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets { left: x,top: y },style: overlay }) { mut v =>
+            v.row("zone",ui.Box { w: .Fixed { pt: w },h: .Fixed { pt: h },style: bg,align: .Center,justify: .Center }) { mut v =>
+                v.text("plus","+",st.text)
+            }
+        }
+    }
+    if drag.edge != .Center {
+        let zone = drag.zone
+        let fill = v.style(ui.Style { bg: .Some(ink(0xf87171).with_alpha(0.16)),border: .Some(ink(0xf87171)),border_w: 1.5,radius: 5.0 })
+        v.col("split-preview",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets { left: zone.x,top: zone.y },style: overlay }) { mut v =>
+            v.rect("zone",ui.Box { w: .Fixed { pt: zone.w },h: .Fixed { pt: zone.h },style: fill })
+        }
+    }
+    let left = std.num.clamp(drag.pointer.x+14.0,0.0f32,width-155.0)
+    let top = std.num.clamp(drag.pointer.y+12.0,0.0f32,height-34.0)
+    let badge = v.style(ui.Style { bg: .Some(ink(0x27272e)),border: .Some(ink(0xf87171)),border_w: 1.0,radius: 6.0,pad: ui.Insets.xy(8.0,5.0) })
+    v.col("drag-tab",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets { left,top },style: overlay }) { mut v =>
+        v.row("badge",ui.Box { w: .Fixed { pt: 148.0 },h: .Fixed { pt: 30.0 },style: badge }) { mut v =>
+            let name = compact_inspection(s.catalog.panels[i].label,11)
+            let dest = match drag.edge {
+                .Left => "Left", .Right => "Right", .Top => "Above", .Bottom => "Below",
+                .Center => if drag.area == ROOT { "Cancel" } else { "Tab" }
+            }
+            v.text("title","$name → $dest",st.text)
+        }
+    }
 }

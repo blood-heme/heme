@@ -1,0 +1,163 @@
+namespace heme.editor
+
+@derive(Eq,std.Json)
+pub struct DockTab { pub id: str, pub area: u64, pub active: bool }
+
+@derive(Copy,Eq,std.Json)
+pub struct DockSplit {
+    pub parent: u64
+    pub first: u64
+    pub second: u64
+    pub vertical: bool
+    pub fraction: u64 = 500
+}
+
+@derive(Copy,Eq)
+pub enum DockEdge { Center, Left, Right, Top, Bottom }
+
+@derive(Eq)
+pub struct DockLayout { pub splits: Vec<DockSplit> = [], pub tabs: Vec<DockTab> = [], pub maximized: str = "" }
+
+pub struct DockDrag {
+    pub id: str
+    pub origin: ui.canvas.Pt
+    pub pointer: ui.canvas.Pt
+    pub moving: bool = false
+    pub area: u64 = ROOT
+    pub before: str = ""
+    pub edge: DockEdge = .Center
+    pub zone: ui.Rect = ui.Rect.zero()
+}
+
+pub fn panel_index(s: State, id: str) -> u64 {
+    for i in 0..s.catalog.panels.len() { if s.catalog.panels[i].id == id { return i } }
+    ROOT
+}
+
+priv fn default_area(area: DockArea) -> u64 {
+    match area { .Left => 0, .Right => 1, .Center => 2, .Bottom => 3 }
+}
+
+pub fn panel_area(s: State, id: str) -> u64 {
+    if s.docks.maximized == id { return 2 }
+    for tab in s.docks.tabs { if tab.id == id { return tab.area } }
+    let index = panel_index(s,id)
+    if index == ROOT { return ROOT }
+    first_leaf(s,default_area(s.catalog.panels[index].area))
+}
+
+pub fn panel_visible(s: State, id: str) -> bool {
+    if s.docks.maximized != "" { return s.docks.maximized == id }
+    let index = panel_index(s,id)
+    if index == ROOT { return false }
+    for tab in s.docks.tabs {
+        if tab.id != id { continue }
+        if tab.active { return true }
+        // Keep a disabled module's place without hiding its entire dock.
+        for selected in s.docks.tabs {
+            if selected.area != tab.area || !selected.active { continue }
+            if panel_index(s,selected.id) != ROOT { return false }
+            let available = area_tabs(s,tab.area)
+            return !available.is_empty() && available[0] == index
+        }
+        return false
+    }
+    let initially_open = s.catalog.panels[index].initially_open ?? return false
+    initially_open(s)
+}
+
+pub fn area_tabs(s: State, area: u64) -> Vec<u64> {
+    let result: Vec<u64> = []
+    if s.docks.maximized != "" {
+        let i = panel_index(s,s.docks.maximized)
+        if area == 2 && i != ROOT { result.push(i) }
+        return result
+    }
+    if dock_split(s,area) is .Some(split) {
+        let items = area_tabs(s,split.first)
+        for index in area_tabs(s,split.second) { items.push(index) }
+        return items
+    }
+    for tab in s.docks.tabs {
+        if tab.area != area { continue }
+        let i = panel_index(s,tab.id)
+        if i != ROOT { result.push(i) }
+    }
+    for i in 0..s.catalog.panels.len() {
+        let panel = s.catalog.panels[i]
+        if !(s.docks.tabs.any { t => t.id == panel.id }) && first_leaf(s,default_area(panel.area)) == area { result.push(i) }
+    }
+    result
+}
+
+pub fn active_panel(s: State, area: u64) -> u64 {
+    for i in area_tabs(s,area) { if panel_visible(s,s.catalog.panels[i].id) { return i } }
+    ROOT
+}
+
+pub fn sync_docks(mut s: State) {
+    if panel_index(s,s.docks.maximized) == ROOT { s.docks.maximized = "" }
+    for panel in s.catalog.panels {
+        if (s.docks.tabs.any { t => t.id == panel.id }) { continue }
+        let area = first_leaf(s,default_area(panel.area))
+        let active = panel_visible(s,panel.id) && !(s.docks.tabs.any { t => t.area == area && t.active })
+        s.docks.tabs.push(DockTab { id: panel.id.clone(),area,active })
+    }
+    s.show_scene = panel_visible(s,"scene")
+    s.show_inspector = panel_visible(s,"inspector")
+    s.graph_view = panel_visible(s,"graph")
+    s.resource_tab = panel_visible(s,"resources")
+    s.monitor.activity = panel_visible(s,"activity")
+    if !panel_visible(s,"viewport") { s.preview_keys = false }
+}
+
+pub fn show_panel(mut s: State, id: str, visible: bool) {
+    if panel_index(s,id) == ROOT { return }
+    s.docks.maximized = ""
+    sync_docks(mut s)
+    let area = panel_area(s,id)
+    for tab in mut s.docks.tabs {
+        if tab.id == id { tab.active = visible }
+        else if visible && tab.area == area { tab.active = false }
+    }
+    sync_docks(mut s)
+}
+
+pub fn move_panel(mut s: State, id: str, area: u64, before: str) {
+    if !valid_leaf(s,area) || panel_index(s,id) == ROOT || before == id { return }
+    sync_docks(mut s)
+    let source = panel_area(s,id)
+    let tabs: Vec<DockTab> = []
+    let inserted = false
+    for tab in s.docks.tabs {
+        if tab.id == id { continue }
+        if tab.area == area && tab.id == before {
+            tabs.push(DockTab { id: id.clone(),area,active: true })
+            inserted = true
+        }
+        tabs.push(DockTab { id: tab.id.clone(), area: tab.area, active: tab.area != area && tab.active })
+    }
+    if !inserted { tabs.push(DockTab { id: id.clone(),area,active: true }) }
+    s.docks.tabs = move tabs
+    if source != area && active_panel(s,source) == ROOT {
+        let available = area_tabs(s,source)
+        if !available.is_empty() {
+            let next = s.catalog.panels[available[0]].id.clone()
+            show_panel(mut s,next,true)
+        }
+    }
+    prune_splits(mut s)
+    sync_docks(mut s)
+}
+
+pub fn reset_layout(mut s: State) {
+    s.panels = Panels {}
+    s.docks = DockLayout {}
+    s.show_scene = true
+    s.show_inspector = true
+    s.graph_view = true
+    s.resource_tab = false
+    s.monitor.activity = false
+    s.dock_drag = .None
+    sync_docks(mut s)
+}

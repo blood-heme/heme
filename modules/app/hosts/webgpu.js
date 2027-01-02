@@ -1,8 +1,9 @@
 // GPU scene and sprite draws. The storage buffers match src/runtime/draw_list.blood.
-async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') {
+async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque', {displayResolution = false, onFrame} = {}) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) return null;
-  const device = await adapter.requestDevice();
+  const timing = adapter.features?.has('timestamp-query');
+  const device = await adapter.requestDevice(timing ? {requiredFeatures:['timestamp-query']} : {});
   const format = navigator.gpu.getPreferredCanvasFormat();
   const baseSource = `
     @group(0) @binding(0) var<storage, read> words: array<u32>;
@@ -48,6 +49,14 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
     fn center3(b: u32) -> vec3f { return vec3f(origin(b),param(b+2u)); }
     // Private state belongs to a single fragment invocation.
     var<private> hemeDraw: u32;
+    fn sampleSize(slot: u32) -> vec2f {
+      if (slot == 0u && words[hemeDraw+10u] < 4u && words[hemeDraw+4u] == 0u) {
+        return vec2f(textureDimensions(previous));
+      }
+      let image = samplerImage(hemeDraw, slot);
+      if (image == 0u) { return vec2f(0.0); }
+      return vec2f(f32(words[image]),f32(words[image+1u]));
+    }
     fn sampleSlot(slot: u32, coord: vec2f) -> vec4f {
       if (slot == 0u && words[hemeDraw+10u] < 4u && words[hemeDraw+4u] == 0u) {
         let size = textureDimensions(previous);
@@ -147,7 +156,12 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       // PROJECT_CALLS
       return MeshOut(clip,b,geo.uv,world,rotateMesh(geo.n,b));
     }
-    @fragment fn meshFS(in: MeshOut) -> @location(0) vec4f {
+    struct PickOut {
+      @location(0) color: vec4f,
+      @location(1) point: vec4f,
+      @location(2) detail: vec4u,
+    }
+    fn shadeMesh(in: MeshOut) -> PickOut {
       let b = in.base;
       let plane = cross(dpdx(in.world),dpdy(in.world));
       var n = normalize(in.normal);
@@ -169,8 +183,12 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       if (samplerImage(b,0u)!=0u) { color *= sampleSlot(0u,in.uv); }
       let shaded = paint(color,b,words[b+8u]&255u,in.uv);
       if (shaded.a<=0.0) { discard; }
-      return shaded;
+      let id = f32(words[b+8u] >> 8u);
+      let detail = vec4u(round(saturate(vec4f(n.xy*0.5+0.5,in.uv))*65535.0));
+      return PickOut(shaded,vec4f(in.world,select(id,-id,n.z<0.0)),detail);
     }
+    @fragment fn meshFS(in: MeshOut) -> @location(0) vec4f { return shadeMesh(in).color; }
+    @fragment fn pickFS(in: MeshOut) -> PickOut { return shadeMesh(in); }
     @vertex fn vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Vertex {
       let b = 4u + i*12u;
       let corner = vec2f(f32(v & 1u), f32(v >> 1u));
@@ -185,16 +203,17 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       if (words[b+10u] < 4u && words[b+4u] == 0u) {
         let xy = vec2u(in.position.xy);
         var c = textureLoad(previous,xy,0);
-        if (textureDimensions(previous).x > words[0]) {
+        // Only the first post pass resolves a supersampled scene.
+        if (words[b+3u] == 2u && (b == 4u || words[b - 8u] != 0u || words[b - 2u] >= 4u)) {
           let a = xy*2u;
           c = (textureLoad(previous,a,0)+textureLoad(previous,a+vec2u(1u,0u),0)
              + textureLoad(previous,a+vec2u(0u,1u),0)+textureLoad(previous,a+vec2u(1u,1u),0))*0.25;
         }
-        return paint(straight(c),b,words[b+10u],in.position.xy/extent(b));
+        return paint(straight(c),b,words[b+10u],in.local);
       }
       let last = 4u + (words[3] - 1u)*12u;
       let scale = select(1.0,f32(words[last+3u]),words[last+10u]<4u && words[last+4u]==0u && words[last+7u]>0u);
-      let pixel = in.position.xy / scale;
+      let pixel = origin(b)+in.local*extent(b)*bitcast<f32>(words[b+2u]);
       let uv = floor(select((pixel-origin(b))/bitcast<f32>(words[b+2u]),in.local*extent(b),(words[b+11u]&0x40000000u)!=0u));
       if (any(uv < vec2f(0.0)) || any(uv >= extent(b))) { discard; }
       if ((words[b+11u]&0x20000000u)!=0u) {
@@ -202,7 +221,8 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
         let m = table - 8u;
         let span = vec2f(f32(words[m]),f32(words[m+1u]));
         let tile = vec2f(param(m+2u),param(m+3u));
-        let local = uv+0.5;
+        // Preserve subpixel UVs for procedural materials on high-DPI displays.
+        let local = select(uv+0.5,in.local*extent(b),(words[b+11u]&0x40000000u)!=0u);
         let st = select(local/extent(b),fract(local/max(tile,vec2f(1.0))),tile>vec2f(0.0));
         hemeObjectCoord = (local+vec2f(f32(words[m+4u]),f32(words[m+5u])))/vec2f(f32(words[m+6u]),f32(words[m+7u]));
         var ink = vec4f(1.0);
@@ -232,7 +252,7 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       let offset = select(words[b+3u],words[image+2u],image != 0u);
       let at = offset + (words[b+6u]+u32(uv.y))*stride + words[b+5u]+u32(uv.x);
       let color = unpack4x8unorm(texels[at]);
-      return paint(color,b,words[b+10u],(uv+0.5)/extent(b));
+      return paint(color,b,words[b+10u],select((uv+0.5)/extent(b),in.local,(words[b+11u]&0x40000000u)!=0u));
     }
   `;
   const bindings = device.createBindGroupLayout({entries: [
@@ -241,17 +261,17 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
     {binding:2,visibility:GPUShaderStage.FRAGMENT,texture:{}}
   ]});
   const layout = device.createPipelineLayout({bindGroupLayouts:[bindings]});
-  const descriptor = (module, mesh = false) => ({
+  const descriptor = (module, mesh = false, picking = false) => ({
     layout, vertex: { module, entryPoint: mesh ? 'meshVS' : 'vertex' },
-    fragment: { module, entryPoint: mesh ? 'meshFS' : 'fragment', targets: [{ format, blend: {
+    fragment: { module, entryPoint: picking ? 'pickFS' : mesh ? 'meshFS' : 'fragment', targets: [{ format, blend: {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
-    } }] }, primitive: { topology: mesh ? 'triangle-list' : 'triangle-strip' },
+    } }, ...(picking ? [{format:'rgba32float'},{format:'rgba16uint'}] : [])] }, primitive: { topology: mesh ? 'triangle-list' : 'triangle-strip' },
     depthStencil: mesh ? {format:'depth32float', depthWriteEnabled:true, depthCompare:'less'} : undefined
   });
   const builtinModule = device.createShaderModule({code:baseSource});
   const builtin = await device.createRenderPipelineAsync(descriptor(builtinModule));
-  let activeModule = builtinModule, pipeline = builtin, meshPipeline, depth, lastKey = '';
+  let activeModule = builtinModule, pipeline = builtin, meshPipeline, pickPipeline, points, details, readback, depth, lastKey = '';
   // Six vertices per quad. Pyramids and end caps collapse the fourth corner.
   const vertexCounts = {4:32*16*6,5:36,6:8*12,7:4*12,8:32*16*6,11:40*18};
   const storage = size => device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -275,6 +295,14 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
   context.configure({ device, format, alphaMode });
   device.lost.then(info => fallback(info.message));
   device.addEventListener('uncapturederror', event => fallback(event.error.message));
+  let observer, box, disposed = false, ratio = displayResolution ? 1 : 0;
+  let stats, clock, queries, resolve, times, reading = false;
+  function observeSize() {
+    box = canvas.getBoundingClientRect();
+    observer = new ResizeObserver(([entry]) => { box = entry.contentRect; });
+    observer.observe(canvas);
+  }
+  if (displayResolution) observeSize();
   // Players upload once. Editors can replace the atlas after resource edits.
   let store, destination;
   const draw = (words, pixels, output = null, offset = 0) => {
@@ -333,7 +361,7 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
     if (key !== lastKey) {
       activeModule = key ? device.createShaderModule({code: hemeShaderSource(baseSource,shaders)}) : builtinModule;
       pipeline = key ? device.createRenderPipeline(descriptor(activeModule)) : builtin;
-      meshPipeline = null;
+      meshPipeline = pickPipeline = null;
       lastKey = key;
     }
     if (length*4 > commands.size) {
@@ -346,27 +374,68 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
     let objects = 0, scene = count;
     while (objects < count && words[14+objects*12] >= 4) objects++;
     while (scene > objects && !words[8+(scene-1)*12] && words[11+(scene-1)*12]) scene--;
+    let picking = false;
+    if (!output) {
+      for (let j=0; j<objects; ++j) {
+        if (vertexCounts[words[14+j*12]] && (words[12+j*12]>>>8)) picking=true;
+      }
+      draw.pickScale=0;
+    }
     const factor = scene < count ? words[7+scene*12] : 1;
+    // Scene coordinates and offscreen render textures stay in project units.
+    // Resize the display pass and its attachments together, without remounting.
+    let rasterWidth = words[0], rasterHeight = words[1];
+    if (!output && ratio && box?.width && box.height) {
+      const density = ratio * Math.min(box.width / words[0],box.height / words[1]) * devicePixelRatio;
+      const limit = Math.floor(device.limits.maxTextureDimension2D / factor);
+      const scale = Math.min(density,limit / Math.max(words[0],words[1]));
+      rasterWidth = Math.max(1,Math.round(words[0]*scale));
+      rasterHeight = Math.max(1,Math.round(words[1]*scale));
+      if (canvas.width !== rasterWidth) canvas.width = rasterWidth;
+      if (canvas.height !== rasterHeight) canvas.height = rasterHeight;
+    }
+    const measure = !output && stats && timing && !reading;
+    if (measure && !queries) {
+      queries = device.createQuerySet({type:'timestamp',count:2});
+      resolve = device.createBuffer({size:16,usage:GPUBufferUsage.QUERY_RESOLVE|GPUBufferUsage.COPY_SRC});
+      times = device.createBuffer({size:16,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+    }
     let input = dummy;
     for (let step = 0; step <= count-scene; ++step) {
       const scale = step ? 1 : factor;
       const view = step === count-scene ? (output ?? context.getCurrentTexture()).createView()
-        : surface(scale > 1 ? 3 : 1+step%2, words[0]*scale, words[1]*scale).createView();
+        : surface(scale > 1 ? 3 : 1+step%2, rasterWidth*scale, rasterHeight*scale).createView();
       const attachment = {
         view, loadOp: 'clear', storeOp: 'store',
         clearValue: step ? [0,0,0,0] : [(clear&255)*alpha/255, ((clear>>>8)&255)*alpha/255, ((clear>>>16)&255)*alpha/255, alpha]
       };
       if (!step && objects) {
         meshPipeline ??= device.createRenderPipeline(descriptor(activeModule,true));
-        const width = words[0]*scale, height = words[1]*scale;
+        const width = rasterWidth*scale, height = rasterHeight*scale;
         if (depth?.width!==width || depth?.height!==height) {
           depth?.destroy();
           depth = device.createTexture({size:[width,height],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT});
         }
-        const solids = encoder.beginRenderPass({colorAttachments:[attachment], depthStencilAttachment:{
+        const targets = [attachment];
+        if (picking) {
+          pickPipeline ??= device.createRenderPipeline(descriptor(activeModule,true,true));
+          if (points?.width!==width || points?.height!==height) {
+            points?.destroy(); details?.destroy();
+            const make = format => device.createTexture({size:[width,height],format,
+              usage:GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
+            points=make('rgba32float'); details=make('rgba16uint');
+          }
+          for (const texture of [points,details]) targets.push({view:texture.createView(),
+            loadOp:'clear',clearValue:[0,0,0,0],storeOp:'store'});
+          draw.pickScale=width/words[0];
+          draw.pickScaleY=height/words[1];
+        }
+        const solids = encoder.beginRenderPass({colorAttachments:targets,
+          timestampWrites:measure ? {querySet:queries,beginningOfPassWriteIndex:0,
+            endOfPassWriteIndex:objects===count ? 1 : undefined} : undefined, depthStencilAttachment:{
           view:depth.createView(),depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'discard'
         }});
-        solids.setPipeline(meshPipeline);
+        solids.setPipeline(picking ? pickPipeline : meshPipeline);
         solids.setBindGroup(0,group);
         for (let j=0; j<objects; ++j) {
           const vertices = vertexCounts[words[14+j*12]];
@@ -376,7 +445,10 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
         attachment.loadOp = 'load';
         if (scene===objects) { input=view; continue; }
       }
-      const pass = encoder.beginRenderPass({colorAttachments:[attachment]});
+      const first = !step && !objects, last = step===count-scene;
+      const pass = encoder.beginRenderPass({colorAttachments:[attachment],
+        timestampWrites:measure && (first || last) ? {querySet:queries,
+          beginningOfPassWriteIndex:first ? 0 : undefined,endOfPassWriteIndex:last ? 1 : undefined} : undefined});
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, step ? bind(input) : group);
       if (step) pass.draw(4,1,0,scene+step-1);
@@ -411,9 +483,75 @@ async function webGPU(canvas, capacity, pixels, fallback, alphaMode = 'opaque') 
       pass.dispatchWorkgroups(Math.ceil(words[0]/8),Math.ceil(words[1]/8));
       pass.end();
     }
+    if (measure) {
+      encoder.resolveQuerySet(queries,0,2,resolve,0);
+      encoder.copyBufferToBuffer(resolve,0,times,0,16);
+    }
     device.queue.submit([encoder.finish()]);
+    if ((stats || onFrame) && !output) {
+      if (stats && (rasterWidth!==stats[3] || rasterHeight!==stats[4])) {
+        stats.fill(0);
+        stats[3]=rasterWidth; stats[4]=rasterHeight;
+        clock = {frames:0,total:0,samples:0};
+      }
+      const sample = clock;
+      if (measure) {
+        reading = true;
+        times.mapAsync(GPUMapMode.READ).then(() => {
+          const [a,b] = new BigUint64Array(times.getMappedRange());
+          times.unmap();
+          if (b>a) { sample.total+=Number(b-a)/1e6; sample.samples++; }
+        },()=>{}).finally(()=>{reading=false});
+      }
+      device.queue.onSubmittedWorkDone().then(() => {
+        if (disposed) return;
+        const now = performance.now();
+        onFrame?.(now,rasterWidth,rasterHeight);
+        if (!stats || clock!==sample) return;
+        if (sample.start===undefined || now-sample.last>1500) {
+          sample.start=now; sample.frames=sample.total=sample.samples=0;
+        } else sample.frames++;
+        sample.last=now;
+        const elapsed=now-sample.start;
+        if (elapsed>=1000) {
+          stats[0]=sample.frames*1000/elapsed;
+          stats[1]=elapsed/sample.frames;
+          stats[2]=sample.samples ? sample.total/sample.samples : 0;
+          sample.start=now; sample.frames=sample.total=sample.samples=0;
+        }
+      }, () => {}); // Device loss is handled by the fallback above.
+    }
   };
-  draw.dispose = () => { context.unconfigure(); device.destroy(); };
+  draw.configure = (scale,metrics) => {
+    ratio = scale || (displayResolution ? 1 : 0);
+    if (ratio && !observer) observeSize();
+    if (!ratio && observer) {
+      observer.disconnect(); observer=box=null;
+      canvas.width=draw.logicalWidth; canvas.height=draw.logicalHeight;
+    }
+    if (stats!==metrics) {
+      stats=metrics;
+      clock={frames:0,total:0,samples:0};
+      stats?.fill(0);
+    }
+  };
+  draw.logicalWidth=canvas.width; draw.logicalHeight=canvas.height;
+  draw.pick = async (x,y) => {
+    const scale=draw.pickScale, scaleY=draw.pickScaleY;
+    if (!scale || !(x>=0 && y>=0 && x*scale<points.width && y*scaleY<points.height)) return null;
+    readback ??= device.createBuffer({size:24,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+    const encoder=device.createCommandEncoder();
+    const origin=[Math.floor(x*scale),Math.floor(y*scaleY)];
+    encoder.copyTextureToBuffer({texture:points,origin},{buffer:readback},[1,1]);
+    encoder.copyTextureToBuffer({texture:details,origin},{buffer:readback,offset:16},[1,1]);
+    device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    const data=readback.getMappedRange();
+    const result=[...new Float32Array(data,0,4),...Array.from(new Uint16Array(data,16,4),v=>v/65535)];
+    readback.unmap();
+    return result;
+  };
+  draw.dispose = () => { disposed=true; observer?.disconnect(); context.unconfigure(); device.destroy(); };
   return draw;
 }
 

@@ -1,6 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+versions=modules/native-modules/src/project_versions.blood
+editor=$(awk -F'"' '/^pub const EDITOR_VERSION:/ {print $2}' "$versions")
+engine=$(awk -F'"' '/^pub const ENGINE_VERSION:/ {print $2}' "$versions")
+blood=$(awk -F'"' '/^pub const BLOOD_VERSION:/ {print $2}' "$versions")
+web=$(awk -F"'" '/^export const ENGINE_VERSION =/ {print $2}' modules/native-modules/web/module.mjs)
+if [[ -z "$editor" || -z "$engine" || -z "$blood" || "$engine" != "$web" ||
+      "$engine" != "$(awk -F'"' '/version:/ {print $2}' package.blood)" ||
+      "$blood" != "$(awk -F'"' '/toolchain:/ {print $2}' workspace.blood)" ]]; then
+    echo "Sync $versions and the web module host with package.blood and workspace.blood." >&2
+    exit 1
+fi
 tracked=$(git ls-files -ci --exclude-standard)
 if [[ -n "$tracked" ]]; then
     printf 'Ignored outputs still tracked by Git\n%s\n' "$tracked" >&2
@@ -8,6 +19,10 @@ if [[ -n "$tracked" ]]; then
 fi
 if [[ $# -gt 0 ]]; then
     version=$1
+    if [[ "$editor" != "$version" ]]; then
+        echo "Set EDITOR_VERSION in $versions to $version before building." >&2
+        exit 1
+    fi
     awk -v version="$version" '
         /^[0-9]+\.[0-9]+\.[0-9]+/ {
             if (++sections == 1 && $1 == version && $2 ~ /^\([0-9]{4}-[0-9]{2}-[0-9]{2}\)$/) found=1

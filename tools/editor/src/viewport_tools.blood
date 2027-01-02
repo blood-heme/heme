@@ -44,7 +44,7 @@ pub struct ToolSession {
     pub originals: Vec<ToolEdit> = []
 }
 
-pub fn Catalog.register_tool(mut catalog: Catalog,tool: ViewportTool) -> bool {
+pub fn add_tool(mut catalog: Catalog,tool: ViewportTool) -> bool {
     if tool.id.is_empty() || tool.label.is_empty() || (catalog.tools.any { t => t.id == tool.id }) { return false }
     catalog.tools.push(tool.clone())
     true
@@ -94,6 +94,9 @@ pub fn viewport_mode(mut s: State,edit: bool) {
         s.preview_owner = .None
     }
     s.edit_viewport = edit
+    s.navigation.drag = .None
+    s.navigation.focus = .None
+    sync_view(mut s)
     sync_tool(mut s)
 }
 

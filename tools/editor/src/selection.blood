@@ -44,6 +44,7 @@ pub fn group_selection(mut s: State) {
     for node in mut s.nodes {
         if members.contains(node.id) && node.graph == s.scope { node.graph = id }
     }
+    invalidate_wire_routes(mut s)
     refresh_composites(mut s)
     select_node(mut s, id)
     s.context = .None
@@ -64,12 +65,20 @@ pub fn start_node_drag(mut s: State) {
         if graph_visible(s, node) && s.selection.contains(node.id)]
 }
 
+pub fn position_node(mut s: State,id: u64,x: f32,y: f32) {
+    let index = find_node(s.nodes,id)
+    if index == ROOT { return }
+    if s.nodes[index].x == x && s.nodes[index].y == y { return }
+    s.nodes[index].x = x
+    s.nodes[index].y = y
+    s.project.dirty = true
+    invalidate_wire_routes(mut s)
+}
+
 pub fn drag_selection(mut s: State, dx: f32, dy: f32) {
-    if dx != 0.0 || dy != 0.0 { s.project.dirty = true }
-    for origin in s.drag_origins {
-        let index = find_node(s.nodes, origin.id)
-        s.nodes[index].x = origin.x+dx
-        s.nodes[index].y = origin.y+dy
+    for i in 0..s.drag_origins.len() {
+        let origin = s.drag_origins[i]
+        position_node(mut s,origin.id,origin.x+dx,origin.y+dy)
     }
 }
 

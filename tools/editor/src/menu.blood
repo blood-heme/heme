@@ -50,17 +50,19 @@ pub fn editor_menu(s: State) -> ui.Menu<Msg> {
         menu.menu("Viewport") { mut menu =>
             menu.item("Edit",.ViewportEdit(true)); menu.checked(s.edit_viewport); menu.enabled(enabled)
             menu.item("Interact",.ViewportEdit(false)); menu.checked(!s.edit_viewport); menu.enabled(enabled)
+            menu.item("Reset Edit View",.ResetView); menu.enabled(s.edit_viewport)
             for tool in s.catalog.tools {
                 if !supports_tool(s,tool) { continue }
                 menu.item(tool.label,.ChooseTool(tool.id.clone()))
                 menu.checked(s.tooling.id == tool.id); menu.enabled(enabled)
             }
         }
-        menu.item("Scene", .ToggleScene); menu.checked(s.show_scene); menu.enabled(enabled)
-        menu.item("Inspector", .ToggleInspector); menu.checked(s.show_inspector); menu.enabled(enabled)
-        menu.item("Activity", .ActivityTab); menu.checked(s.monitor.activity); menu.enabled(enabled)
-        menu.item("Graph", .ToggleGraph); menu.checked(s.graph_view); menu.enabled(enabled)
-        menu.item("Resources", .ResourceTab(!s.resource_tab)); menu.checked(s.resource_tab); menu.enabled(enabled)
+        for panel in s.catalog.panels {
+            menu.item(panel.label,.TogglePanel(panel.id.clone()))
+            menu.checked(panel_visible(s,panel.id)); menu.enabled(enabled)
+        }
+        menu.line()
+        menu.item("Reset Layout",.ResetLayout); menu.enabled(enabled)
     }
     menu.menu("Node") { mut menu =>
         menu.menu("Add") { mut menu =>

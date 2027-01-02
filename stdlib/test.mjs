@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { loadArchive } from '../modules/native-modules/web/module.mjs';
+import { loadArchive, loadModule } from '../modules/native-modules/web/module.mjs';
+
+const wasm = { name: 'wasm32', api: 1 };
+const manifest = { version: 2, id: 'test', module_version: '1.0.0', engine_version: '0.1.0', targets: [wasm] };
+const unexpected = () => assert.fail('Read incompatible module bytes');
+await assert.rejects(loadModule({...manifest, engine_version: '0.10.0'}, unexpected), /Requires HEME engine/);
+await assert.rejects(loadModule({...manifest, targets: [wasm, wasm]}, unexpected), /Duplicate/);
+await assert.rejects(loadModule({...manifest, module_version: '1.0.0-alpha.01'}, unexpected), /Invalid/);
 
 const directory = new URL('../build/editor/HEMEEditor.app/Contents/Resources/Modules/', import.meta.url);
 

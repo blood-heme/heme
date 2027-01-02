@@ -26,8 +26,9 @@ pub fn graph_input(mut s: State, move event: ui.InputEvent) {
     let pointer = ui.canvas.Pt.new(event.x, event.y)
     let world = s.camera.world(pointer)
     if event.mods.ctrl && contains(ui.Rect { x: 0.0,y: 0.0,w: event.rect.w,h: event.rect.h },pointer) {
-        s.reveal_properties = hit_node(s,world)
-    } else { s.reveal_properties = .None }
+        let hovered = hit_node(s,world)
+        reveal_graph_fields(mut s,hovered)
+    } else { reveal_graph_fields(mut s,.None) }
     match event.kind {
         .Wheel { dx, dy, precise } => {
             s.context = .None
@@ -40,7 +41,7 @@ pub fn graph_input(mut s: State, move event: ui.InputEvent) {
             }
         },
         .Down { button: .Right, .. } => {
-            s.gesture = .None
+            set_graph_gesture(mut s,.None)
             let location = ui.canvas.Pt.new(event.rect.x+pointer.x,event.rect.y+pointer.y)
             if hit_property(s,world) is .Some(socket) {
                 show_property_menu(mut s,socket,location)
@@ -59,28 +60,29 @@ pub fn graph_input(mut s: State, move event: ui.InputEvent) {
                 else if hit_node(s, world) is .Some(node) { .Some(ContextTarget.Node(node)) }
                 else { .Some(.Background) }
             if target is .Some(value) {
+                if value is .Node(id) { select_with(mut s,id,ui.Mods {},true) }
                 s.context = .Some(GraphMenu { target: value, x: event.rect.x+pointer.x, y: event.rect.y+pointer.y, position: .Some(world) })
             } else { s.context = .None }
         },
         .Down { button: .Middle, .. } => {
             s.context = .None
-            s.gesture = .Pan { pointer, origin: ui.canvas.Pt.new(s.camera.x, s.camera.y) }
+            set_graph_gesture(mut s,.Pan { pointer, origin: ui.canvas.Pt.new(s.camera.x, s.camera.y) })
         },
         .Down { button: .Left, .. } => {
             s.context = .None
             let reference_drag = event.mods.cmd || (event.mods.ctrl && hit_property(s,world).is_none() && hit_port(s,world).is_none())
             if reference_drag && hit_node(s, world) is .Some(id) {
                 transfer_input(mut s, .Node(id), move event)
-                s.gesture = .Reference
+                set_graph_gesture(mut s,.Reference)
                 return
             }
             if hit_property(s,world) is .Some(socket) {
                 s.pending_source = .None
-                s.gesture = .Property { start: socket,cursor: world }
+                set_graph_gesture(mut s,.Property { start: socket,cursor: world })
                 return
             }
             if hit_port(s, world) is .Some(port) {
-                s.gesture = .Wire { slot: slot_index(s,port,world), start: port, pointer, cursor: world, moved: false }
+                set_graph_gesture(mut s,.Wire { slot: slot_index(s,port,world), start: port, pointer, cursor: world, moved: false })
                 return
             }
             if hit_node(s, world) is .Some(id) {
@@ -99,15 +101,15 @@ pub fn graph_input(mut s: State, move event: ui.InputEvent) {
                 select_with(mut s, id, event.mods, true)
                 if world.y <= rect.y + TITLE_HEIGHT && s.selection.contains(id) {
                     start_node_drag(mut s)
-                    s.gesture = .Nodes { pointer: world }
+                    set_graph_gesture(mut s,.Nodes { pointer: world })
                 }
             } else {
                 s.pending_source = .None
                 if event.mods.shift {
                     s.marquee_base = if event.mods.cmd || event.mods.ctrl { s.selection.clone() } else { [] }
                     s.selection = s.marquee_base.clone()
-                    s.gesture = .Box { start: world, cursor: world }
-                } else { s.gesture = .Pan { pointer, origin: ui.canvas.Pt.new(s.camera.x, s.camera.y) } }
+                    set_graph_gesture(mut s,.Box { start: world, cursor: world })
+                } else { set_graph_gesture(mut s,.Pan { pointer, origin: ui.canvas.Pt.new(s.camera.x, s.camera.y) }) }
             }
         },
         .Move => {
@@ -116,21 +118,21 @@ pub fn graph_input(mut s: State, move event: ui.InputEvent) {
                 .Nodes { pointer: start, moved } => {
                     if !moved && (world.x != start.x || world.y != start.y) {
                         checkpoint(mut s)
-                        s.gesture = .Nodes { pointer: start, moved: true }
+                        set_graph_gesture(mut s,.Nodes { pointer: start, moved: true })
                     }
                     drag_selection(mut s, world.x-start.x, world.y-start.y)
                 },
                 .Box { start, .. } => {
-                    s.gesture = .Box { start, cursor: world }
+                    set_graph_gesture(mut s,.Box { start, cursor: world })
                     marquee_selection(mut s, selection_box(start, world))
                 },
                 .Wire { slot, start, pointer: press, moved, .. } => {
                     let dx = press.x - pointer.x
                     let dy = press.y - pointer.y
-                    s.gesture = .Wire { slot, start, pointer: press, cursor: world, moved: moved || dx*dx + dy*dy > 9.0 }
+                    set_graph_gesture(mut s,.Wire { slot, start, pointer: press, cursor: world, moved: moved || dx*dx + dy*dy > 9.0 })
                 },
                 .Reference => move_transfer(mut s, ui.canvas.Pt.new(event.rect.x+event.x, event.rect.y+event.y)),
-                .Property { start, .. } => s.gesture = .Property { start,cursor: world },
+                .Property { start, .. } => set_graph_gesture(mut s,.Property { start,cursor: world }),
                 .None => ()
             }
         },
@@ -159,10 +161,10 @@ pub fn graph_input(mut s: State, move event: ui.InputEvent) {
                 if !s.selection.is_empty() { focus_node(mut s, s.selection[s.selection.len()-1]) }
                 else { focus_node(mut s, 0) }
             }
-            s.gesture = .None
+            set_graph_gesture(mut s,.None)
         },
-        .Up { button: .Middle } => { s.gesture = .None },
-        .Cancel => { s.gesture = .None; s.pending_source = .None; s.context = .None; s.transfer = .None; s.drop_hover = .None },
+        .Up { button: .Middle } => { set_graph_gesture(mut s,.None) },
+        .Cancel => { set_graph_gesture(mut s,.None); s.pending_source = .None; s.context = .None; s.transfer = .None; s.drop_hover = .None },
         _ => ()
     }
 }
@@ -183,7 +185,7 @@ pub fn disconnect_context(mut s: State) {
             }
         }
     }
-    s.gesture = .None
+    set_graph_gesture(mut s,.None)
     s.pending_source = .None
 }
 

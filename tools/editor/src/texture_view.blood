@@ -10,16 +10,16 @@ pub fn texture_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: S
             v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
         }
         if texture.cell != ROOT { v.text("users", "${texture_users(s, texture)}", st.muted) }
+        texture_wrench(s,texture.cell,mut v,st)
         binding_handle(s, reference, mut v, st)
     }
 }
 
 pub fn texture_popup(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
-    let popup = s.value_popup ?? return
     let texture = field_texture(s, reference) ?? heme.Texture2D { cell: ROOT }
     let resource = texture_resource(s, texture.cell) ?? TextureResource { texture, name: "Use Material Default" }
-    let left = std.num.clamp(popup.anchor.x+popup.anchor.w-420.0, 6.0f32, std.num.max(6.0f32, v.width()-426.0))
-    let top = std.num.clamp(popup.anchor.y+popup.anchor.h+6.0, 6.0f32, std.num.max(6.0f32, v.height()-590.0))
+    let left = std.num.max(6.0f32,(v.width()-420.0)*0.5)
+    let top = std.num.max(6.0f32,(v.height()-610.0)*0.5)
     let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
     v.rect("texture-dismiss", ui.Box { w: .Fill, h: .Fill, style: backdrop })
     v.on_click(.CloseValuePopup)
@@ -49,13 +49,21 @@ pub fn texture_popup(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Sty
                     button(mut v, "open", "Open…", st.button, .EditorEvent { reference, name: "open", data: text_value("") })
                 }
             }
+            picker_search(s,mut v,st)
             v.row("assets", ui.Box { gap: 8.0 }) { mut v =>
-                v.scroll("instances", ui.Box { w: .Fixed { pt: 172.0 }, h: .Fixed { pt: 228.0 } }) { mut v =>
+                v.scroll("instances-${s.picker_query}", ui.Box { w: .Fixed { pt: 172.0 }, h: .Fixed { pt: 228.0 } }) { mut v =>
+                    let found = false
                     for item in s.textures {
+                        if !picker_match(item.name,s.picker_query) { continue }
+                        found = true
                         let selected = item.texture.cell == texture.cell
-                        button(mut v, "texture-${item.texture.cell}", item.name, if selected { st.active } else { st.button },
-                            .EditorEvent { reference, name: "select", data: texture_value(item.texture) })
+                        let style = v.style(ui.Style { hover_bg: .Some(ink(0x34343c)),radius: 4.0,bg: if selected { .Some(ink(0x50272e)) } else { .None } })
+                        v.row("texture-${item.texture.cell}",ui.Box { w: .Fill,h: .Fixed { pt: 30.0 },style,align: .Center }) { mut v =>
+                            v.text("name",item.name,st.text)
+                        }
+                        v.on_click(.EditorEvent { reference,name: "select",data: texture_value(item.texture) })
                     }
+                    if !found { v.text("empty","No matches",st.muted) }
                 }
                 texture_preview(s, reference, mut v, st)
             }

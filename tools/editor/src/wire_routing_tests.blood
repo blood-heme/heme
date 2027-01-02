@@ -1,0 +1,119 @@
+namespace heme.editor
+
+test "routed wires are clickable in their new position and straighten when the card moves" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let source = Endpoint { node: 5,port: 0 }
+        let target = Endpoint { node: 2,port: 0 }
+        s.nodes[1].x = 740.0
+        s.nodes[2].x = 520.0
+        s.nodes[3].x = 255.0
+        s.nodes[3].y = 42.0
+        let a = port_point(s,source)
+        let b = port_point(s,target)
+        let cards = wire_obstacles(s,property_layout(s))
+        let turns = wire_turns(cards,a,b)
+        assert turns.len() >= 4
+        let middle = ui.canvas.Pt.mid(turns[1].end,turns[2].start)
+        let original = curve_point(a,b,0.5)
+        assert !contains(graph_node_rect(s,s.nodes[3]),middle)
+        assert wire_distance(wire_samples(a,b,turns),original) > 36.0
+        assert hit_edge(s,middle) is .Some(edge) && edge.source == source
+        s.nodes[3].y = 190.0
+        assert wire_turns(wire_obstacles(s,property_layout(s)),a,b).is_empty()
+        assert hit_edge(s,original) is .Some(straight) && straight.source == source
+    }
+}
+
+test "backward connections leave and approach the correct sides of both cards" {
+    let cards = [ui.Rect { x: 0.0,y: 0.0,w: 164.0,h: 80.0 },ui.Rect { x: 240.0,y: 0.0,w: 164.0,h: 80.0 }]
+    let a = ui.canvas.Pt.new(392.0,40.0)
+    let b = ui.canvas.Pt.new(12.0,40.0)
+    let turns = wire_turns(cards,a,b)
+    assert turns.len() >= 4
+    assert turns[0].start.x > 404.0 && turns[turns.len()-1].end.x < 0.0
+    for i in 1..turns.len() {
+        assert clear_segment(cards,turns[i-1].end,turns[i].start)
+    }
+}
+
+test "playback and camera changes reuse routes while only the drag preview follows the cursor" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        assert prepare_wire_routes(mut s) == 0
+        s.graph_view = true
+        assert prepare_wire_routes(mut s) == 3
+        let a = Endpoint { node: 5,port: 0 }
+        let b = Endpoint { node: 2,port: 0 }
+        let mid = curve_point(port_point(s,a),port_point(s,b),0.5)
+        for i in 0..60 {
+            assert s.preview.graph.advance(1.0/60.0)
+            s.camera = Camera { zoom: 0.5+i.to_f32()/60.0,x: i.to_f32(),y: 20.0 }
+            assert prepare_wire_routes(mut s) == 0
+            assert hit_edge(s,mid) is .Some(edge) && edge.source == a
+        }
+        for i in 0..5 {
+            set_graph_gesture(mut s,.Wire { slot: 0,start: a,pointer: mid,cursor: ui.canvas.Pt.new(210.0,240.0+i.to_f32()),moved: true })
+            assert prepare_wire_routes(mut s) == 1
+            assert prepare_wire_routes(mut s) == 0
+        }
+        set_graph_gesture(mut s,.None)
+        assert prepare_wire_routes(mut s) == 0 && s.wires.paths.len() == 3
+        assert wire_routes_current(s)
+        let id = s.nodes[3].id
+        let x = s.nodes[3].x
+        let y = s.nodes[3].y
+        position_node(mut s,id,x,y)
+        assert wire_routes_current(s)
+        position_node(mut s,id,x,y+25.0)
+        assert !wire_routes_current(s)
+        assert prepare_wire_routes(mut s) == 3
+        assert prepare_wire_routes(mut s) == 0
+        toggle_property(mut s,FieldRef { node: 5,part: .Value(1) })
+        assert prepare_wire_routes(mut s) == 3
+        assert prepare_wire_routes(mut s) == 0
+    }
+}
+
+test "cached group routes change with the open scope and stay read-only" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        s.graph_view = true
+        let _ = prepare_wire_routes(mut s)
+        let group = group_nodes(mut s,[2,3])
+        open_graph(mut s,group,760.0,440.0)
+        assert prepare_wire_routes(mut s) > 0
+        assert prepare_wire_routes(mut s) == 0
+        assert (s.wires.paths.any { p => p.spec.implicit && p.samples.is_empty() })
+        open_graph(mut s,0,760.0,440.0)
+        assert prepare_wire_routes(mut s) > 0
+        assert !(s.wires.paths.any { p => p.spec.implicit })
+    }
+}
+
+test "graph events invalidate the cache before direct hit testing and coalesce repeated reveals" {
+    provide { std.Unsafe, Storage, SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        s.graph_view = true
+        let _ = prepare_wire_routes(mut s)
+        let a = Endpoint { node: 5,port: 0 }
+        let b = Endpoint { node: 2,port: 0 }
+        let mid = curve_point(port_point(s,a),port_point(s,b),0.5)
+        assert hit_edge(s,mid).is_some()
+        disconnect(mut s,b)
+        assert !wire_routes_current(s)
+        assert hit_edge(s,mid).is_none()
+        let _ = prepare_wire_routes(mut s)
+        connect(mut s,a,b)
+        assert !wire_routes_current(s)
+        assert hit_edge(s,mid).is_some()
+        let _ = prepare_wire_routes(mut s)
+        reveal_graph_fields(mut s,.Some(5))
+        assert !wire_routes_current(s)
+        let _ = prepare_wire_routes(mut s)
+        reveal_graph_fields(mut s,.Some(5))
+        assert wire_routes_current(s)
+        reveal_graph_fields(mut s,.None)
+        assert !wire_routes_current(s)
+    }
+}

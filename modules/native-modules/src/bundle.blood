@@ -8,12 +8,13 @@ pub struct Bundle {
     pub id: str
     pub module_version: str = ""
     pub engine_version: str = ""
+    pub blood_version: str = "0.0.30" // API 7 archives predating this field used Blood 0.0.30.
     pub native_abi: str = ""
     pub editor_abi: str = ""
     pub runtime_api: u64 = 0
     pub targets: Vec<Target>
 }
-pub struct Resolved { pub module_version: str, pub id: str, pub image: Vec<u8>, pub targets: Vec<str> }
+pub struct Resolved { pub editor_compatible: bool, pub module_version: str, pub id: str, pub image: Vec<u8>, pub targets: Vec<str> }
 
 pub fn resolve(path: str, target: str) -> Result<Resolved, str> needs { std.sys.Fs } {
     if !path.ends_with(".hemod") { return .Err("Select a .hemod archive.") }
@@ -28,7 +29,7 @@ pub fn resolve(path: str, target: str) -> Result<Resolved, str> needs { std.sys.
         if entry.name != target { continue }
         if entry.file.starts_with("/") || entry.file.split("/").contains("..") { return .Err("Module target path must stay inside the bundle.") }
         let image = archive.bytes(entry.file, zip.Options.default()) ?? return .Err("Module target $target is missing or corrupt.")
-        return .Ok(Resolved { module_version: bundle.module_version.clone(), id: bundle.id.clone(), image, targets: available.clone() })
+        return .Ok(Resolved { editor_compatible: bundle.editor_abi == "$UI_ABI", module_version: bundle.module_version.clone(), id: bundle.id.clone(), image, targets: available.clone() })
     }
     .Err("No $target target. Available: ${std.text.join(available, ", ")}")
 }

@@ -16,6 +16,7 @@ pub fn material_control(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: 
             v.button_box("value", "$label  ▾", .Fill, .Fixed { pt: 26.0 }, style, .OpenValuePopup { reference, anchor: ui.Rect.zero() })
             v.on_input { move event => if event.kind is .Down { button: .Left, .. } { .Send(.OpenValuePopup { reference, anchor: event.rect }) } else { .Pass } }
         }
+        if current.id != 0 { resource_wrench(s,heme.MATERIAL_VALUE,current.id,mut v,st) }
         binding_handle(s, reference, mut v, st)
     }
 }
@@ -26,33 +27,15 @@ pub fn pick_popup_value(mut s: State, reference: FieldRef, _name: str, data: hem
 }
 
 pub fn material_menu(s: State, reference: FieldRef, mut v: ui.View<Msg>, st: Styles) {
-    let popup = s.value_popup ?? return
     let current = (read_field(s,reference) ?? return).decode<heme.Material>() ?? return
-    let height = std.num.min(280.0f32, 52.0+28.0*(s.materials.len()+1).to_f32())
-    let top = std.num.clamp(popup.anchor.y+30.0, 8.0f32, v.height()-height-8.0)
-    let left = v.width()-panel_sizes(s, v.width(), v.height()).inspector+4.0
-    let backdrop = v.style(ui.Style { overlay: true, blocks_input: true })
-    v.rect("dismiss-material", ui.Box { w: .Fill, h: .Fill, style: backdrop })
-    v.on_click(.CloseValuePopup)
-    let overlay = v.style(ui.Style { overlay: true })
-    v.col("material-position", ui.Box { pad: ui.Insets { left, top, right: 12.0 }, style: overlay }) { mut v =>
-        v.scroll("menu", ui.Box { h: .Fixed { pt: height }, style: st.panel }) { mut v =>
-            v.key(.Escape, ui.Mods {}, .CloseValuePopup)
-            v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
-                button(mut v, "new", "New", st.button, .EditorEvent { reference, name: "new", data: text_value("") })
-                if current.id != 0 { button(mut v, "copy", "Copy", st.button, .EditorEvent { reference, name: "copy", data: text_value("") }) }
-            }
-            for i in 0..s.materials.len()+1 {
-                let material = if i == 0 { heme.Material {} } else { s.materials[i-1].material }
-                let label = if i == 0 { "None" } else { s.materials[i-1].name.clone() }
-                v.row("option-$i", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    if material.id != 0 { material_chip(s,material.id,mut v) }
-                    v.button_box("item-$i", label, .Fill, .Fixed { pt: 28.0 }, if material == current { st.active } else { st.button },
-                        .EditorEvent { reference, name: "select", data: heme.schema.Value.pack(heme.MATERIAL_VALUE, material) })
-                }
-            }
-        }
+    let rows: Vec<PickerRow> = []
+    for i in 0..s.materials.len()+1 {
+        let value = if i == 0 { heme.Material {} } else { s.materials[i-1].material }
+        let label = if i == 0 { "None" } else { s.materials[i-1].name.clone() }
+        rows.push(PickerRow { label,selected: current == value,material: value.id,
+            action: .EditorEvent { reference,name: "select",data: heme.schema.Value.pack(heme.MATERIAL_VALUE,value) } })
     }
+    picker_window(s,"Material",rows,mut v,st,.Some(reference),current.id != 0)
 }
 
 pub fn prepare_material(mut s: State, id: u64) {
@@ -108,7 +91,7 @@ pub fn material_inspector(s: State, id: u64, mut v: ui.View<Msg>, st: Styles) {
             material_chip(s, id, mut v)
             v.text("code", color_hex(tint), st.text)
         }
-        let width = panel_sizes(s, v.width(), v.height()).inspector-24.0
+        let width = panel_width(s,"inspector",v.width(),v.height())-24.0
         let surface = heme.Material { id }.surface(s.preview.graph.frame)
         let shader = heme.Material { id }.shader(s.preview.graph.frame)
         shader_selector(s,selected,shader,mut v,st)

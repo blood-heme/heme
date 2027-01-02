@@ -12,14 +12,111 @@ package's `build/module/`. The package exports a native entry and a portable
 | `module.mjs` | Browser/Node loader for the portable entry |
 
 Each manifest target declares `name`, its relative `file`, and its interface
-`api` revision. The current native API is 5 and portable API is 1. The desktop
+`api` revision. The current native API is 7 and portable API is 1. The desktop
 editor resolves `macos-arm64`; unavailable targets produce a project module
 status and retain saved node data. Only `.hemod` files are accepted. Rebuild older modules and use
 Locate in Settings to update existing project references. Only load
 trusted archives. The native loader writes the verified target to a unique
 temporary file, opens it, then unlinks it. The process reuses loaded libraries
 by content digest until exit.
-Native tables require Blood 0.0.30 and the same HEME revision as their host.
+Native API 7 uses Blood 0.0.30, v1 discovery and v2 runtime and editor interfaces.
+
+## Native discovery v1
+
+Export `heme_module_v1` as shown in [Math](../../stdlib/math/src/main.blood).
+The [C header](native/heme_v1.h) defines the stable 64-bit request. The entry
+receives its address, byte length and requested interface ID. The host owns the
+request and a zeroed output buffer. Write only a supported prefix, returning
+the number of initialized bytes or zero to decline. Never retain either buffer.
+The host pins the image and keeps the resolved callbacks. Capabilities are
+checked during registration only. Dispatch still uses the bound functions.
+
+Use `publish` for basic registration or `publish_with` for additional
+requirements (see [GUI](../../stdlib/gui/src/main.blood)). Each record carries
+an ID, major, minor and byte size. Order is irrelevant. A host may provide
+multiple majors. Unrecognized records are ignored. The major must match and
+the host minor must meet the requested minimum. The host checks only the SDK contracts
+the module needs. Editor negotiation is optional. If it fails, the runtime
+can still load with generic controls.
+
+| IDs | Contracts |
+| --- | --- |
+| 1–7 | SDK, exports, node and type descriptors, slot methods, cell and port |
+| 10–14 | Picking, rectangle rendering, scripts, audio and scene access |
+| 20–23 | Catalog methods, styles, messages and editor methods |
+| 24, 25 | Panel registration methods and panel descriptor |
+| 30, 31, 33–37 | Description, blueprint, field, input, value, action and job |
+
+## Borrowed handles
+
+A native callback receives a Blood borrow. Only the negotiated dispatch tables at the start of a
+borrowed object are public. The host owns the
+remaining storage, including the live cell array. Never clone or store a
+borrow, assume an offset for host data, or call a module-local implementation
+that reads host fields. These rules apply to any helper reachable from the
+callback. The compiler permits raw field access for statically linked users,
+so native modules are trusted code.
+
+- Access a frame through `frame.sdk` and the [frame methods](../../src/runtime/frame_access.blood).
+  For a construction context, use `context.frame` and the SDK scene methods.
+- Use `catalog.register_value`, `catalog.value_type`, `catalog.register_tool`
+  and `catalog.register_panel` to register editor contributions. For live state use [the editor access table](../../tools/editor/src/module_access.blood).
+- Use `frame.number(cell,slot)` or `frame.index(cell,slot)` for scalar reads.
+  Use `frame.edit_cell` or `frame.step_cell` for in-place updates. A
+  `snapshot` is an explicit copy. As with raw storage, call `touch` when
+  changing a revision-tracked value and preserve the existing change policy.
+
+Bindings resolve their callbacks before dispatch. A frame operation calls
+a function pointer directly with the borrow and resolved numeric indices.
+The loader does no per-frame capability or registry searches.
+
+Public SDK records such as `Cell`, `Value`, `NodeType` and `Description`
+still have a binary contract. Keep these records and the dispatch tables
+fixed for the lifetime of that interface. A different field order, calling
+convention or meaning requires a new major even when byte counts match.
+The C discovery protocol supports append-only output tables. An existing
+Blood consumer requires the complete versioned record it was compiled with.
+
+Run `./heme test` for unit tests and the independent C loader fixture. On
+macOS, run `python3 modules/native-modules/tests/layout.py` for the native
+integration test. It builds Math and Dial, changes host layouts in a temporary
+workspace, then runs the unchanged dylibs against that host. It exercises
+construction, reads, writes, control registration, panel placement and an
+undoable panel edit. To also test pre-panel controls, set `HEME_LEGACY_DIAL`
+to the absolute path of an API 7 Dial archive compiled before panels.
+
+## Editor panels
+
+Register panels inside your existing `ModuleUI.register` callback, using
+the [same API](../../tools/editor/src/dock_registry.blood) as the editor.
+For a complete interactive example see [Dial Monitor](../../examples/shared/editor-extension/src/dial_panel.blood).
+
+```blood
+pub fn register_controls(mut catalog: heme.editor.Catalog) -> bool {
+    catalog.register_panel(heme.editor.DockPanel {
+        id: "sample.dial.rotation", label: "Dial Monitor", area: .Bottom,
+        draw: draw_dial, on_event: .Some(turn_dial)
+    })
+}
+```
+
+- Give each panel a unique, stable, namespaced ID. Heme rejects duplicate IDs
+  and blank IDs or labels. Pick a default area from `.Left`, `.Center`,
+  `.Right` or `.Bottom`. Moving the panel saves its placement locally by ID.
+  Disabling the module removes the view and retains its placement.
+  An optional `initially_open` callback can select the panel in an area
+  with no active tab when it first appears.
+- `draw` receives the borrowed state, mutable Blood UI view, styles and the
+  available width and height in points. Put view-specific controls inside
+  this callback so they move with the panel. For native modules, access
+  selected fields via `s.access` and read them through the host methods.
+- For buttons that edit properties, send `.PanelEvent { id, action }`.
+  The optional `on_event` receives a borrowed state and the action string.
+  Return a vector of `heme.editor.ToolEdit` values. The host honors bindings
+  and read-only fields and records the changes as a single undo step.
+  Return an empty vector for an irrelevant action.
+- The editor requests panel capabilities during native UI registration.
+  The runtime interface and serialized project are unchanged.
 
 Nodes declare `NodeType.category`, defaulting to `General`. The editor uses the
 same catalog categories for Node → Add and right-click Add Node menus. The Dial
@@ -27,12 +124,20 @@ example declares `Examples`; adding a type requires no menu changes.
 
 ## Shared SDK
 
-Native API 5 and source runtime API 3 use
+Native API 7 and source runtime API 3 retain
 `pub fn register(api: heme.sdk.Api) -> heme.schema.Registry`.
-Rebuild older archives. The ABI tag covers the host table, frame, registration
-types and native exports. The editor ABI separately covers editor structures.
-Keep `heme.modules.Exports { register }` in the native entry. See
-[the Math module](../../stdlib/math/src/runtime.blood) for a complete runtime.
+Rebuild earlier native archives. Keep the registry local to the module.
+The native entry publishes `heme.modules.Exports { bind: bind_native }`.
+The adapter passes only the public descriptors to a host-owned sink.
+
+```blood
+priv fn bind_native(mut sink: heme.modules.Registration) {
+    let local = register(sink.api.local())
+    sink.submit(local)
+}
+```
+
+See [Math](../../stdlib/math/src/main.blood) for both native and portable entries.
 
 The loader hands each registration the host's typed callback table. Every
 host-created frame also supplies it as `frame.sdk`. Bind a field to a local
@@ -76,14 +181,15 @@ The builder writes the following independent values to `module.json`.
 | --- | --- |
 | `version` | ZIP manifest format. Current hosts require format 2. |
 | `module_version` | Module author's release from the package manifest. |
-| `engine_version` | HEME release used to build the archive, for diagnostics. |
-| `native_abi` | Exact native layout identifier, stored as a decimal string to preserve all 64 bits. |
-| `editor_abi` | Exact UI layout identifier for packages that depend on the editor. Empty for runtime-only packages. |
+| `engine_version` | Minimum HEME engine version, compared using SemVer precedence. |
+| `blood_version` | Exact Blood toolchain for native and runtime source targets. Untagged archives assume 0.0.30. WebAssembly checks its own API. |
+| `native_abi` | Runtime discovery interface ID, stored as a decimal string to preserve all 64 bits. |
+| `editor_abi` | Optional UI discovery interface ID for packages that depend on the editor. Empty for runtime-only packages. |
 | `targets[].api` | Interface revision for the selected native or WebAssembly target. |
 | `runtime_api` | API revision required for compiling bundled Blood source into a player. |
 
 The editor checks the native target and ABI before opening a library. The
-library still verifies the ABI and table size during registration. The web
+library verifies individual capabilities and output capacity at registration. The web
 loader checks its own target before instantiation. Standalone scene exports
 check the portable runtime API before compiling module source.
 

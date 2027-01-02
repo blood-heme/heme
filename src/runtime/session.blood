@@ -1,6 +1,7 @@
 namespace heme.runtime
 
 // Plugin state is independent of node types. The host retains this arena across callbacks.
+@repr(C)
 @derive(Copy)
 pub struct Cell {
     // Process-local object identity. Project snapshots deliberately omit this.
@@ -25,7 +26,12 @@ pub struct Surface {
     pub data: Vec<u32> = []
 }
 
+// A native frame handle is a nonescaping borrow. Only the dispatch table
+// is public to the native ABI. Host methods own every field after sdk.
+@repr(C)
 pub struct Frame {
+    pub sdk: heme.sdk.Api
+    pub cells: Vec<Cell>
     pub sounds: Vec<Vec<f32>> = []
     pub clouds: Vec<heme.ParticleCloud> = []
     pub wire_state: Vec<heme.schema.BindingState> = []
@@ -41,7 +47,6 @@ pub struct Frame {
     pub shared_passes: Vec<u32> = []
     pub shared_gpu: bool = false
     pub shared_cpu: bool = false
-    pub sdk: heme.sdk.Api
     pub presentations: Vec<(u64,u64)> = []
     pub outputs: Vec<Surface> = []
     pub changes: Vec<heme.script.Change> = []
@@ -54,7 +59,6 @@ pub struct Frame {
     pub sockets: Vec<heme.scene.Socket> = []
     pub adapters: Vec<(str,heme.schema.Adapter)> = []
     pub delta: f64
-    pub cells: Vec<Cell>
     pub samplers: Vec<Vec<u64>> = []
     pub shaders: heme.ShaderLibrary = heme.ShaderLibrary {}
     pub texels: Vec<u32>
@@ -62,6 +66,8 @@ pub struct Frame {
     pub recording: bool = false
     pub commands: Vec<u32> = []
     pub target_window: u64 = std.u64.MAX
+    pub edit_picking: bool = false
+    pub stage_view: heme.StageView = heme.StageView {}
 }
 
 @derive(Copy)

@@ -22,7 +22,7 @@ pub fn build_module(root: str, directory: str, tools: Toolchain)
     let environment = tools.environment.clone()
     environment.push("BLOOD_WASM_LD=${tools.linker}")
     let _ = process("blood", ["build", "${application.name}.web", "--dev", "--opt", "z", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "$bundle/$web"], project.workspace, .Some(environment.clone()), true)?
-    let info = heme.modules.Bundle { version: heme.modules.FORMAT,id: application.name.clone(),
+    let info = heme.modules.Bundle { blood_version: heme.modules.BLOOD_VERSION,version: heme.modules.FORMAT,id: application.name.clone(),
         module_version: version.clone(),engine_version: engine.clone(),runtime_api: heme.modules.RUNTIME_API,
         native_abi: "${heme.modules.ABI}",editor_abi: if ui { "${heme.modules.UI_ABI}" } else { "" },
         targets: [heme.modules.Target { name: "macos-arm64",file: native.clone(),api: heme.modules.NATIVE_API },

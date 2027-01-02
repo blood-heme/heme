@@ -13,11 +13,11 @@ pub fn install(api: heme.sdk.Api,mut registry: heme.schema.Registry) {
     let _ = add(mut registry,heme.schema.NodeType { id: DIAL_NODE, label: "Dial", category: "Examples", cells: 1, describe, construct: .Some(construct) })
 }
 pub fn construct(context: heme.schema.Context) -> Result<heme.schema.Blueprint, str> {
-    .Ok(heme.schema.Blueprint { node: describe(context.frame.cells.len(), context.frame), cells: [heme.runtime.Cell {}] })
+    .Ok(heme.schema.Blueprint { node: describe(context.frame.cell_count(), context.frame), cells: [heme.runtime.Cell {}] })
 }
 @derive(heme.schema.Inspect)
 priv struct DialProperties {
-    @heme.schema.Inspect(label: "Rotation")
+    @heme.schema.Inspect(label: "Rotation",role: "sample.dial.rotation")
     pub rotation: Angle
 }
 

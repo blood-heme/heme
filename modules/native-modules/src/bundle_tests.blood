@@ -10,7 +10,7 @@ test "module archives select verified targets and reject unsafe paths" {
         archive.put("module.json", std.bytes.of_str(std.json.encode(bundle)), .Deflated)?
         archive.put(bundle.targets[0].file, std.bytes.of_str("native"), .Deflated)?
         std.sys.Fs.write(path, archive.to_bytes())?
-        assert resolve(path, "macos-arm64") is .Ok(target) && target.image == std.bytes.of_str("native") && target.targets.len() == 2
+        assert resolve(path, "macos-arm64") is .Ok(target) && target.image == std.bytes.of_str("native") && target.targets.len() == 2 && !target.editor_compatible
         assert resolve(path, "wasm32") is .Err(_)
         assert resolve(path, "windows-x64") is .Err(error) && error.contains("Available: macos-arm64, wasm32")
         bundle.targets[0].file = "../outside"
@@ -28,7 +28,7 @@ test "bundle compatibility is scoped to the selected interface" {
         targets: [Target { name: "macos-arm64",file: "native",api: NATIVE_API },Target { name: "wasm32",file: "web",api: web.API }] }
     assert compatibility(bundle,"macos-arm64").is_none()
     bundle.editor_abi = "old"
-    assert compatibility(bundle,"macos-arm64") is .Some(message) && message.contains("editor ABI")
+    assert compatibility(bundle,"macos-arm64").is_none()
     bundle.native_abi = "old"
     assert compatibility(bundle,"macos-arm64") is .Some(message) && message.contains("native ABI")
     assert compatibility(bundle,"wasm32").is_none() && compatibility(bundle,"runtime").is_none()
@@ -59,4 +59,44 @@ test "inline cache tracks code and asset indices independently of display and re
     assert script_key([other,module.clone()],"example") != key
     module.source.push("\n// changed")
     assert script_key([module],"example") != key
+}
+
+test "capabilities negotiate independently of order and host additions" {
+    let host = [99u64,1,0,4,10,1,3,16,10,2,0,24]
+    assert supports(host,Capability { id: 10,minor: 2,bytes: 16 })
+    assert supports(host,Capability { id: 10,major: 2,bytes: 24 })
+    assert !supports(host,Capability { id: 10,minor: 4,bytes: 16 })
+    assert !supports(host,Capability { id: 10,major: 3,bytes: 16 })
+    assert !supports(host,Capability { id: 10,bytes: 8 })
+    assert !supports(host,Capability { id: 12,bytes: 16 })
+    assert !supports(host[0..10],Capability { id: 10,bytes: 16 })
+    assert supports(host_capabilities(),picking_capability())
+}
+
+test "future engines and incompatible Blood targets fail before loading native code" {
+    let native = Target { name: "macos-arm64",file: "native",api: NATIVE_API }
+    let bundle = Bundle { version: FORMAT,id: "future",module_version: "1.0.0",engine_version: "99.0.0",
+        native_abi: "$ABI",runtime_api: RUNTIME_API,targets: [native.clone()] }
+    assert compatibility(bundle,"macos-arm64") is .Some(reason) && reason.contains("99.0.0")
+    assert compatibility(bundle,"runtime").is_some()
+    bundle.engine_version = ENGINE_VERSION
+    bundle.blood_version = "0.0.1"
+    assert compatibility(bundle,"macos-arm64") is .Some(reason) && reason.contains("Blood")
+    bundle.blood_version = BLOOD_VERSION
+    assert compatibility(bundle,"macos-arm64").is_none()
+    bundle.targets.push(native.clone())
+    assert compatibility(bundle,"macos-arm64") is .Some(reason) && reason.contains("duplicate")
+}
+
+test "project compatibility follows semantic release order and requires a writer for format two" {
+    assert version_error("0.1.0-alpha.10","0.1.0-alpha.9","editor").is_some()
+    assert version_error("0.1.0-alpha.9","0.1.0-alpha.10","editor").is_none()
+    assert version_error("0.1.0","0.1.0-alpha.10","editor").is_some()
+    assert version_error("0.1.0+build.2","0.1.0+build.1","editor").is_none()
+    assert project_header("{\"library\":{\"format\":1}}") is .Ok(true)
+    assert project_header("{\"version\":1,\"runtime\":1}") is .Ok(false)
+    assert project_header("{\"library\":{\"format\":2}}") is .Err(_)
+    assert project_header("{\"library\":{\"format\":99},\"version\":1,\"runtime\":1}") is .Err(_)
+    assert project_header("{\"library\":{},\"version\":1,\"runtime\":1}") is .Err(_)
+    assert project_header("{\"version\":1,\"runtime\":99}") is .Err(_)
 }

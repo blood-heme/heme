@@ -13,11 +13,11 @@ node website/test.mjs
 
 Visit http://127.0.0.1:18736/. Check the demo using a WebGPU and JSPI capable browser. For static output without Docker run `node website/generate.mjs` and serve `website/dist/` from the root of a host.
 
-## Refresh the game
+## Refresh the demos
 
-Run `bash website/prepare.sh` from the repository root before a local build or deployment. It builds the web player, tests Ion Wake and copies the generated file into `website/public/`. Git ignores this export.
+Run `bash website/prepare.sh` from the repository root before a local build or deployment. It builds and tests Stillwater, Ion Wake and Night Ferry and copies the generated modules to `website/public/`. Git ignores those exports. The homepage and /demo/stillwater/ share the Stillwater export. Browsers without WebGPU or JSPI see the stillwater.jpg preview.
 
-One export serves both renderers. Open /demo/?renderer=cpu to force software rendering. Keep the gameplay clip, poster and editor screenshot in `public/` in sync with the featured release. Review the exported game before publishing. It includes its playable content.
+Ion Wake uses one export for both renderers. Open /demo/?renderer=cpu to force software rendering. Keep the gameplay clip, poster and editor screenshot in `public/` in sync with the featured release. Review the exported game before publishing. It includes its playable content.
 
 ## Production
 

@@ -1,0 +1,30 @@
+namespace heme.modules
+
+// A module gets a borrow for the length of its registration call. Only the
+// host callback accesses the destination. The module builds its own registry
+// with its own local helpers, then lends the host the SDK descriptors.
+@repr(C)
+pub struct Registration {
+    pub api: heme.sdk.Api
+    pub accept: fn(mut Registration,str,str,[heme.schema.NodeType],[heme.schema.Type])
+    priv destination: heme.schema.Registry = heme.schema.Registry {}
+}
+
+pub fn Registration.submit(mut sink: Registration,local: heme.schema.Registry) {
+    let accept = sink.accept
+    accept(mut sink,local.label,local.category,local.types,local.values)
+}
+
+priv fn receive(mut sink: Registration,label: str,category: str,nodes: [heme.schema.NodeType],types: [heme.schema.Type]) {
+    sink.destination.label = label.clone()
+    sink.destination.category = category.clone()
+    for node in nodes { sink.destination.types.push(node.clone()) }
+    for value in types { sink.destination.values.push(value.clone()) }
+}
+
+pub fn install(exports: Exports) -> heme.schema.Registry {
+    let sink = Registration { api: heme.sdk.host(), accept: receive }
+    let bind = exports.bind
+    bind(mut sink)
+    sink.destination.clone()
+}

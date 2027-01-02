@@ -1,0 +1,89 @@
+namespace heme.editor
+
+test "edit picking enters the owning graph and preserves stage drawing" {
+    provide { std.Unsafe,Storage,SceneStorage } {
+        let s = State.sprite_example(test_texture())
+        let window = s.preview.window.cell
+        assert s.preview.sprite.set_position(mut s.preview.graph.frame,heme.types.Position { x: 10.0,y: 10.0 })
+        s.selection = [3,5]
+        group_selection(mut s)
+        let group = s.selected
+        s.preview.graph.frame.recording = true
+        s.preview.render()
+        let commands = s.preview.graph.frame.commands.clone()
+        edit_pick(mut s,.None,window,600.0,360.0,[])
+        assert s.selected == group
+        edit_pick(mut s,.None,window,50.0,50.0,[])
+        assert s.selected == 3 && s.scope == group && s.selection == [3]
+        assert s.preview.graph.frame.recording && s.preview.graph.frame.commands == commands
+        assert panel_visible(s,"viewport") && panel_visible(s,"inspector")
+    }
+}
+
+test "edit picks use mesh intersections and honor GPU misses without gameplay pointer nodes" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs } {
+        provide { NoFilePicker,BuiltinConstructors,BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let window = s.preview.window.cell
+            assert s.preview.sprite.set_position(mut s.preview.graph.frame,heme.types.Position { x: 10.0,y: 10.0 })
+            add_node(mut s,heme.PRIMITIVE_NODE)
+            let source = s.selected
+            add_node(mut s,heme.INSTANCE_NODE)
+            let instance = s.selected
+            let cell = s.nodes[find_node(s.nodes,instance)].cell
+            connect(mut s,Endpoint { node: source,port: 0 },Endpoint { node: instance,port: 1 })
+            select_node(mut s,3)
+            edit_pick(mut s,.None,window,320.0,200.0,[])
+            assert s.selected == instance && !s.preview.graph.frame.recording
+            s.preview.graph.frame.recording = true
+            s.preview.graph.frame.edit_picking = true
+            s.preview.render()
+            assert s.preview.graph.frame.commands[12] >> 8 == (cell+1).to_u32()
+            select_node(mut s,3)
+            let sample: Vec<f32> = Vec.filled(8,0.0)
+            edit_pick(mut s,.None,window,320.0,200.0,sample)
+            assert s.selected == 3
+            sample[3] = (cell+1).to_f32()
+            edit_pick(mut s,.None,window,530.0,330.0,sample)
+            assert s.selected == instance
+            edit_pick(mut s,.None,window,50.0,50.0,sample)
+            assert s.selected == 3
+        }
+    }
+}
+
+test "windowless studio picks and child stage picks stay in their own frames" {
+    provide { std.Unsafe,Storage,SceneStorage,std.sys.MemFs,heme.modules.Native } {
+        let s = State.new()
+        let _ = new_scene(mut s)
+        switch_scene(mut s,2)
+        provide { BuiltinConstructors } {
+            add_node(mut s,heme.PRIMITIVE_NODE)
+            let source = s.selected
+            add_node(mut s,heme.INSTANCE_NODE)
+            connect(mut s,Endpoint { node: source,port: 0 },Endpoint { node: s.selected,port: 1 })
+        }
+        let mesh = s.selected
+        select_node(mut s,0)
+        edit_pick(mut s,.None,ROOT,320.0,200.0,[])
+        assert s.selected == mesh && s.preview.graph.frame.cells.len() == 2
+        provide { BuiltinConstructors } {
+            add_node(mut s,heme.WINDOW_NODE)
+            add_node(mut s,heme.RENDERER_NODE)
+        }
+        connect(mut s,Endpoint { node: mesh,port: 0 },Endpoint { node: s.selected,port: 1 })
+        switch_scene(mut s,1)
+        for _i in 0..2 {
+            provide { BuiltinConstructors } { add_node(mut s,heme.scene.INSTANCE) }
+            assert write_field(mut s,FieldRef { node: s.selected,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+        }
+        advance_scenes(mut s,0.1)
+        prepare_surfaces(mut s)
+        assert s.surfaces.len() == 2
+        let window = s.surfaces[1].window
+        s.monitor.folded = [1,2]
+        edit_pick(mut s,.Some(1),window,320.0,200.0,[])
+        assert s.monitor.selected is .Some(key) && key.index == 2 && key.node == mesh
+        assert s.monitor.folded == [1]
+    }
+}

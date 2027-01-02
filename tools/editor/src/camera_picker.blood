@@ -1,0 +1,94 @@
+namespace heme.editor
+
+@derive(Copy,Eq)
+pub enum CameraChoice { Scene, Virtual, Node(u64) }
+
+priv fn camera_node(s: State,owner: Option<u64>,id: u64) -> u64 {
+    if owner is .Some(i) {
+        if i >= s.children.list.len() { return ROOT }
+        for n in s.children.list[i].program.nodes { if n.id == id && n.kind == heme.CAMERA_NODE { return n.cell } }
+    } else {
+        for n in s.nodes { if n.id == id && n.kind == heme.CAMERA_NODE && !n.unavailable { return n.cell } }
+    }
+    ROOT
+}
+
+priv fn camera_name(s: State,owner: Option<u64>,id: u64) -> str {
+    if owner is .Some(i) && i < s.children.list.len() {
+        let item = s.children.list[i]
+        return live_name(s,LiveNode { index: i+1,ticket: item.ticket,scene: item.id,node: id })
+    }
+    let index = find_node(s.nodes,id)
+    if index == ROOT { return "Scene Camera" }
+    s.nodes[index].name.clone()
+}
+
+pub fn camera_button(s: State,owner: Option<u64>,window: u64,mut v: ui.View<Msg>,st: Styles) {
+    if !s.edit_viewport { return }
+    let c = edit_camera(s,owner,window)
+    let label = match c.choice {
+        .Scene => "Scene Camera", .Virtual => "Free Camera", .Node(id) => camera_name(s,owner,id)
+    }
+    button(mut v,"camera","$label  ▾",st.button,.OpenCamera(owner,window))
+}
+
+pub fn camera_picker(s: State,c: EditCamera,mut v: ui.View<Msg>,st: Styles) {
+    let rows: Vec<PickerRow> = [
+        PickerRow { label: "Scene Camera",action: .SelectCamera(.Scene),selected: c.choice == .Scene },
+        PickerRow { label: "Free Camera",action: .SelectCamera(.Virtual),selected: c.choice == .Virtual }]
+    let ids: Vec<u64> = []
+    if c.owner is .Some(i) {
+        if i < s.children.list.len() {
+            for n in s.children.list[i].program.nodes { if n.kind == heme.CAMERA_NODE && n.cell != ROOT { ids.push(n.id) } }
+        }
+    } else {
+        for n in s.nodes { if n.kind == heme.CAMERA_NODE && !n.unavailable && n.cell != ROOT { ids.push(n.id) } }
+    }
+    for id in ids {
+        let name = camera_name(s,c.owner,id)
+        rows.push(PickerRow { label: "$name  ·  #$id",action: .SelectCamera(.Node(id)),selected: c.choice == .Node(id) })
+    }
+    picker_window(s,"Edit Camera",rows,mut v,st)
+}
+
+pub fn camera_override(s: State,c: EditCamera,width: u64,height: u64,frame: heme.runtime.Frame) -> Option<heme.View3D> {
+    if c.choice is .Virtual { return c.free }
+    if c.choice is .Node(id) {
+        let cell = camera_node(s,c.owner,id)
+        if cell < frame.cells.len() { return .Some(heme.scene_view(cell+1,width,height,frame)) }
+    }
+    .None
+}
+
+pub fn stage_override(s: State,owner: Option<u64>,window: u64,size: heme.types.Texture,frame: heme.runtime.Frame) -> heme.StageView {
+    let c = edit_camera(s,owner,window)
+    let stage = c.transform()
+    stage.camera = camera_override(s,c,size.width.to_u64(),size.height.to_u64(),frame)
+    stage
+}
+
+pub fn free_camera(s: State,c: EditCamera) -> EditCamera {
+    let next = c
+    if c.choice is .Virtual { return next }
+    if next.free.is_none() {
+        if c.owner is .Some(i) && (i >= s.children.list.len() || !s.children.list[i].loaded || s.children.list[i].ticket+1 != c.ticket) { return next }
+        let pass = if c.window == ROOT { ROOT } else { edit_pass(s,c.owner,c.window) }
+        let frame = if c.owner is .Some(i) { s.children.list[i].graph.frame } else { s.preview.graph.frame }
+        if c.window != ROOT && c.window >= frame.cells.len() { return next }
+        let size = heme.Window.from_cell(c.window).size(frame)
+        let w = size.width.to_u64()
+        let h = size.height.to_u64()
+        next.free = .Some(camera_override(s,c,w,h,frame) ?? heme.renderer_view(pass,w,h,frame))
+    }
+    next.choice = .Virtual
+    next
+}
+
+pub fn select_camera(mut s: State,choice: CameraChoice) {
+    let c = std.mem.take(mut s.navigation.picker) ?? return
+    if c.owner is .Some(i) && (i >= s.children.list.len() || !s.children.list[i].loaded || s.children.list[i].ticket+1 != c.ticket) { return }
+    let next = if choice is .Virtual { free_camera(s,c) } else { c }
+    s.navigation.focus = .Some((c.owner,c.window,c.ticket))
+    next.choice = choice
+    save_camera(mut s,next)
+}

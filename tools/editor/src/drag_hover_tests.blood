@@ -6,7 +6,7 @@ priv fn draw_drag_test(mut scene: ui.Scene<Msg>, s: State, mut window: ui.Window
 }
 
 priv fn scene_node_rect(scene: ui.Scene<Msg>, id: u64) -> ui.Rect {
-    shown_rect(scene, ui.key("shell").child("editor").child("workspace").child("scene").child("nodes").child("node-$id"))
+    shown_rect(scene, dock_area_id(0).child("scene").child("nodes").child("node-$id"))
 }
 
 test "node drags focus Scene and graph destinations while preserving the source reference" {
@@ -45,7 +45,7 @@ test "node drags focus Scene and graph destinations while preserving the source 
         set_target(mut s, 0, .None)
         select_node(mut s, 3)
         draw_drag_test(mut scene, s, mut window)
-        let bounds = graph_rect(scene)
+        let bounds = graph_rect(s,scene)
         let node = s.nodes[find_node(s.nodes, 3)]
         let start = s.camera.screen(ui.canvas.Pt.new(node.x+30.0, node.y+8.0))
         graph_input(mut s, ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: start.x, y: start.y, rect: bounds, mods: ui.Mods { cmd: true }, time_ns: 0 })
@@ -75,7 +75,7 @@ test "field drags survive the source inspector disappearing and highlight only c
         let window = ui.Window.headless(.Dark)
         draw_drag_test(mut scene, s, mut window)
         let source = FieldRef { node: 3, part: .Member { property: 0, member: 0 } }
-        let handle = ui.key("shell").child("editor").child("workspace").child("inspector-scroll").child("properties-3").child("property-0").child("members").child("row-0").child("member-0").child("input").child("binding")
+        let handle = dock_area_id(1).child("inspector-scroll").child("properties-3").child("property-0").child("members").child("row-0").child("member-0").child("input").child("binding")
         let source_box = shown_rect(scene, handle)
         route_test_input(mut scene, mut s, .Down { x: source_box.x+9.0, y: source_box.y+10.0 })
         let row = scene_node_rect(scene, 1)
@@ -184,5 +184,61 @@ test "drag focus delay persists globally with module preferences" {
         assert globals.focus_delay_ms == 250 && globals.delay_text == "250"
         assert save_globals("",file,[],0)
         assert read_globals(file) is .Ok(instant) && instant.focus_delay_ms == 0
+    }
+}
+
+priv fn check_panel_input(mut s: State, scene: ui.Scene<Msg>) {
+    let stage = preview_bounds(s,scene,0)
+    let graph = graph_rect(s,scene)
+    let grid = shown_rect(scene,panel_root(s,"resources").child("resources"))
+    assert stage.w > 0.0 && graph.w > 0.0 && grid.w > 0.0
+    assert preview_hit(s,scene,stage.x+stage.w*0.5,stage.y+stage.h*0.5).is_some()
+    assert preview_hit(s,scene,graph.x+8.0,graph.y+8.0).is_none()
+    let zoom = s.camera.zoom
+    pinch_dock(mut s,scene,Pinch { x: graph.x+8.0,y: graph.y+8.0,factor: 1.25 })
+    assert s.camera.zoom == zoom*1.25 && s.resource_zoom == 100.0
+    pinch_dock(mut s,scene,Pinch { x: grid.x+8.0,y: grid.y+8.0,factor: 1.5 })
+    assert s.camera.zoom == zoom*1.25 && s.resource_zoom == 150.0
+}
+
+test "moved panels route pinch, picking and field drops to the displayed controls" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let scene = ui.Scene.open<Msg>(2048, 1440.0, 880.0)
+            let window = ui.Window.headless(.Dark)
+            move_panel(mut s,"graph",2,"")
+            move_panel(mut s,"resources",0,"")
+            move_panel(mut s,"viewport",1,"")
+            draw_drag_test(mut scene,s,mut window)
+            check_panel_input(mut s,scene)
+
+            select_node(mut s,3)
+            move_panel(mut s,"inspector",0,"")
+            let target = FieldRef { node: 3,part: .Member { property: 0,member: 0 } }
+            for maximized in ["","inspector"] {
+                s.docks.maximized = maximized.clone()
+                sync_docks(mut s)
+                draw_drag_test(mut scene,s,mut window)
+                let rect = shown_rect(scene,field_id(s,target))
+                assert field_at(s,scene,ui.canvas.Pt.new(rect.x+rect.w*0.5,rect.y+rect.h*0.5)) == .Some(target)
+            }
+        }
+    }
+}
+
+test "split panes independently route graph zoom, resource zoom and viewport picking" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            let scene = ui.Scene.open<Msg>(4096, 1640.0, 1000.0)
+            let window = ui.Window.headless(.Dark)
+            split_panel(mut s,"graph",2,.Right)
+            split_panel(mut s,"resources",0,.Bottom)
+            draw_drag_test(mut scene,s,mut window)
+            check_panel_input(mut s,scene)
+            let stage = preview_bounds(s,scene,0)
+            assert stage.x+stage.w <= graph_rect(s,scene).x
+        }
     }
 }

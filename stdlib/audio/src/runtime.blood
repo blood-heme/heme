@@ -150,7 +150,7 @@ priv fn blueprint(description: heme.schema.Description,values: [f64]) -> Result<
 }
 
 priv fn watch(cell: u64,mut frame: heme.runtime.Frame,job: heme.runtime.Job) -> heme.schema.Activation {
-    frame.cells[cell].numbers[15] = frame.cells[cell].numbers[0]
+    frame.set_number(cell,15,frame.number(cell,0))
     heme.schema.Activation { drivers: [job] }
 }
 
@@ -162,7 +162,7 @@ priv fn rising(mut data: heme.runtime.Cell) -> bool {
 
 priv fn make_voice(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
     let v = Voice {}
-    blueprint(voice(c.frame.cells.len(),c.frame),[v.waveform,v.frequency,v.width,v.gate,v.attack,v.decay,v.sustain,v.release,v.cutoff,v.resonance])
+    blueprint(voice(c.frame.cell_count(),c.frame),[v.waveform,v.frequency,v.width,v.gate,v.attack,v.decay,v.sustain,v.release,v.cutoff,v.resonance])
 }
 
 priv fn voice(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
@@ -174,21 +174,21 @@ priv fn activate_voice(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.A
 }
 
 priv fn poll_voice(source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    if !rising(mut frame.cells[cell]) { return false }
+    if !frame.edit_cell(cell,rising) { return false }
     play_voice(source,cell,mut frame)
 }
 
 priv fn play_voice(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    let n = frame.cells[cell].numbers
+    let n = frame.numbers(cell)
     if n[1] <= 0.0 { return false }
     let v = Voice { waveform: n[2],frequency: n[3],width: n[4],gate: n[5],attack: n[6],decay: n[7],sustain: n[8],release: n[9],cutoff: n[10],resonance: n[11] }
-    frame.sounds.push(v.samples(n[1]))
+    frame.play_samples(v.samples(n[1]))
     true
 }
 
 priv fn make_effect(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
     let v = Effect {}
-    blueprint(effect(c.frame.cells.len(),c.frame),[v.preset,v.duration,v.start,v.end])
+    blueprint(effect(c.frame.cell_count(),c.frame),[v.preset,v.duration,v.start,v.end])
 }
 
 priv fn effect(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
@@ -200,21 +200,21 @@ priv fn activate_effect(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.
 }
 
 priv fn poll_effect(source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    if !rising(mut frame.cells[cell]) { return false }
+    if !frame.edit_cell(cell,rising) { return false }
     play_effect(source,cell,mut frame)
 }
 
 priv fn play_effect(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    let n = frame.cells[cell].numbers
+    let n = frame.numbers(cell)
     if n[1] <= 0.0 { return false }
     let v = Effect { preset: n[2],duration: n[3],start: n[4],end: n[5] }
-    frame.sounds.push(v.samples(n[1]))
+    frame.play_samples(v.samples(n[1]))
     true
 }
 
 priv fn make_cue(c: heme.schema.Context) -> Result<heme.schema.Blueprint,str> {
     let v = Cue {}
-    blueprint(cue(c.frame.cells.len(),c.frame),[v.preset])
+    blueprint(cue(c.frame.cell_count(),c.frame),[v.preset])
 }
 
 priv fn cue(cell: u64,_frame: heme.runtime.Frame) -> heme.schema.Description {
@@ -226,14 +226,14 @@ priv fn activate_cue(cell: u64,mut frame: heme.runtime.Frame) -> heme.schema.Act
 }
 
 priv fn poll_cue(source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    if !rising(mut frame.cells[cell]) { return false }
+    if !frame.edit_cell(cell,rising) { return false }
     play_cue(source,cell,mut frame)
 }
 
 priv fn play_cue(_source: u64,cell: u64,mut frame: heme.runtime.Frame) -> bool {
-    let n = frame.cells[cell].numbers
+    let n = frame.numbers(cell)
     if n[1] <= 0.0 { return false }
     let v = Cue { preset: n[2] }
-    frame.sounds.push(v.samples(n[1]))
+    frame.play_samples(v.samples(n[1]))
     true
 }

@@ -1,5 +1,80 @@
 Unreleased
 ----------
+
+0.1.0-alpha.4 (2027-01-02)
+--------------------------
+- Display and Scaled windows now fit the editor viewport at their original
+  aspect ratio. Fixed windows can opt into the same fit with Fullscreen.
+- In Edit mode, click objects to select them and pick a camera per window.
+  In Free Camera, drag to look around while using WASD to fly, Q/E to
+  descend or ascend, middle-drag to pan and scroll to zoom at the cursor.
+  Interact restores the running scene's camera.
+- Graph changes now invalidate cached wire routes directly, eliminating
+  per-frame layout comparisons.
+- The graph reuses wire routes and hit-test geometry during playback, pan
+  and zoom. Dragging a new connection only reroutes its moving preview
+  while the card layout stays unchanged.
+- Graph connections bend around intervening cards. Hover and right-click
+  follow the visible path, including property bindings.
+- Fixed a native link failure in Build and Run when macOS selects Xcode
+  despite Heme using the standalone Command Line Tools SDK.
+- Fixed group input and output paths drawing solid. Their dashed strokes now
+  distinguish exposed sockets from explicit graph connections.
+- Split panes horizontally or vertically by dragging a tab to an edge.
+  Compact tabs fit their labels. Graph zoom and Fit share a single row with
+  clickable breadcrumbs, also available in the resource inspector.
+- Read-only fields use a lighter background and a dark border.
+- Drag, reorder and maximize tabs in four editor areas. Heme saves the
+  workspace locally across projects. Use View → Reset Layout to start over.
+  Graph and Resources can stay open together with independent zoom controls.
+- Hemods can register interactive panels through the same DockPanel API as
+  built-in tabs. The Extensible Editor example includes a Dial Monitor.
+- Exposed group sockets now show dotted paths to their child nodes even
+  before an external connection is made. These paths are read-only.
+- Resource pickers open the assigned asset from a wrench beside the field.
+  Compact inspector breadcrumbs return to the parent asset or original node.
+- Node context menus include actions from the same descriptions as the
+  inspector. Use Edit Scene on a Scene or Scene Spawner to open its source.
+- Windows support Fixed, Display and Scaled resolution and opt-in FPS,
+  frame time, GPU time and render dimensions across Metal and WebGPU.
+  Blood and hemods share the Window API. Stillwater draws its own FPS
+  and resolution display using Window properties.
+- Added an editable FXAA material preset to Render Settings on Metal and
+  WebGPU. Stillwater starts on Medium and offers a live quality picker.
+  WGSL shaders can read sampler dimensions with sampleSize(slot).
+- Added Stillwater with pine reflections, a bobbing rowboat, adjustable
+  waves, a limited camera orbit and a 10-minute day with a fading time slider.
+  A 3D terrain grid, volumetric pines and a voxel boat share one ray tracer
+  for the camera and water reflections. Both rays skip empty regions at full
+  resolution. Drag to orbit through 24 degrees.
+  A fullscreen button is available on both web views in supported browsers.
+  Stillwater is now the homepage demo and has its own /demo/stillwater/ page.
+- Added 13. Type Specimen with an embedded TrueType font, Unicode text and
+  interactive resizing. Moved the games to G01. Ion Wake and G02. Last Fare.
+- Added five playable examples for render textures and post-processing,
+  particles, synthesis, 3D picking and camera control, and nine-slice GUI skins.
+- Added an example guide and a full example build and playback check. The
+  two inline Blood examples now reference the optional module locally.
+- Saving upgrades project folders to format 2 and records the editor version.
+  Older editors cannot open upgraded folders. Use Save As to retain a copy.
+  The editor and exporter reject newer projects before loading their scenes.
+- Module loaders check minimum engine versions and reject ambiguous targets.
+  Native and source modules must match the Blood toolchain.
+- Native API 7 introduces borrowed host handles for runtime and editor
+  callbacks. Rebuild older native archives with the new registration adapter.
+  Versioned SDK capabilities are checked at load time. Optional editor
+  controls negotiate independently of runtime registration.
+- Added Night Ferry at /demo/night-ferry/ and an alpha compatibility notice.
+- Added Pointer Events 3D, Pointer Ray, Raycast 3D and Collider 3D. Metal
+  and WebGPU can pick the visible surface after vertex deformation.
+- Last Fare uses mesh picks for its lever, Spin button, reels and holds.
+  Last Fare and Ion Wake now open on compact graphs with nested groups.
+- Added picking callbacks to the hemod SDK and an opt-out for unused
+  composite ports. Rebuild native and editor modules with this checkout.
+- Added searchable inspector pickers for resource and property choices,
+  shader inputs, samplers, anti-aliasing and post-processing materials.
+- Last Fare supports dragging to look around the cabinet. Only the Spin
+  button and lever start a spin. Reel and Hold clicks follow the view.
 - Deferred editor preview rendering during connection restoration so large
   scenes open without drawing a frame for every wire.
 - Added depth-tested triangle meshes, a Cylinder primitive and optional

@@ -36,14 +36,14 @@ test "composite is one node with boundary ports and double click opens its live 
         assert s.scope == group
         assert graph_visible(s, s.nodes[find_node(s.nodes, 3)]) && !graph_visible(s, s.nodes[find_node(s.nodes, 1)])
         assert s.preview.graph.advance(1.0/60.0)
-        s.show_scene = false
+        show_panel(mut s,"scene",false)
         let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
         let shell = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
         route_test_input(mut scene, mut s, .Activate { id: ui.key("shell").child("editor").child("toolbar").child("scene-toggle") })
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
         assert s.show_scene
-        let list = ui.key("shell").child("editor").child("workspace").child("scene").child("nodes")
+        let list = dock_area_id(0).child("scene").child("nodes")
         assert scene.control(list.child("node-3")).is_some()
         assert scene.control(list.child("node-1")).is_none()
         shell.core.plan_frame()
@@ -124,4 +124,34 @@ test "implicit boundary links cannot be disconnected inside the composite but re
         assert s.edges.len() == 2 && !s.preview.graph.advance(1.0/60.0)
     }
     }
+}
+
+test "disconnected group inputs and outputs retain their dotted paths" {
+    provide { std.Unsafe, heme.editor.Storage, heme.editor.SceneStorage, std.sys.MemFs } {
+        provide { NoFilePicker, BuiltinConstructors, BuiltinValueEffects } {
+            let s = State.sprite_example(test_texture())
+            s.edges = []
+            let group = group_nodes(mut s, [2, 3])
+            open_graph(mut s, group, 760.0, 440.0)
+            for input in [true, false] {
+                let .Some(rect) = boundary_rect(s, input) else { assert false; return }
+                let row: u64 = 0
+                for port in s.nodes[find_node(s.nodes, group)].ports {
+                    if port.input != input { continue }
+                    let links = boundary_links(s, port, rect, row)
+                    assert links.len() == 1 && links[0].0.x < links[0].1.x
+                    row += 1
+                }
+                assert row > 0
+            }
+            assert s.edges.is_empty()
+        }
+    }
+}
+
+test "boundary wires enable the canvas dash flag and leave explicit wires solid" {
+    let boundary = wire_style(0xffffff,2.0,true)
+    assert (boundary.caps & ui.CAP_DASH) != 0
+    assert boundary.dash_period > 0.0 && boundary.dash_duty > 0.0 && boundary.dash_duty < 1.0
+    assert (wire_style(0xffffff,1.5,false).caps & ui.CAP_DASH) == 0
 }

@@ -1,0 +1,176 @@
+namespace heme.editor
+
+// Store only the last visible graph, in world coordinates. A wire's endpoints
+// and clearance determine its route. Color, labels and camera do not.
+@derive(Copy)
+pub struct WireSpec {
+    pub a: ui.canvas.Pt
+    pub b: ui.canvas.Pt
+    pub color: u32
+    pub width: f32
+    pub implicit: bool = false
+    pub edge: Option<Edge> = .None
+    pub binding: Option<FieldRef> = .None
+}
+
+pub struct WirePath {
+    pub spec: WireSpec
+    pub turns: Vec<WireTurn>
+    pub samples: Vec<ui.canvas.Pt>
+}
+
+pub struct WireCache {
+    pub dirty: bool = true
+    pub preview_dirty: bool = false
+    pub preview: bool = false
+    pub scope: u64 = ROOT
+    pub layout: PropertyLayout = PropertyLayout {}
+    pub cards: Vec<ui.Rect> = []
+    pub paths: Vec<WirePath> = []
+}
+
+priv fn wire_specs(s: State,layout: PropertyLayout) -> Vec<WireSpec> {
+    let wires: Vec<WireSpec> = []
+    for link in s.bindings.links {
+        let a = layout.point(s,link.source,false) ?? continue
+        let b = layout.point(s,link.target,true) ?? continue
+        wires.push(WireSpec { a,b,color: 0xb49af9,width: 1.6,binding: .Some(link.target) })
+    }
+    for input in [true,false] {
+        let rect = boundary_rect(s,input) ?? continue
+        let row: u64 = 0
+        for port in s.nodes[find_node(s.nodes,s.scope)].ports {
+            if port.input != input { continue }
+            for points in boundary_links(s,port,rect,row) {
+                wires.push(WireSpec { a: points.0,b: points.1,color: port.color,width: 2.0,implicit: true })
+            }
+            row += 1
+        }
+    }
+    for edge in s.edges {
+        if implicit_link(s,edge) { continue }
+        let points = display_edge(s,edge) ?? continue
+        wires.push(WireSpec { a: points.0,b: points.1,color: port_at(s,edge.source).color,width: 1.5,edge: .Some(edge) })
+    }
+    wires
+}
+
+// The temporary path is always last. Pointer motion never rebuilds the graph.
+priv fn preview_spec(s: State,layout: PropertyLayout) -> Option<WireSpec> {
+    if s.gesture is .Property { start,cursor } && layout.point(s,start.field,start.input) is .Some(origin) {
+        return .Some(WireSpec { a: if start.input { cursor } else { origin },b: if start.input { origin } else { cursor },color: 0xb49af9,width: 2.5 })
+    }
+    if s.gesture is .Wire { slot,start,cursor,.. } && slot >= slot_edges(s,start).len() {
+        let target = if hit_port(s,cursor) is .Some(end) && compatible(s,start,end) { slot_point(s,end,slot_edges(s,end).len()) } else { cursor }
+        let origin = slot_point(s,start,slot)
+        let port = port_at(s,start)
+        return .Some(WireSpec { a: if port.input { target } else { origin },b: if port.input { origin } else { target },color: port.color,width: 2.5 })
+    }
+    .None
+}
+
+priv fn same_cards(previous: [ui.Rect],next: [ui.Rect]) -> bool {
+    if previous.len() != next.len() { return false }
+    for i in 0..next.len() {
+        let a = previous[i]
+        let b = next[i]
+        if a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h { return false }
+    }
+    true
+}
+
+priv fn routed_path(cards: [ui.Rect],spec: WireSpec) -> WirePath {
+    let turns = wire_turns(cards,spec.a,spec.b,spec.implicit)
+    let samples: Vec<ui.canvas.Pt> = []
+    if spec.binding.is_some() || spec.edge.is_some() { samples = wire_samples(spec.a,spec.b,turns) }
+    WirePath { spec,turns: move turns,samples: move samples }
+}
+
+// Return the number of actual router runs, including straight paths.
+priv fn refresh_paths(mut cache: WireCache,scope: u64,move cards: Vec<ui.Rect>,specs: [WireSpec]) -> u64 {
+    cache.dirty = false
+    cache.preview = false
+    cache.preview_dirty = true
+    let invalid = scope != cache.scope || !same_cards(cache.cards,cards)
+    if invalid {
+        cache.scope = scope
+        cache.cards = move cards
+        cache.paths.clear()
+    }
+    while cache.paths.len() > specs.len() { let _ = cache.paths.pop() ?? break }
+    let count: u64 = 0
+    for i in 0..specs.len() {
+        let spec = specs[i]
+        if i < cache.paths.len() {
+            let old = cache.paths[i].spec
+            if old.a == spec.a && old.b == spec.b && old.implicit == spec.implicit &&
+                (old.edge.is_some() || old.binding.is_some()) == (spec.edge.is_some() || spec.binding.is_some()) {
+                cache.paths[i].spec = spec
+                continue
+            }
+            cache.paths[i] = routed_path(cache.cards,spec)
+        } else { cache.paths.push(routed_path(cache.cards,spec)) }
+        count += 1
+    }
+    count
+}
+
+priv fn refresh_preview(mut cache: WireCache,next: Option<WireSpec>) -> u64 {
+    cache.preview_dirty = false
+    if cache.preview { let _ = cache.paths.pop() ?? return 0 }
+    cache.preview = next.is_some()
+    let .Some(spec) = next else { return 0 }
+    cache.paths.push(routed_path(cache.cards,spec))
+    1
+}
+
+pub fn invalidate_wire_routes(mut s: State) { s.wires.dirty = true }
+
+pub fn wire_routes_current(s: State) -> bool {
+    !s.wires.dirty && !s.wires.preview_dirty && s.wires.scope == s.scope
+}
+
+pub fn reveal_graph_fields(mut s: State,next: Option<u64>) {
+    if next == s.reveal_properties { return }
+    s.reveal_properties = next
+    invalidate_wire_routes(mut s)
+}
+
+pub fn set_graph_gesture(mut s: State,next: GraphGesture) {
+    let old = s.gesture
+    s.gesture = next
+    if old is .Property { start: previous,.. } && next is .Property { start,.. } && previous.field == start.field {
+        s.wires.preview_dirty = true
+    } else if old is .Property { .. } || next is .Property { .. } {
+        // A property drag keeps its source row visible after Control is released.
+        invalidate_wire_routes(mut s)
+    } else if old is .Wire { .. } || next is .Wire { .. } {
+        s.wires.preview_dirty = true
+    }
+}
+
+pub fn prepare_wire_routes(mut s: State) -> u64 {
+    if !s.graph_view || wire_routes_current(s) { return 0 }
+    if !s.wires.dirty && s.wires.scope == s.scope {
+        let preview = preview_spec(s,s.wires.layout)
+        return refresh_preview(mut s.wires,preview)
+    }
+    let layout = property_layout(s)
+    let cards = wire_obstacles(s,layout)
+    let specs = wire_specs(s,layout)
+    let scope = s.scope
+    s.wires.layout = move layout
+    let count = refresh_paths(mut s.wires,scope,move cards,specs)
+    let preview = preview_spec(s,s.wires.layout)
+    count + refresh_preview(mut s.wires,preview)
+}
+
+// Direct/headless callers can draw or hit-test without the desktop frame loop.
+priv fn initial_routes(s: State) -> WireCache {
+    let layout = property_layout(s)
+    let cache = WireCache {}
+    let _ = refresh_paths(mut cache,s.scope,wire_obstacles(s,layout),wire_specs(s,layout))
+    let _ = refresh_preview(mut cache,preview_spec(s,layout))
+    cache.layout = move layout
+    cache
+}

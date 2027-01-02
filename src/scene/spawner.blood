@@ -26,6 +26,7 @@ priv struct SpawnProperties {
 
 pub fn describe_spawner(cell: u64,frame: heme.runtime.Frame) -> heme.schema.Description {
     let node = heme.signal_node(cell,SPAWNER,"Scene Spawner",[],[],read_instance)
+    node.actions.push(heme.schema.Action { label: "Edit Scene", command: "scene.edit", field: "Scene" })
     node.properties = heme.schema.properties<SpawnProperties>([
         heme.schema.Accessor { key: "Scene",get: .Some(read_instance),set: .Some(set_instance) }])
     node.activate = .Some(activate_spawner)

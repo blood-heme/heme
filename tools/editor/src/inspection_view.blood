@@ -15,7 +15,7 @@ priv fn probe_at(s: State, point: ui.canvas.Pt) -> Option<Probe> {
 }
 
 pub fn update_probe(mut s: State,rect: ui.Rect,point: ui.canvas.Pt,valid: bool) {
-    if !valid || !s.graph_view || s.resource_tab || s.project_settings || s.context.is_some() ||
+    if !valid || !s.graph_view || s.project_settings || s.context.is_some() ||
         s.binding_menu.is_some() || s.value_popup.is_some() || s.transfer.is_some() || !(s.gesture is .None) || !contains(rect,point) {
         s.hover_probe = .None
         return

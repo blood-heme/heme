@@ -122,6 +122,10 @@ pub fn observe(mut observer: heme.runtime.Observer,scene: u64,mut graph: heme.ru
     heme.runtime.Tap.stage(mut observer,0,scene,heme.schema.ROOT,heme.schema.ROOT,0,true)
     if root_nodes is .Some(nodes) { observer.inventory(0,nodes) }
     let changed = step_with(mut observer,scene,mut graph,mut children,shared,delta,plan,code)
+    observer.capture_windows(0,graph.frame)
+    for i in 0..children.len() {
+        if children[i].loaded { observer.capture_windows(i+1,children[i].graph.frame) }
+    }
     for i in children.len()+1..observer.stages.len() { observer.retire(i) }
     changed
 }

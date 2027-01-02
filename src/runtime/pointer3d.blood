@@ -1,0 +1,161 @@
+namespace heme
+
+pub const POINTER_CELLS: u64 = 7
+pub const POINTER3_TAG: u64 = 0x48454d455049434b
+pub const POINTER3_NODE: str = "heme.pointer_events_3d"
+
+@derive(Copy)
+pub struct PointerEvents3D { pub cell: u64 }
+pub fn PointerEvents3D.new(renderer: Renderer2D) -> PointerEvents3D needs { runtime.Session } {
+    let data = pointer_state()
+    data.integers[1] = renderer.cell+1
+    let cell = runtime.Session.create(data)
+    for _i in 1..POINTER_CELLS { let _ = runtime.Session.create(runtime.Cell {}) }
+    runtime.Session.drive(runtime.Job { context: cell,invoke: publish_pick })
+    PointerEvents3D { cell }
+}
+pub fn pointer_state() -> runtime.Cell {
+    let data = runtime.Cell {}
+    data.integers[15] = POINTER3_TAG
+    data
+}
+
+pub fn MeshInstance.pick_id(mesh: MeshInstance,frame: runtime.Frame) -> f64 { frame.cells[mesh.cell].numbers[6] }
+pub fn MeshInstance.set_pick_id(mesh: MeshInstance,mut frame: runtime.Frame,id: f64) {
+    frame.cells[mesh.cell].numbers[6] = id
+    frame.cells[mesh.cell].revision += 1
+}
+
+// The signed one-based object index preserves the sign of normal.z. Zero is
+// a valid GPU miss, distinct from a host without a pick buffer.
+pub fn gpu_hit(frame: runtime.Frame,sample: [f32],origin: types.Vector3) -> Option<Hit3D> {
+    if sample.len() != 8 { return .None }
+    for value in sample { if !std.f64.is_finite(value.to_f64()) { return .None } }
+    let id = std.f64.abs(sample[3].to_f64())
+    if id < 1.0 || id > frame.cells.len().to_f64() { return .None }
+    let cell = id.to_u64()-1
+    if frame.cells[cell].integers[0] != 10 || !scene.available(cell,frame) { return .None }
+    let p = point3(sample[0].to_f64(),sample[1].to_f64(),sample[2].to_f64())
+    let delta = offset3(p,origin,-1.0)
+    let x = 2.0*sample[4].to_f64()-1.0
+    let y = 2.0*sample[5].to_f64()-1.0
+    let z = std.f64.sqrt(std.num.max(0.0,1.0-x*x-y*y))
+    .Some(Hit3D { object: MeshInstance { cell },point: p,distance: std.f64.sqrt(dot3(delta,delta)),
+        normal: unit3(point3(x,y,if sample[3]<0.0 { -z } else { z })),uv: types.Vector2 { x: sample[6].to_f64(),y: sample[7].to_f64() } })
+}
+
+@derive(Copy)
+pub struct PointerEvent3D {
+    pub hover: u64 = schema.ROOT
+    pub previous: u64 = schema.ROOT
+    pub capture: u64 = schema.ROOT
+    pub entered: bool = false
+    pub exited: bool = false
+    pub pressed: bool = false
+    pub released: bool = false
+    pub clicked: bool = false
+    pub drag: bool = false
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+}
+
+// The press owns the drag until release, even across other objects or empty space.
+pub fn pointer_event(mut data: runtime.Cell,x: f64,y: f64,down: f64,hit: Option<Hit3D>,key: f64) -> PointerEvent3D {
+    if x < 0.0 || y < 0.0 {
+        // Leaving an embedded viewport is not a drag to (-1,-1).
+        if data.integers[3] != 0 { data.integers[3] = 2 }
+    }
+    let next = if hit is .Some(h) { h.object.cell } else { schema.ROOT }
+    let old = if data.integers[0] == 0 { schema.ROOT } else { data.integers[0]-1 }
+    let event = PointerEvent3D { hover: next,previous: old,entered: next != old && next != schema.ROOT,exited: next != old && old != schema.ROOT }
+    data.integers[0] = if next == schema.ROOT { 0 } else { next+1 }
+    if hit is .Some(h) {
+        data.numbers[0] = h.point.x; data.numbers[1] = h.point.y; data.numbers[2] = h.point.z
+        data.numbers[3] = h.normal.x; data.numbers[4] = h.normal.y; data.numbers[5] = h.normal.z
+        data.numbers[6] = h.uv.x; data.numbers[7] = h.uv.y; data.numbers[8] = h.distance
+    } else { for i in 0..9 { data.numbers[i] = 0.0 } }
+    data.numbers[9] = key
+    data.numbers[10] = x; data.numbers[11] = y
+    if down > 0.0 && data.integers[3] == 0 {
+        data.integers[3] = 1
+        data.integers[2] = data.integers[0]
+        data.integers[6] = x.to_bits(); data.integers[7] = y.to_bits()
+        event.pressed = true
+    }
+    if data.integers[3] != 0 {
+        if data.integers[2] != 0 { event.capture = data.integers[2]-1 }
+        let dx = if x < 0.0 { 0.0 } else { x-std.f64.from_bits(data.integers[6]) }
+        let dy = if y < 0.0 { 0.0 } else { y-std.f64.from_bits(data.integers[7]) }
+        if data.integers[3] == 2 || dx*dx+dy*dy >= 25.0 {
+            data.integers[3] = 2
+            event.drag = dx != 0.0 || dy != 0.0
+            event.dx = dx; event.dy = dy
+            if x >= 0.0 && y >= 0.0 { data.integers[6] = x.to_bits(); data.integers[7] = y.to_bits() }
+            data.integers[8] = (std.f64.from_bits(data.integers[8])+dx).to_bits()
+            data.integers[9] = (std.f64.from_bits(data.integers[9])+dy).to_bits()
+        }
+        if down == 0.0 {
+            event.released = true
+            event.clicked = data.integers[3] == 1 && event.capture == next && next != schema.ROOT
+            if event.clicked { data.numbers[14] += 1.0; data.integers[12] = key.to_bits() }
+            data.integers[3] = 0
+        }
+    }
+    if event.exited { data.integers[10] = old+1 }
+    let flags = [event.entered,event.exited,event.pressed,event.released,event.clicked,event.drag]
+    for i in 0..flags.len() { if flags[i] { data.integers[4] |= 1 << i } }
+    data.revision += 1
+    event
+}
+
+pub fn PointerEvents3D.feed(pointer: PointerEvents3D,mut frame: runtime.Frame,x: f64,y: f64,down: f64,hit: Option<Hit3D>) -> PointerEvent3D {
+    let key = if hit is .Some(h) { h.object.pick_id(frame) } else { 0.0 }
+    pointer_event(mut frame.cells[pointer.cell],x,y,down,hit,key)
+}
+
+pub fn pick_surface(mut frame: runtime.Frame,window: u64,x: f64,y: f64,down: f64,sample: [f32]) {
+    for i in 0..frame.cells.len() {
+        if frame.cells[i].integers[15] != POINTER3_TAG { continue }
+        let source = frame.cells[i].integers[1]
+        if source == 0 || source > frame.cells.len() { continue }
+        let pass = source-1
+        let renderer = Renderer2D.from_cell(pass,frame)
+        let owner = renderer.window(frame)
+        if owner.cell >= frame.cells.len() || (window != schema.ROOT && owner.cell != window) { continue }
+        let size = owner.size(frame)
+        let width = size.width.to_u64()
+        let height = size.height.to_u64()
+        let ray = renderer_view(pass,width,height,frame).pointer_ray(width,height,x,y)
+        let mode = frame.cells[i].integers[11]
+        let hit: Option<Hit3D> = .None
+        if x >= 0.0 && y >= 0.0 && x < width.to_f64() && y < height.to_f64() {
+            if mode == 0 && !sample.is_empty() {
+                hit = gpu_hit(frame,sample,ray.origin)
+                if hit is .Some(h) && frame.cells[h.object.cell].integers[1] != pass { hit = .None }
+            } else {
+                hit = renderer.raycast(frame,ray,if mode == 2 { .Bounds } else if mode == 3 { .Collider } else { .Mesh })
+            }
+        }
+        let pointer = PointerEvents3D { cell: i }
+        let _ = pointer.feed(mut frame,x,y,down,hit)
+    }
+}
+
+pub fn PointerEvents3D.hit(pointer: PointerEvents3D,frame: runtime.Frame) -> Option<Hit3D> {
+    let d = frame.cells[pointer.cell]
+    if d.integers[0] == 0 || d.integers[0] > frame.cells.len() { return .None }
+    .Some(Hit3D { object: MeshInstance { cell: d.integers[0]-1 },distance: d.numbers[8],
+        point: point3(d.numbers[0],d.numbers[1],d.numbers[2]),normal: point3(d.numbers[3],d.numbers[4],d.numbers[5]),
+        uv: types.Vector2 { x: d.numbers[6],y: d.numbers[7] } })
+}
+
+pub fn PointerEvents3D.events(pointer: PointerEvents3D,frame: runtime.Frame) -> PointerEvent3D {
+    let d = frame.cells[pointer.cell]
+    let flags = d.integers[5]
+    PointerEvent3D {
+        hover: if d.integers[0] == 0 { schema.ROOT } else { d.integers[0]-1 },
+        previous: if d.integers[10] == 0 { schema.ROOT } else { d.integers[10]-1 },
+        capture: if d.integers[2] == 0 { schema.ROOT } else { d.integers[2]-1 },
+        entered: flags&1 != 0,exited: flags&2 != 0,pressed: flags&4 != 0,released: flags&8 != 0,
+        clicked: flags&16 != 0,drag: flags&32 != 0,dx: d.numbers[12],dy: d.numbers[13] }
+}

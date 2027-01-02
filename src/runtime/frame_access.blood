@@ -1,0 +1,26 @@
+namespace heme.runtime
+
+pub fn Frame.cell_count(f: Frame) -> u64 { let get = f.sdk.slots.count; get(f) }
+pub fn Frame.number(f: Frame,c: u64,i: u64) -> f64 { let get = f.sdk.slots.number; get(f,c,i) }
+pub fn Frame.index(f: Frame,c: u64,i: u64) -> u64 { let get = f.sdk.slots.index; get(f,c,i) }
+pub fn Frame.version(f: Frame,c: u64) -> u64 { let get = f.sdk.slots.version; get(f,c) }
+pub fn Frame.numbers(f: Frame,c: u64) -> [f64;16] { let get = f.sdk.slots.numbers; get(f,c) }
+pub fn Frame.indices(f: Frame,c: u64) -> [u64;16] { let get = f.sdk.slots.indices; get(f,c) }
+pub fn Frame.snapshot(f: Frame,c: u64) -> Cell { let get = f.sdk.slots.read; get(f,c) }
+pub fn Frame.replace_cell(mut f: Frame,c: u64,data: Cell) { let put = f.sdk.slots.write; put(mut f,c,data) }
+pub fn Frame.set_number(mut f: Frame,c: u64,i: u64,n: f64) { let put = f.sdk.slots.set_number; put(mut f,c,i,n) }
+pub fn Frame.set_index(mut f: Frame,c: u64,i: u64,n: u64) { let put = f.sdk.slots.set_index; put(mut f,c,i,n) }
+pub fn Frame.touch(mut f: Frame,c: u64) { let bump = f.sdk.slots.touch; bump(mut f,c) }
+pub fn Frame.edit_cell(mut f: Frame,c: u64,apply: fn(mut Cell) -> bool) -> bool {
+    let edit = f.sdk.slots.edit
+    edit(mut f,c,apply)
+}
+pub fn Frame.step_cell(mut f: Frame,c: u64,apply: fn(mut Cell,f64) -> bool) -> bool {
+    let step = f.sdk.slots.step
+    step(mut f,c,apply)
+}
+pub fn Frame.seconds(frame: Frame) -> f64 { let read = frame.sdk.elapsed; read(frame) }
+pub fn Frame.play_samples(mut frame: Frame,move samples: Vec<f32>) {
+    let enqueue = frame.sdk.audio.enqueue
+    enqueue(mut frame,move samples)
+}

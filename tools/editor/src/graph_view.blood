@@ -1,27 +1,37 @@
 namespace heme.editor
 
+pub const GRAPH_TOOLBAR_HEIGHT: f32 = 28.0
+
 pub fn graph_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32, st: Styles) {
-    let anchor = ui.canvas.Pt.new(width*0.5, (height-56.0)*0.5)
-    v.col("graph-panel", ui.Box { h: .Fixed { pt: height }, gap: 4.0 }) { mut v =>
-        v.row("breadcrumbs", ui.Box { h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center }) { mut v =>
-            button(mut v, "root", "Scene", st.button, .OpenGraph { id: 0, width, height: height-56.0 })
-            for id in scope_path(s) {
-                v.text("separator-$id", "/", st.muted)
-                button(mut v, "scope-$id", s.nodes[find_node(s.nodes, id)].name, st.button, .OpenGraph { id, width, height: height-56.0 })
+    let canvas_h = std.num.max(1.0f32,height-GRAPH_TOOLBAR_HEIGHT)
+    let anchor = ui.canvas.Pt.new(width*0.5,canvas_h*0.5)
+    let path: Vec<Breadcrumb> = [Breadcrumb { key: "root",label: "Scene",
+        action: if s.scope == 0 { .None } else { .Some(.OpenGraph { id: 0,width,height: canvas_h }) } }]
+    for id in scope_path(s) {
+        path.push(Breadcrumb { key: "scope-$id",label: s.nodes[find_node(s.nodes,id)].name.clone(),
+            action: if id == s.scope { .None } else { .Some(.OpenGraph { id,width,height: canvas_h }) } })
+    }
+    let compact = width < 215.0
+    let unit = if compact { 17.0f32 } else { 22.0f32 }
+    let control = v.style(ui.Style { font: ui.Font.sized(if compact { 10.0 } else { 12.0 },ui.FACE_MEDIUM),
+        color: .Some(ink(0xe4e4e7)),hover_bg: .Some(ink(0x35353b)),pressed_bg: .Some(ink(0x111113)),radius: 4.0 })
+    v.col("graph-panel",ui.Box { h: .Fixed { pt: height },gap: 0.0 }) { mut v =>
+        v.row("toolbar",ui.Box { h: .Fixed { pt: GRAPH_TOOLBAR_HEIGHT },pad: ui.Insets.xy(5.0,0.0),align: .Center }) { mut v =>
+            breadcrumbs(mut v,path,width-10.0-unit*5.5,st)
+            v.row("camera",ui.Box { w: .Fixed { pt: unit*5.5 },align: .Center,gap: 0.0 }) { mut v =>
+                v.button_box("out","−",.Fixed { pt: unit },.Fixed { pt: 22.0 },control,.Zoom { factor: 0.8,anchor })
+                v.button_box("reset","${(s.camera.zoom*100.0).to_u32()}%",.Fixed { pt: unit*2.0 },.Fixed { pt: 22.0 },control,.Zoom { factor: 1.0/s.camera.zoom,anchor })
+                v.button_box("in","+",.Fixed { pt: unit },.Fixed { pt: 22.0 },control,.Zoom { factor: 1.25,anchor })
+                v.button_box("fit","Fit",.Fixed { pt: unit*1.5 },.Fixed { pt: 22.0 },control,.Fit { width,height: canvas_h })
             }
         }
-        v.row("camera", ui.Box { gap: 4.0, h: .Fixed { pt: 24.0 } }) { mut v =>
-            button(mut v, "out", "−", st.button, .Zoom { factor: 0.8, anchor })
-            button(mut v, "reset", "${(s.camera.zoom*100.0).to_u32()}%", st.button, .Zoom { factor: 1.0/s.camera.zoom, anchor })
-            button(mut v, "in", "+", st.button, .Zoom { factor: 1.25, anchor })
-            button(mut v, "fit", "Fit", st.button, .Fit { width, height: height-56.0 })
-        }
-        graph_canvas(s, mut v, width, height-56.0)
+        if wire_routes_current(s) {
+            graph_canvas(s,s.wires,mut v,width,canvas_h)
+        } else { graph_canvas(s,initial_routes(s),mut v,width,canvas_h) }
     }
 }
 
-priv fn graph_canvas(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
-    let layout = property_layout(s)
+priv fn graph_canvas(s: State,cache: WireCache, mut v: ui.View<Msg>, width: f32, height: f32) {
     let clip = v.style(ui.Style { bg: .Some(ink(0x111113)), clip_children: true })
     v.stack("graph", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: clip }) { mut v =>
         v.canvas("wires", ui.Size { w: width, h: height }) { mut ctx, _time =>
@@ -31,25 +41,7 @@ priv fn graph_canvas(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
             let oy = s.camera.y - std.f32.floor(s.camera.y/step)*step
             for i in 0..(width/step+1.0).to_u64() { let x = ox+i.to_f32()*step; ctx.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, height), grid) }
             for i in 0..(height/step+1.0).to_u64() { let y = oy+i.to_f32()*step; ctx.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(width, y), grid) }
-            let property = Port { name: "", input: false, kind: "", color: 0xb49af9, cell: ROOT }
-            for link in s.bindings.links {
-                if layout.point(s,link.source,false) is .Some(a) && layout.point(s,link.target,true) is .Some(b) {
-                    paint_wire(mut ctx,s,a,b,property,1.6,false)
-                }
-            }
-            if s.gesture is .Property { start,cursor } && layout.point(s,start.field,start.input) is .Some(origin) {
-                if start.input { paint_wire(mut ctx,s,cursor,origin,property,2.5,false) }
-                else { paint_wire(mut ctx,s,origin,cursor,property,2.5,false) }
-            }
-            for edge in s.edges {
-                if display_edge(s, edge) is .Some(points) { paint_wire(mut ctx, s, points.0, points.1, port_at(s, edge.source), 1.5, implicit_link(s, edge)) }
-            }
-            if s.gesture is .Wire { slot, start, cursor, .. } && slot >= slot_edges(s,start).len() {
-                let target = if hit_port(s, cursor) is .Some(end) && compatible(s, start, end) { slot_point(s,end,slot_edges(s,end).len()) } else { cursor }
-                let origin = slot_point(s, start, slot)
-                if port_at(s, start).input { paint_wire(mut ctx, s, target, origin, port_at(s, start), 2.5, false) }
-                else { paint_wire(mut ctx, s, origin, target, port_at(s, start), 2.5, false) }
-            }
+            for path in cache.paths { paint_wire(mut ctx,s,path) }
         }
         v.decorative()
         v.stack("cards", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -58,7 +50,7 @@ priv fn graph_canvas(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
                 for index in 0..s.nodes.len() {
                     let node = s.nodes[index]
                     if (s.reveal_properties == .Some(node.id)) != expanded || !graph_visible(s,node) { continue }
-                    v.stack("card-${node.id}",ui.Box { w: .Fill,h: .Fill }) { mut v => paint_card(s,node,layout.rows[index],width,height,mut v) }
+                    v.stack("card-${node.id}",ui.Box { w: .Fill,h: .Fill }) { mut v => paint_card(s,node,cache.layout.rows[index],width,height,mut v) }
                 }
             }
             if s.gesture is .Box { start, cursor } {
@@ -83,10 +75,32 @@ priv fn graph_canvas(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
     }
 }
 
-priv fn paint_wire(mut ctx: ui.canvas.Ctx, s: State, from: ui.canvas.Pt, to: ui.canvas.Pt, port: Port, width: f32, implicit: bool) {
+priv fn wire_style(color: u32,width: f32,implicit: bool) -> ui.canvas.StrokeStyle {
+    let stroke = ui.canvas.StrokeStyle { ink: ink(color),width }
+    if !implicit { return stroke }
+    ui.canvas.StrokeStyle { caps: ui.CAP_DASH,dash_period: 9.0,dash_duty: 0.5,..stroke }
+}
+
+priv fn paint_wire(mut ctx: ui.canvas.Ctx,s: State,path: WirePath) {
+    let from = path.spec.a
+    let to = path.spec.b
+    let style = wire_style(path.spec.color,path.spec.width,path.spec.implicit)
+    let turns = path.turns
+    if !turns.is_empty() {
+        let previous = s.camera.screen(from)
+        for turn in turns {
+            let a = s.camera.screen(turn.start)
+            let b = s.camera.screen(turn.end)
+            ctx.line(previous,a,style)
+            ctx.quad_bezier(a,s.camera.screen(turn.corner),b,style)
+            previous = b
+        }
+        ctx.line(previous,s.camera.screen(to),style)
+        return
+    }
     let bend = std.num.max(36.0f32, std.f32.abs(to.x-from.x)*0.4)
     ctx.cubic_bezier(s.camera.screen(from), s.camera.screen(ui.canvas.Pt.new(from.x+bend, from.y)),
-        s.camera.screen(ui.canvas.Pt.new(to.x-bend, to.y)), s.camera.screen(to), ui.canvas.StrokeStyle { ink: ink(port.color), width, dash_period: if implicit { 12.0 } else { 0.0 }, dash_duty: if implicit { 0.55 } else { 1.0 } })
+        s.camera.screen(ui.canvas.Pt.new(to.x-bend, to.y)), s.camera.screen(to),style)
 }
 
 priv fn paint_card(s: State, node: Node, rows: Vec<FieldRef>, viewport_w: f32, viewport_h: f32, mut v: ui.View<Msg>) {

@@ -18,12 +18,16 @@ pub fn boundary_rect(s: State, input: bool) -> Option<ui.Rect> {
     .Some(ui.Rect { x: if input { left-300.0 } else { right+80.0 }, y: top, w: 240.0, h: TITLE_HEIGHT+count.to_f32()*PORT_HEIGHT+4.0 })
 }
 
+priv fn boundary_socket(rect: ui.Rect, input: bool, row: u64) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(if input { rect.x+rect.w-12.0 } else { rect.x+12.0 }, rect.y+TITLE_HEIGHT+1.0+row.to_f32()*PORT_HEIGHT+PORT_HEIGHT*0.5)
+}
+
 pub fn boundary_point(s: State, endpoint: Endpoint, input: bool) -> Option<ui.canvas.Pt> {
     let .Some(rect) = boundary_rect(s, input) else { return .None }
     let row: u64 = 0
     for port in s.nodes[find_node(s.nodes, s.scope)].ports {
         if port.input != input { continue }
-        if port.binding == .Some(endpoint) { return .Some(ui.canvas.Pt.new(if input { rect.x+rect.w-12.0 } else { rect.x+12.0 }, rect.y+TITLE_HEIGHT+1.0+row.to_f32()*PORT_HEIGHT+PORT_HEIGHT*0.5)) }
+        if port.binding == .Some(endpoint) { return .Some(boundary_socket(rect, input, row)) }
         row += 1
     }
     .None
@@ -40,6 +44,21 @@ pub fn display_edge(s: State, edge: Edge) -> Option<(ui.canvas.Pt, ui.canvas.Pt)
     if source is .Some(a) && boundary_point(s, edge.source, false) is .Some(b) { return .Some((port_point(s, a), b)) }
     if target is .Some(b) && boundary_point(s, edge.target, true) is .Some(a) { return .Some((a, edge_end(s, b, edge))) }
     .None
+}
+
+// A group exposes a socket even before the parent connects it.
+pub fn boundary_links(s: State, port: Port, rect: ui.Rect, row: u64) -> Vec<(ui.canvas.Pt, ui.canvas.Pt)> {
+    let .Some(leaf) = port.binding else { return [] }
+    let .Some(endpoint) = visible_endpoint(s, leaf) else { return [] }
+    let outer = boundary_socket(rect, port.input, row)
+    if !port.input { return [(port_point(s, endpoint), outer)] }
+    let links: Vec<(ui.canvas.Pt, ui.canvas.Pt)> = []
+    let slots = slot_edges(s, endpoint)
+    for i in 0..slots.len() {
+        if implicit_link(s, slots[i]) { links.push((outer, slot_point(s, endpoint, i))) }
+    }
+    if links.is_empty() { links.push((outer, port_point(s, endpoint))) }
+    links
 }
 
 pub fn paint_boundaries(s: State, mut v: ui.View<Msg>) {

@@ -71,8 +71,7 @@ test "settings is a centered modal over the workspace and protects background in
         let selected = s.selected
         let count = s.nodes.len()
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
-        let workspace = ui.key("shell").child("editor").child("workspace")
-        let background = workspace.child("scene").child("nodes").child("node-1")
+        let background = dock_area_id(0).child("scene").child("nodes").child("node-1")
         assert scene.control(background).is_none()
         let background_rect = shown_rect(scene, background)
         assert background_rect.w > 0.0
@@ -110,14 +109,13 @@ test "dock controls toggle their panels and the graph remains below the preview"
         let s = State.sprite_example(test_texture())
         let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
         let shell = ui.Window.headless(.Dark)
-        let workspace = ui.key("shell").child("editor").child("workspace")
-        let toggle = workspace.child("viewport").child("graph-tabs").child("toggle")
+        let toggle = dock_area_id(3).child("tabs").child("tab-graph")
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
         route_test_input(mut scene, mut s, .Activate { id: toggle })
         assert s.graph_view
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0, state, mut v) }
-        let preview = shown_rect(scene, workspace.child("viewport").child("preview"))
-        let graph = shown_rect(scene, workspace.child("viewport").child("graph-panel"))
+        let preview = shown_rect(scene, dock_area_id(2).child("preview"))
+        let graph = shown_rect(scene, dock_area_id(3).child("graph-panel"))
         assert graph.y >= preview.y+preview.h
         let before = panel_sizes(s, 1240.0, 780.0).graph
         resize_panel(mut s, .Preview, ui.DragEvent { kind: .Start, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 0.0, rect: ui.Rect.zero() }, 1240.0, 780.0)
@@ -131,7 +129,7 @@ test "dock controls toggle their panels and the graph remains below the preview"
         assert !s.show_scene && s.graph_view
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { state, mut v => draw(0,state,mut v) }
         assert shown_rect(scene,sidebar).x == hit.x
-        assert shown_rect(scene,workspace.child("viewport").child("preview")).x == 4.0
+        assert shown_rect(scene,dock_area_id(2).child("preview")).x == 4.0
         route_test_input(mut scene, mut s, .Activate { id: toggle })
         assert !s.graph_view && !s.show_scene
     }
@@ -144,9 +142,8 @@ test "inspector toolbar and menu toggle independently and retain the resized wid
         let scene = ui.Scene.open<Msg>(2048,1240.0,780.0)
         let shell = ui.Window.headless(.Dark)
         let editor = ui.key("shell").child("editor")
-        let workspace = editor.child("workspace")
         let toggle = editor.child("toolbar").child("inspector-toggle")
-        let preview = workspace.child("viewport").child("preview")
+        let preview = dock_area_id(2).child("preview")
         let _ = scene.step_with(s,mut shell,ui.OutlineText {}) { state,mut v => draw(0,state,mut v) }
         let hit = shown_rect(scene,toggle)
         let before = shown_rect(scene,preview)
@@ -156,7 +153,7 @@ test "inspector toolbar and menu toggle independently and retain the resized wid
         assert s.show_scene && !s.show_inspector
         assert shown_rect(scene,preview).w == before.w+311.0
         assert shown_rect(scene,toggle).x == hit.x
-        s.show_scene = false
+        show_panel(mut s,"scene",false)
         resize_panel(mut s,.Preview,ui.DragEvent { kind: .Start,x: 0.0,y: 0.0,start_x: 0.0,start_y: 0.0,dx: 0.0,dy: 0.0,rect: ui.Rect.zero() },1240.0,780.0)
         assert panel_sizes(s,1240.0,780.0).center == 1232.0
         let menu = editor_menu(s)
@@ -165,5 +162,25 @@ test "inspector toolbar and menu toggle independently and retain the resized wid
         update(mut s,move message,mut cmds)
         assert s.show_inspector && !s.show_scene && !s.project.dirty
         assert panel_sizes(s,1240.0,780.0).inspector == 305.0
+    }
+}
+
+test "node menu follows the clicked scene reference and ignores empty references" {
+    provide { std.Unsafe, Storage, SceneStorage, BuiltinConstructors } {
+        let s = State.sprite_example(test_texture())
+        let _ = new_scene(mut s)
+        add_node(mut s,heme.scene.INSTANCE)
+        let id = s.selected
+        let context = GraphMenu { target: .Node(id), x: 0.0, y: 0.0 }
+        assert menu_command(context_menu(s,context),"Edit Scene") == 0
+        assert write_field(mut s,FieldRef { node: id,part: .Value(0) },heme.schema.Value.pack(heme.scene.VALUE,2u64))
+        select_node(mut s,1)
+        let menu = context_menu(s,context)
+        let item = menu_command(menu,"Edit Scene")
+        assert item != 0
+        let .Some(.ProjectRequest(.LoadScene(target))) = menu.take(item) else { assert false; return }
+        assert target == 2
+        switch_scene(mut s,target)
+        assert s.project.active == 2
     }
 }

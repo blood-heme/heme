@@ -1,0 +1,52 @@
+namespace heme.sdk
+
+@repr(C)
+pub struct SceneAccess { pub preferred: fn(heme.schema.Context,str) -> u64 }
+@repr(C)
+pub struct AudioAccess { pub enqueue: fn(mut heme.runtime.Frame,move Vec<f32>) }
+
+priv fn frame_delta(frame: heme.runtime.Frame) -> f64 { frame.delta }
+priv fn enqueue(mut frame: heme.runtime.Frame,move samples: Vec<f32>) { frame.sounds.push(move samples) }
+
+priv fn script_names(frame: heme.runtime.Frame) -> Vec<(u64,str,str)> {
+    [(i,frame.scripts[i].kind.clone(),frame.scripts[i].name.clone()) for i in 0..frame.scripts.len()]
+}
+
+// Only the owner can create or destroy a scratch frame. The module receives
+// the same borrow it would during dispatch, including the live SDK table.
+priv fn script_create(context: heme.schema.Context,kind: str,
+    describe: fn(u64,heme.runtime.Frame) -> heme.schema.Description,
+    activate: Option<fn(u64,mut heme.runtime.Frame) -> heme.schema.Activation>) -> heme.schema.Blueprint {
+    let frame = context.frame.clone()
+    let cell = frame.cells.len()
+    let root = heme.runtime.Cell {}
+    for i in 0..frame.scripts.len() {
+        if frame.scripts[i].kind == kind { root.integers[0] = i+1; break }
+    }
+    frame.cells.push(root)
+    heme.script.prepare(cell,mut frame)
+    let result = heme.schema.Blueprint { node: describe(cell,frame).clone(),cells: [frame.cells[i] for i in cell..frame.cells.len()] }
+    if activate is .Some(start) {
+        let jobs = start(cell,mut frame)
+        result.drivers = jobs.drivers.clone()
+        result.reactions = jobs.reactions.clone()
+    }
+    result
+}
+
+priv fn sprite_world(cell: u64,frame: heme.runtime.Frame) -> heme.types.Vector3 {
+    heme.Sprite2D { cell }.position(frame).world(frame)
+}
+
+priv fn attach_position(mut frame: heme.runtime.Frame,cell: u64,parent: u64,offset: u64) -> bool {
+    let sprite = heme.Sprite2D { cell }
+    let value = heme.types.Position { target: .Some(heme.types.PositionTarget { cell: parent }) }
+    let anchor = heme.types.PositionTarget { cell: offset }
+    if !anchor.accepts(frame,value) { return false }
+    let pos = sprite.position(frame)
+    pos.target = .Some(anchor)
+    if !sprite.position_target(frame).accepts(frame,pos) { return false }
+    let _ = anchor.set(mut frame,value)
+    let _ = sprite.set_position(mut frame,pos)
+    true
+}

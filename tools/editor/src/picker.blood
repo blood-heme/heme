@@ -1,0 +1,123 @@
+namespace heme.editor
+
+pub fn picker_open(s: State) -> bool {
+    s.navigation.picker.is_some() || s.picker_target.is_some() || s.value_popup.is_some() || s.parameter_picker.is_some()
+}
+
+@derive(Copy)
+pub enum PickerTarget {
+    Shader(ResourceRef), Effect(ResourceRef), Samples(ResourceRef), Fxaa(ResourceRef),
+    Sampler { target: SamplerTarget, index: u64 }
+}
+
+pub struct PickerRow {
+    pub label: str
+    pub action: Msg
+    pub selected: bool = false
+    pub material: u64 = 0
+    pub shader: Option<u64> = .None
+}
+
+pub fn picker_match(label: str, query: str) -> bool {
+    query.is_empty() || std.text.contains(std.text.lower(label),std.text.lower(query))
+}
+
+pub fn picker_search(s: State,mut v: ui.View<Msg>,st: Styles) {
+    v.field("search","Search…",s.picker_query,ui.FieldSpec { h: .Fixed { pt: 32.0 },style: st.field }) { move text => .PickerQuery(text) }
+}
+
+pub fn picker_window(s: State,title: str,rows: Vec<PickerRow>,mut v: ui.View<Msg>,st: Styles,
+    create: Option<FieldRef> = .None,can_copy: bool = false) {
+    let width = std.num.min(456.0f32,v.width()-24.0)
+    let height = std.num.min(404.0f32,v.height()-24.0)
+    let backdrop = v.style(ui.Style { overlay: true,blocks_input: true,bg: .Some(ui.Color.from_rgb(0,0.48)) })
+    v.rect("picker-dismiss",ui.Box { w: .Fill,h: .Fill,style: backdrop })
+    v.on_click(.CloseValuePopup)
+    let overlay = v.style(ui.Style { overlay: true })
+    let panel = v.style(ui.Style { blocks_input: true,bg: .Some(ink(0x202024)),border_w: 1.0,
+        border: .Some(ink(0x414149)),radius: 10.0,pad: ui.Insets.all(14.0) })
+    let plain = v.style(ui.Style { hover_bg: .Some(ink(0x34343c)),radius: 4.0 })
+    let active = v.style(ui.Style { bg: .Some(ink(0x50272e)),hover_bg: .Some(ink(0x623038)),radius: 4.0 })
+    v.col("picker-position",ui.Box { pad: ui.Insets { left: (v.width()-width)*0.5,top: (v.height()-height)*0.5 },style: overlay }) { mut v =>
+        v.col("picker",ui.Box { w: .Fixed { pt: width },h: .Fixed { pt: height },gap: 9.0,style: panel }) { mut v =>
+            v.key(.Escape,ui.Mods {},.CloseValuePopup)
+            v.row("header",ui.Box { gap: 6.0,align: .Center }) { mut v =>
+                heading(mut v,"title",title)
+                v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+                if create is .Some(reference) {
+                    button(mut v,"new","+ New",st.button,.EditorEvent { reference,name: "new",data: text_value("") })
+                    if can_copy { button(mut v,"copy","Copy",st.button,.EditorEvent { reference,name: "copy",data: text_value("") }) }
+                }
+                button(mut v,"close","×",st.button,.CloseValuePopup)
+            }
+            picker_search(s,mut v,st)
+            v.scroll("results-${s.picker_query}",ui.Box { h: .Fill }) { mut v =>
+                let found = false
+                for i in 0..rows.len() {
+                    let item = rows[i]
+                    if !picker_match(item.label,s.picker_query) { continue }
+                    found = true
+                    v.row("row-$i",ui.Box { w: .Fill,h: .Fixed { pt: 34.0 },align: .Center,gap: 8.0,pad: ui.Insets { left: 9.0,right: 9.0 },style: if item.selected { active } else { plain } }) { mut v =>
+                        if item.material != 0 { material_chip(s,item.material,mut v) }
+                        if item.shader is .Some(id) { shader_chip(s,id,mut v) }
+                        v.text("name",item.label,st.text)
+                        if item.selected {
+                            v.spacer("space",.Fill,.Fixed { pt: 1.0 })
+                            v.text("check","✓",st.text)
+                        }
+                    }
+                    v.on_click(item.action.clone())
+                }
+                if !found { v.text("empty",if rows.is_empty() { "No options available" } else { "No matches" },st.muted) }
+            }
+        }
+    }
+}
+
+pub fn resource_picker(s: State,mode: PickerTarget,mut v: ui.View<Msg>,st: Styles) {
+    let rows: Vec<PickerRow> = []
+    let title = match mode {
+        .Shader(reference) => {
+            let catalog = resource_catalog(s,heme.SHADER_VALUE) ?? return
+            let items = s.catalog.resources[catalog].items
+            let current = (heme.Material { id: reference.key }).shader(s.preview.graph.frame)
+            for item in items(s) {
+                let data = resource_value(s,ResourceRef { catalog,key: item.key }) ?? continue
+                rows.push(PickerRow { label: item.name.clone(),shader: .Some(item.key),selected: item.key == current.id,
+                    action: .ResourceEvent { reference,name: heme.SHADER_VALUE,data } })
+            }
+            "Shader"
+        },
+        .Effect(reference) => {
+            for item in s.materials {
+                rows.push(PickerRow { label: item.name.clone(),material: item.material.id,
+                    action: .ResourceEvent { reference,name: "add",data: heme.schema.Value.pack(heme.MATERIAL_VALUE,item.material) } })
+            }
+            "Add Material"
+        },
+        .Fxaa(reference) => {
+            for quality in 1u64..=3 {
+                let label = if quality == 1 { "Low" } else if quality == 2 { "Medium" } else { "High" }
+                rows.push(PickerRow { label, action: .ResourceEvent { reference,name: "fxaa",data: number_value(quality.to_f64()) } })
+            }
+            "FXAA quality"
+        },
+        .Samples(reference) => {
+            let current = (heme.RenderSettings { id: reference.key }).samples(s.preview.graph.frame)
+            for count in heme.Renderer2D.capabilities(s.preview.graph.frame).samples {
+                rows.push(PickerRow { label: sample_label(count),selected: count == current,
+                    action: .ResourceEvent { reference,name: "samples",data: number_value(count.to_f64()) } })
+            }
+            "Anti-aliasing"
+        },
+        .Sampler { target,index } => {
+            for item in s.textures {
+                rows.push(PickerRow { label: item.name.clone(),action: target.edit(SamplerEdit { index,texture: item.texture.cell }) })
+            }
+            "Sampler [$index]"
+        }
+    }
+    picker_window(s,title,rows,mut v,st)
+}
+
+pub fn sample_label(count: u64) -> str { if count == 1 { "Off" } else { "$count× SSAA" } }

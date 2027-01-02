@@ -11,6 +11,7 @@ pub fn bind_field(mut s: State, source: FieldRef, target: FieldRef, explicit: bo
     let .Some(converted) = conversion.apply(from,kind) else { s.report(.Error, "These fields have different types."); return false }
     if !accepts_field_value(s, target, converted) { s.report(.Error, "Position targets cannot form a cycle."); return false }
     if !s.bindings.bind(source, target, fields_overlap, explicit) { s.report(.Error, "This binding would create a cycle."); return false }
+    invalidate_wire_routes(mut s)
     resolve_binding(mut s,source,target,from.type_id,kind,conversion)
     remove_inactive_binding(mut s, target)
     s.project.dirty = true
@@ -25,7 +26,7 @@ pub fn unbind_field(mut s: State, target: FieldRef) {
     s.bindings.unbind(target, fields_overlap)
     s.live_bindings = [b.clone() for b in s.live_bindings if !fields_overlap(b.target,target)]
     remove_inactive_binding(mut s, target)
-    if linked { s.project.dirty = true }
+    if linked { invalidate_wire_routes(mut s); s.project.dirty = true }
     if linked { s.report(.Notice, "Unlinked ${field_name(s, target)}.") }
 }
 

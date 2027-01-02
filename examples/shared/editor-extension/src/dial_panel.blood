@@ -1,0 +1,52 @@
+namespace heme.sample_extension
+
+pub const DIAL_PANEL: str = "sample.dial.rotation"
+
+priv fn current_dial(s: heme.editor.State) -> Option<(heme.editor.FieldRef,f64)> {
+    let api = s.access?
+    let selected = api.selected
+    let read = api.read
+    let field = selected(s,"sample.dial.rotation")?
+    let angle = read(s,field)?.decode<heme.dial.Angle>()?
+    .Some((field,angle.degrees))
+}
+
+pub fn turn_dial(s: heme.editor.State,action: str) -> Vec<heme.editor.ToolEdit> {
+    let dial = current_dial(s) ?? return []
+    let step = match action { "left" => -15.0, "right" => 15.0, _ => return [] }
+    [heme.editor.ToolEdit { field: dial.0,value: heme.dial.angle_value(dial.1+step) }]
+}
+
+pub fn draw_dial(s: heme.editor.State,mut v: ui.View<heme.editor.Msg>,st: heme.editor.Styles,width: f32,height: f32) {
+    let size = std.num.min(150.0f32,std.num.min(width-16.0,height-76.0))
+    v.col("dial",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets.all(8.0),gap: 6.0,align: .Center }) { mut v =>
+        if current_dial(s) is .Some(dial) {
+            if size > 32.0 {
+                v.canvas("gauge",ui.Size { w: size,h: size }) { mut ctx,_time =>
+                    let center = ui.canvas.Pt.new(size*0.5,size*0.5)
+                    let radius = size*0.45
+                    let g = heme.editor.Gizmo {}
+                    g.ring("",center,radius,0x51515b)
+                    for i in 0..24 {
+                        let t = i.to_f32()*6.2831853/24.0
+                        let x = radius*std.f32.sin(t)
+                        let y = -radius*std.f32.cos(t)
+                        let tick = if i%6 == 0 { 0.76f32 } else { 0.9f32 }
+                        g.line("",ui.canvas.Pt.new(center.x+x*tick,center.y+y*tick),ui.canvas.Pt.new(center.x+x,center.y+y),0xb0b0bb,1.5)
+                    }
+                    let theta = dial.1.to_f32()*6.2831853/360.0
+                    g.line("",center,ui.canvas.Pt.new(center.x+radius*std.f32.sin(theta),center.y-radius*std.f32.cos(theta)),0xff7777,3.0)
+                    g.paint(mut ctx,"")
+                }
+            }
+            v.text("degrees","${dial.1}°",st.text)
+            v.row("turn",ui.Box { gap: 6.0 }) { mut v =>
+                v.button_box("left","−15°",.Fill,.Fixed { pt: 26.0 },st.button,.PanelEvent { id: DIAL_PANEL,action: "left" })
+                v.button_box("right","+15°",.Fill,.Fixed { pt: 26.0 },st.button,.PanelEvent { id: DIAL_PANEL,action: "right" })
+            }
+        } else {
+            v.text("empty","Select a Dial",st.muted)
+            v.button_box("add","Add Dial",.Fill,.Fixed { pt: 26.0 },st.button,.Add(DIAL_NODE))
+        }
+    }
+}

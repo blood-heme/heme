@@ -1,0 +1,74 @@
+namespace heme.editor
+
+// A picker follows an existing reference. Only direct selection in the
+// Resources browser starts a new trail.
+pub fn edit_resource(mut s: State, target: ResourceRef) {
+    let descriptor = s.catalog.resources.get_cloned(target.catalog) ?? return
+    let items = descriptor.items
+    if !(items(s).any { item => item.key == target.key }) { return }
+    if s.resource_selection is .Some(parent) {
+        if parent == target { return }
+        let trail = s.resource_trail.clone()
+        trail.push(parent)
+        let end = trail.len()
+        for i in 0..trail.len() { if trail[i] == target { end = i; break } }
+        let start = if end > 2 { end-2 } else { 0u64 }
+        s.resource_trail = [trail[i] for i in start..end]
+    } else {
+        s.resource_origin = .Some(s.selected)
+        s.resource_trail.clear()
+    }
+    inspect_resource(mut s,target)
+}
+
+pub fn resource_breadcrumbs(s: State, mut v: ui.View<Msg>, st: Styles) {
+    let n = s.resource_trail.len()
+    if n == 0 && s.resource_origin.is_none() { return }
+    let path: Vec<Breadcrumb> = []
+    if s.resource_origin is .Some(id) {
+        let index = find_node(s.nodes,id)
+        if index != ROOT { path.push(Breadcrumb { key: "node",label: s.nodes[index].name.clone(),action: .Some(.Select(id)) }) }
+    }
+    if n > 0 {
+        let parent = s.resource_trail[n-1]
+        path.push(Breadcrumb { key: "parent",label: resource_label(s,parent),action: .Some(.EditResource(parent)) })
+    }
+    if s.resource_selection is .Some(current) {
+        path.push(Breadcrumb { key: "current",label: resource_label(s,current) })
+    }
+    let width = panel_width(s,"inspector",v.width(),v.height())-22.0
+    breadcrumbs(mut v,path,width,st)
+}
+
+pub fn resource_wrench(s: State, kind: str, key: u64, mut v: ui.View<Msg>, st: Styles) {
+    let catalog = resource_catalog(s,kind) ?? return
+    edit_wrench(mut v,st,s.catalog.resources[catalog].label,.EditResource(ResourceRef { catalog,key }))
+}
+
+pub fn texture_wrench(s: State, cell: u64, mut v: ui.View<Msg>, st: Styles) {
+    if cell == ROOT { return }
+    let kind = if is_target(s,cell) { heme.TARGET_TEXTURE_VALUE } else { TEXTURE2D_VALUE }
+    resource_wrench(s,kind,cell,mut v,st)
+}
+
+pub fn edit_wrench(mut v: ui.View<Msg>, st: Styles, label: str, move message: Msg) {
+    let style = v.lookup_style(st.button)
+    style.pad = ui.Insets.all(0.0)
+    let button_style = v.style(style)
+    v.stack("edit-resource",ui.Box { w: .Fixed { pt: 24.0 },h: .Fixed { pt: 26.0 },style: button_style }) { mut v =>
+        v.canvas("wrench",ui.Size { w: 24.0,h: 26.0 }) { mut ctx, _time =>
+            let stroke = ui.canvas.StrokeStyle { ink: ink(0xa5b8c4),width: 1.6 }
+            let outline = [
+                ui.canvas.Pt.new(15.5,5.0),ui.canvas.Pt.new(12.0,8.5),ui.canvas.Pt.new(16.5,13.0),
+                ui.canvas.Pt.new(20.0,9.5),ui.canvas.Pt.new(20.0,12.0),ui.canvas.Pt.new(17.0,15.0),
+                ui.canvas.Pt.new(13.0,15.0),ui.canvas.Pt.new(7.0,21.0),ui.canvas.Pt.new(4.0,18.0),
+                ui.canvas.Pt.new(10.0,12.0),ui.canvas.Pt.new(10.0,8.0),ui.canvas.Pt.new(13.0,5.0),
+                ui.canvas.Pt.new(15.5,5.0)
+            ]
+            for i in 1..outline.len() { ctx.line(outline[i-1],outline[i],stroke) }
+        }
+        v.decorative()
+    }
+    v.on_click(move message)
+    v.describe_click_label("Edit $label")
+}
