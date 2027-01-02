@@ -26,6 +26,7 @@ pub struct ViewDrag {
 }
 
 pub struct Navigation {
+    pub keys: Vec<i32> = []
     pub focus: Option<(Option<u64>,u64,u64)> = .None
     pub picker: Option<EditCamera> = .None
     pub views: Vec<EditCamera> = []
@@ -195,10 +196,48 @@ pub fn travel_view(mut s: State,dx: f64,dy: f64,dz: f64,dt: f64) {
     save_camera(mut s,c)
 }
 
-pub fn fly_view(mut s: State,dt: f64) needs { GestureHost } {
-    if !s.edit_viewport || s.navigation.focus.is_none() || picker_open(s) || s.project_settings || s.context.is_some() || s.tooling.captured { return }
-    let dx = GestureHost.held(100).to_f64()-GestureHost.held(97).to_f64()
-    let dy = GestureHost.held(113).to_f64()-GestureHost.held(101).to_f64()
-    let dz = GestureHost.held(115).to_f64()-GestureHost.held(119).to_f64()
+// Blood's desktop shell delivers printable key-downs as text (b) and
+// key-ups as the unshifted character (a), before AppKit local monitors.
+pub fn flight_event(mut s: State,event: ui.engine.HostEvent) -> bool {
+    if event.kind == ui.engine.EV_BLUR {
+        s.navigation.keys.clear()
+        s.navigation.focus = .None
+        s.navigation.drag = .None
+        return false
+    }
+    let up = event.kind == ui.engine.EV_KEY_UP
+    if !up && event.kind != ui.engine.EV_TEXT && event.kind != ui.engine.EV_KEY { return false }
+    let key = if event.kind == ui.engine.EV_TEXT { event.b } else { event.a }
+    if key >= 65 && key <= 90 { key += 32 }
+    if up {
+        if !s.navigation.keys.contains(key) { return false }
+        s.navigation.keys = [code for code in s.navigation.keys if code != key]
+        return true
+    }
+    if !s.edit_viewport || picker_open(s) || s.project_settings || s.context.is_some() || s.tooling.captured { return false }
+    let target = s.navigation.focus ?? return false
+    if !(edit_camera(s,target.0,target.1).choice is .Virtual) && !(s.navigation.drag is .Some(d) && d.look) { return false }
+    if event.input(0.0,0.0) is .Some(.Key { mods,.. }) && (mods.cmd || mods.ctrl || mods.opt) { return false }
+    if key != 119 && key != 97 && key != 115 && key != 100 && key != 113 && key != 101 { return false }
+    if !s.navigation.keys.contains(key) && event.mods & ui.engine.MOD_REPEAT == 0 { s.navigation.keys.push(key) }
+    true
+}
+
+pub fn fly_view(mut s: State,dt: f64) {
+    if s.navigation.keys.is_empty() { return }
+    if !s.edit_viewport || s.navigation.focus.is_none() || picker_open(s) || s.project_settings || s.context.is_some() || s.tooling.captured {
+        s.navigation.keys.clear()
+        return
+    }
+    let dx: f64 = 0.0
+    let dy: f64 = 0.0
+    let dz: f64 = 0.0
+    for code in s.navigation.keys {
+        match code {
+            100 => dx += 1.0, 97 => dx -= 1.0,
+            113 => dy += 1.0, 101 => dy -= 1.0,
+            115 => dz += 1.0, 119 => dz -= 1.0, _ => {}
+        }
+    }
     if dx != 0.0 || dy != 0.0 || dz != 0.0 { travel_view(mut s,dx,dy,dz,dt) }
 }

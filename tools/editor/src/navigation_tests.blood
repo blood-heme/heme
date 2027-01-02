@@ -104,12 +104,18 @@ test "left drag looks in place and preserves forward travel through release" {
         assert navigate_view(mut s,scene,.Move { x: x+80.0,y },0)
         let a = edit_ray(s,.None,window,ROOT,640,400,320.0,200.0,s.preview.graph.frame)
         assert std.f64.abs(a.origin.x-320.0) < 0.001 && a.direction.x > 0.3
-        travel_view(mut s,0.0,0.0,-1.0,0.05)
+        assert flight_event(mut s,ui.engine.HostEvent { kind: ui.engine.EV_TEXT,mods: 0,a: 0,b: 119,t_ns: 0 })
+        fly_view(mut s,0.05)
+        assert flight_event(mut s,ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP,mods: 0,a: 119,b: 13,t_ns: 1 })
+        assert s.navigation.keys.is_empty()
         assert navigate_view(mut s,scene,.Up { x: x+100.0,y },0)
         let b = edit_ray(s,.None,window,ROOT,640,400,320.0,200.0,s.preview.graph.frame)
         assert std.f64.abs(b.origin.x-a.origin.x-18.0*a.direction.x) < 0.001
         assert std.f64.abs(b.origin.z-a.origin.z-18.0*a.direction.z) < 0.001
-        travel_view(mut s,0.0,0.0,1.0,0.05)
+        assert flight_event(mut s,ui.engine.HostEvent { kind: ui.engine.EV_TEXT,mods: 0,a: 0,b: 115,t_ns: 2 })
+        fly_view(mut s,0.05)
+        assert !flight_event(mut s,ui.engine.HostEvent { kind: ui.engine.EV_BLUR,mods: 0,a: 0,b: 0,t_ns: 3 })
+        assert s.navigation.keys.is_empty() && s.navigation.focus.is_none()
         let back = edit_ray(s,.None,window,ROOT,640,400,320.0,200.0,s.preview.graph.frame)
         assert back.origin.z > b.origin.z && back.origin.x < b.origin.x
         assert s.navigation.pending.is_none()

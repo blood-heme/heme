@@ -44,7 +44,8 @@ pub fn transfer_pointer_input(mut scene: ui.Scene<Msg>, mut s: State, input: ui.
 }
 
 pub fn route_editor_event(window: ui.Window, event: ui.engine.HostEvent, mut scene: ui.Scene<Msg>, mut s: State) -> bool needs { ui.WindowHost } {
-    if event.kind == ui.engine.EV_DOWN || event.kind == ui.engine.EV_BLUR { s.navigation.focus = .None }
+    if flight_event(mut s,event) { return true }
+    if event.kind == ui.engine.EV_DOWN { s.navigation.focus = .None }
     if picker_open(s) {
         return window.route_event_with(event, mut scene, mut s,
             { state, mut v => draw(0, state, mut v) },

@@ -1,5 +1,7 @@
 Unreleased
 ----------
+- Fixed Free Camera keyboard movement on macOS, including holding W or S
+  during a drag. Releasing the key or leaving the window stops movement.
 
 0.1.0-alpha.4 (2027-01-02)
 --------------------------

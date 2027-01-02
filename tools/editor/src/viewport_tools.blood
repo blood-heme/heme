@@ -96,6 +96,7 @@ pub fn viewport_mode(mut s: State,edit: bool) {
     s.edit_viewport = edit
     s.navigation.drag = .None
     s.navigation.focus = .None
+    s.navigation.keys.clear()
     sync_view(mut s)
     sync_tool(mut s)
 }

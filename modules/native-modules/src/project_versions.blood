@@ -2,7 +2,7 @@ namespace heme.modules
 
 // Development builds sort after the last published alpha. The release check
 // requires the packaged version to agree with the writer before shipping.
-pub const EDITOR_VERSION: str = "0.1.0-alpha.4"
+pub const EDITOR_VERSION: str = "0.1.0-alpha.4.dev"
 pub const ENGINE_VERSION: str = "0.1.0"
 pub const BLOOD_VERSION: str = "0.0.30"
 
